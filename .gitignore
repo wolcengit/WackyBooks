@@ -1,2 +1,5 @@
 /data/
 /wackybooks
+/frontend/readers/node_modules/
+
+/frontend/node_modules/

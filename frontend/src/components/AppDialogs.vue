@@ -1,0 +1,81 @@
+<script setup>
+import { useAppContext } from '../context.js';
+
+const {
+  session: { catalog, busy },
+  dialogs: { dialog, dialogMode, dialogError, setDialogElement, closeDialog },
+  userManager: { userForm, accessForm, saveUser, saveAccess },
+  libraryManager: { libraryForm, formatGroups, selectedFormatGroups, directoryBrowser, directoryBusy, directoryError, browseDirectory, selectDirectory, saveLibrary },
+  favorites: { selectedBook, listName, createList, editList, toggleList },
+} = useAppContext();
+</script>
+
+<template>
+  <dialog :ref="setDialogElement" @close="closeDialog">
+    <form v-if="dialogMode==='user'" class="form" @submit.prevent="saveUser">
+      <h2>{{ userForm.ID ? '编辑用户' : '新增本地用户' }}</h2>
+      <label>用户名<input v-model="userForm.Username" :readonly="!!userForm.ID" required maxlength="128" autocomplete="off"></label>
+      <p v-if="!userForm.ID" class="admin-hint">本地账户使用不含 <code>@</code> 的用户名登录。</p>
+      <label v-if="userForm.Source==='local'">{{ userForm.ID ? '重置密码' : '初始密码' }}
+        <input v-model="userForm.Password" type="password" :required="!userForm.ID" minlength="8" maxlength="72" autocomplete="new-password" :placeholder="userForm.ID ? '留空保留当前密码' : ''">
+      </label>
+      <label class="checkbox"><input v-model="userForm.Disabled" type="checkbox">停用账户</label>
+      <p v-if="dialogError" class="error" role="alert">{{ dialogError }}</p>
+      <div class="actions"><button type="button" @click="dialog.close()">取消</button><button class="primary" :disabled="busy">保存用户</button></div>
+    </form>
+    <form v-if="dialogMode==='access'" class="form" @submit.prevent="saveAccess">
+      <h2>书库授权 · {{ accessForm.Username }}</h2>
+      <p v-if="!catalog.libraries.length" class="admin-hint">请先添加书库。</p>
+      <fieldset v-else class="library-options">
+        <legend>允许访问的书库</legend>
+        <label v-for="library in catalog.libraries" :key="library.ID" class="checkbox"><input v-model="accessForm.LibraryIDs" type="checkbox" :value="library.ID">{{ library.Name }}</label>
+      </fieldset>
+      <p v-if="dialogError" class="error" role="alert">{{ dialogError }}</p>
+      <div class="actions"><button type="button" @click="dialog.close()">取消</button><button class="primary" :disabled="busy">保存授权</button></div>
+    </form>
+    <form v-if="dialogMode==='library'" class="form" @submit.prevent="saveLibrary">
+      <h2>{{ libraryForm.ID ? '编辑书库' : '新增书库' }}</h2>
+      <label>书库名称<input v-model="libraryForm.Name" required maxlength="100"></label>
+      <label>绝对目录
+        <span class="directory-input"><input v-model="libraryForm.Directory" placeholder="/books/library1" required><button type="button" :disabled="directoryBusy" @click="browseDirectory()">浏览</button></span>
+      </label>
+      <fieldset class="library-options format-options">
+        <legend>支持的文件格式</legend>
+        <label v-for="group in formatGroups" :key="group.name" class="format-group checkbox">
+          <input v-model="selectedFormatGroups" type="checkbox" :value="group.key">{{ group.name }}
+        </label>
+      </fieldset>
+      <section v-if="directoryBrowser || directoryBusy || directoryError" class="directory-picker" aria-label="选择服务器目录">
+        <div v-if="directoryBrowser" class="directory-picker-toolbar">
+          <strong :title="directoryBrowser.Path">{{ directoryBrowser.Path }}</strong>
+          <div class="actions">
+            <button type="button" :disabled="directoryBusy || !directoryBrowser.Parent" @click="browseDirectory(directoryBrowser.Parent)">上级</button>
+            <button type="button" class="primary" :disabled="directoryBusy" @click="selectDirectory(directoryBrowser.Path)">选择此目录</button>
+          </div>
+        </div>
+        <p v-if="directoryBusy" class="directory-picker-status" role="status">正在读取目录…</p>
+        <p v-if="directoryError" class="error directory-picker-status" role="alert">{{ directoryError }}</p>
+        <div v-if="directoryBrowser?.Directories.length" class="directory-options" role="list" aria-label="子目录">
+          <button v-for="directory in directoryBrowser.Directories" :key="directory.Path" type="button" :disabled="directoryBusy" @click="browseDirectory(directory.Path)">
+            <span aria-hidden="true">▰</span><span>{{ directory.Name }}</span>
+          </button>
+        </div>
+        <p v-else-if="directoryBrowser && !directoryBusy" class="directory-picker-status">此目录下没有子目录</p>
+      </section>
+      <p v-if="dialogError" class="error" role="alert">{{ dialogError }}</p>
+      <div class="actions"><button type="button" @click="dialog.close()">取消</button><button class="primary" :disabled="busy">保存</button></div>
+    </form>
+    <form v-if="dialogMode==='list'" class="form" @submit.prevent="createList">
+      <h2>新建收藏清单</h2>
+      <label>清单名称<input v-model="listName" required maxlength="60"></label>
+      <p v-if="dialogError" class="error" role="alert">{{ dialogError }}</p>
+      <div class="actions"><button type="button" @click="dialog.close()">取消</button><button class="primary" :disabled="busy">创建</button></div>
+    </form>
+    <div v-if="dialogMode==='favorites' && selectedBook" class="form">
+      <h2>收藏清单</h2>
+      <label v-for="(ids,name) in catalog.lists" :key="name" class="checkbox"><input type="checkbox" :checked="ids.includes(selectedBook.ID)" :disabled="busy" @change="toggleList(name)">{{ name }}</label>
+      <p v-if="dialogError" class="error" role="alert">{{ dialogError }}</p>
+      <div class="actions"><button @click="editList">新建清单</button><button class="primary" @click="dialog.close()">完成</button></div>
+    </div>
+  </dialog>
+</template>

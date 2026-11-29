@@ -1,0 +1,21 @@
+import { fileURLToPath } from 'node:url';
+import vue from '@vitejs/plugin-vue';
+import { defineConfig } from 'vite';
+
+const backend = process.env.WACKY_FRONTEND_BACKEND || 'http://127.0.0.1:8080';
+
+export default defineConfig({
+  plugins: [vue()],
+  build: {
+    outDir: fileURLToPath(new URL('../internal/webui/dist', import.meta.url)),
+    // The Go server also serves the reader bundles from this directory.
+    emptyOutDir: false,
+  },
+  server: {
+    host: '127.0.0.1',
+    proxy: {
+      '/api': backend,
+      '/vendor': backend,
+    },
+  },
+});

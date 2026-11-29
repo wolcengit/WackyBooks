@@ -2,5 +2,7 @@
 !Dockerfile
 !go.mod
 !go.sum
-!app/
-!app/**
+!cmd/
+!cmd/**
+!internal/
+!internal/**

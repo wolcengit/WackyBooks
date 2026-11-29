@@ -1,0 +1,267 @@
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { bookURL } from '../format.js';
+
+export function useReader({ api, catalog, signed, identity, notice }, { page, book }) {
+  const position = ref(0), progress = ref(null), pageCount = ref(null), textReader = ref(null);
+  const proseReader = ref(null), foliateReader = ref(null), pdfFrame = ref(null), imageHost = ref(null), imageSource = ref(null), videoSource = ref(null);
+  let readerView;
+  const csvPageSize = 50;
+  const csvRows = ref(null);
+  const configPreview = ref(null);
+  const markdownPreview = ref(null);
+  const imageReady = ref(false);
+  const csvPageCount = computed(() => csvRows.value ? Math.max(1, Math.ceil((csvRows.value.length - 1) / csvPageSize)) : 0);
+  const csvPageRows = computed(() => csvRows.value?.slice(position.value * csvPageSize + 1, (position.value + 1) * csvPageSize + 1));
+  const imageFormats = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'];
+  const foliateFormats = ['mobi', 'azw', 'azw3', 'fb2', 'cbz'];
+  const videoFormats = ['mp4', 'webm'];
+  const previewBusy = ref(false), previewError = ref('');
+  let previewController;
+  let scrollTimer, readerGeneration = 0, activeReading = null;
+
+  function loadReaderModule(path) {
+    return import(/* @vite-ignore */ path);
+  }
+
+  function readingActive() {
+    return document.visibilityState === 'visible' && document.hasFocus();
+  }
+  function savePosition(reading, keepalive = false) {
+    if (reading !== activeReading || !signed.value) return;
+    const now = performance.now();
+    const elapsedMS = reading.since === null ? 0 : Math.min(30000, Math.round(now - reading.since));
+    reading.since = readingActive() ? now : null;
+    const payload = { id: reading.id, position: position.value, progress: progress.value, elapsedMS };
+    // Keep writes for the current reading visit in the order that changes occurred.
+    reading.pending = reading.pending.then(async () => {
+      if (!signed.value || identity.value !== reading.identity) return;
+      const record = await (await api('/api/reading', 'POST', payload, keepalive)).json();
+      catalog.value.reading[reading.id] = record;
+    }).catch(error => { if (activeReading === reading) notice.value = error.message; });
+  }
+  function setPage(value) {
+    if (Number.isInteger(value) && value >= 0 && value < pageCount.value) readerView?.go(value);
+  }
+  function turnProse(forward) { readerView?.turn(forward); }
+  function changeCsvPage(value) {
+    if (!activeReading || value < 0 || value >= csvPageCount.value) return;
+    position.value = value;
+    progress.value = Math.round(100 * (value + 1) / csvPageCount.value);
+    savePosition(activeReading);
+  }
+  function toggleImageFullscreen() {
+    if (document.fullscreenElement === imageHost.value) void document.exitFullscreen();
+    else void imageHost.value?.requestFullscreen().catch(error => { notice.value = error.message; });
+  }
+  function watchPdfErrors(event) {
+    const frame = pdfFrame.value;
+    const viewer = event.detail?.source;
+    if (!frame || viewer !== frame.contentWindow) return;
+    const app = viewer.PDFViewerApplication;
+    void app.initializedPromise.then(() => {
+      const showFailure = () => {
+        if (pdfFrame.value === frame) previewError.value = 'PDF 预览失败，文件可能已损坏。';
+      };
+      app.eventBus.on('documenterror', showFailure);
+      app.eventBus.on('pagerendered', ({ error }) => {
+        if (error) showFailure();
+      });
+    });
+  }
+  function textProgress() {
+    const element = textReader.value;
+    if (!element) return null;
+    const range = element.scrollHeight - element.clientHeight;
+    return range <= 0 ? 100 : Math.min(100, Math.max(0, Math.round(100 * element.scrollTop / range)));
+  }
+  function textScroll() {
+    if (!activeReading || !textReader.value) return;
+    position.value = Math.max(0, Math.round(textReader.value.scrollTop));
+    progress.value = textProgress();
+    clearTimeout(scrollTimer);
+    const reading = activeReading;
+    scrollTimer = setTimeout(() => savePosition(reading), 250);
+  }
+  function trackVisibility() {
+    if (!activeReading) return;
+    if (readingActive()) {
+      if (activeReading.since === null) activeReading.since = performance.now();
+    } else if (activeReading.since !== null) savePosition(activeReading, true);
+  }
+  function flushReading() {
+    if (activeReading) {
+      savePosition(activeReading, true);
+      activeReading.since = null;
+    }
+  }
+  watch(() => signed.value && page.value === 'read' ? book.value?.ID : null, async id => {
+    clearTimeout(scrollTimer);
+    flushReading();
+    const lastSave = activeReading?.pending;
+    if (activeReading) clearInterval(activeReading.timer);
+    activeReading = null;
+    const generation = ++readerGeneration;
+    readerView?.destroy();
+    readerView = undefined;
+    previewController?.abort();
+    const controller = new AbortController();
+    previewController = controller;
+    csvRows.value = null;
+    configPreview.value = null;
+    markdownPreview.value = null;
+    imageReady.value = false;
+    previewBusy.value = false;
+    previewError.value = '';
+    pageCount.value = null;
+    progress.value = null;
+    const item = id && book.value;
+    if (!item) return;
+    await lastSave;
+    if (generation !== readerGeneration) return;
+    const previous = catalog.value.reading[id];
+    position.value = previous?.Position || 0;
+    try {
+      if (item.Format === 'pdf') {
+        progress.value = previous?.Progress ?? null;
+      } else {
+        previewBusy.value = true;
+        const fileURL = bookURL(item, 'file');
+        if (item.Format === 'md') {
+          const response = await api(fileURL, 'GET', undefined, false, controller.signal);
+          const text = await response.text();
+          try {
+            const { renderMarkdown } = await loadReaderModule('/vendor/readers/markdown.js');
+            markdownPreview.value = renderMarkdown(text);
+          } catch {
+            markdownPreview.value = `<pre>${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</pre>`;
+          }
+          await nextTick();
+        } else if (foliateFormats.includes(item.Format)) {
+          const { openFoliate } = await loadReaderModule('/vendor/readers/foliate.js');
+          await nextTick();
+          const view = await openFoliate(foliateReader.value, fileURL, position.value,
+            (index, count, percent) => { position.value = index; pageCount.value = count; progress.value = Math.round(percent * 100); },
+            () => { previewError.value = '文件损坏，无法预览。'; });
+          if (generation !== readerGeneration) { view.destroy(); return; }
+          readerView = view;
+        } else if (['epub', 'txt'].includes(item.Format)) {
+          const { openProse } = await loadReaderModule('/prose-reader.js');
+          if (generation !== readerGeneration) return;
+          const source = item.Format === 'epub' ? bookURL(item, 'download') : fileURL;
+          const response = await api(source, 'GET', undefined, false, controller.signal);
+          await nextTick();
+          if (generation !== readerGeneration) return;
+          const stopWithError = () => {
+            if (generation !== readerGeneration) return;
+            previewError.value = item.Format === 'epub' ? 'EPUB 章节无法加载，预览已停止。' : 'TXT 预览失败。';
+            pageCount.value = null;
+            readerView?.destroy();
+            readerView = undefined;
+          };
+          const view = await openProse(proseReader.value, response, item.Format, position.value, controller.signal,
+            (index, count, percent) => {
+              if (generation !== readerGeneration) return;
+              const changed = index !== position.value || percent !== progress.value;
+              position.value = index;
+              pageCount.value = count;
+              progress.value = percent;
+              if (changed && activeReading) savePosition(activeReading);
+            }, stopWithError);
+          if (generation !== readerGeneration) {
+            view.destroy();
+            return;
+          }
+          readerView = view;
+        } else if (videoFormats.includes(item.Format)) {
+          const { openVideo } = await loadReaderModule('/vendor/readers/video.js');
+          await nextTick();
+          if (generation !== readerGeneration) return;
+          readerView = openVideo(videoSource.value, fileURL, () => {
+            if (generation !== readerGeneration) return;
+            previewError.value = '视频无法播放，可能是编码不支持或文件已损坏。';
+          });
+        } else if (imageFormats.includes(item.Format)) {
+          const { default: Viewer } = await loadReaderModule('/vendor/readers/viewer.js');
+          await nextTick();
+          if (generation !== readerGeneration) return;
+          const image = imageSource.value;
+          await image.decode();
+          if (generation !== readerGeneration) return;
+          readerView = new Viewer(image, {
+            inline: true, navbar: false, title: false, button: false, transition: false,
+            toolbar: { zoomIn: 1, zoomOut: 1, oneToOne: 1, reset: 1, rotateLeft: 1,
+              rotateRight: 1, flipHorizontal: 1, flipVertical: 1 },
+          });
+          imageReady.value = true;
+          position.value = 0;
+          progress.value = 100;
+        } else {
+          const response = await api(fileURL, 'GET', undefined, false, controller.signal);
+          const text = await response.text();
+          if (generation !== readerGeneration) return;
+          if (item.Format === 'csv') {
+            const { default: Papa } = await loadReaderModule('/vendor/readers/csv.js');
+            if (generation !== readerGeneration) return;
+            const { data, errors } = Papa.parse(text, { delimiter: ',', skipEmptyLines: 'greedy' });
+            if (errors.length || !data.length || data.some(row => row.length !== data[0].length)) {
+              throw new Error('不是合法 CSV。');
+            }
+            csvRows.value = data;
+            position.value = Math.max(0, Math.min(position.value, csvPageCount.value - 1));
+            progress.value = Math.round(100 * (position.value + 1) / csvPageCount.value);
+          } else {
+            let html = '';
+            try {
+              const { highlight } = await loadReaderModule('/vendor/readers/config.js');
+              html = await highlight(text, item.Format);
+            } catch {
+              // Keep malformed configuration files readable as plain text.
+            }
+            if (generation !== readerGeneration) return;
+            configPreview.value = { text, html };
+            await nextTick();
+            if (generation !== readerGeneration) return;
+            textReader.value.scrollTop = position.value;
+            position.value = Math.round(textReader.value.scrollTop);
+            progress.value = textProgress();
+          }
+        }
+        previewBusy.value = false;
+      }
+      const reading = { id, identity: identity.value, since: readingActive() ? performance.now() : null, pending: Promise.resolve() };
+      activeReading = reading;
+      savePosition(reading);
+      reading.timer = setInterval(() => {
+        if (readingActive()) savePosition(reading);
+      }, 15000);
+    } catch (error) {
+      if (generation !== readerGeneration) return;
+      previewBusy.value = false;
+      if (imageFormats.includes(item.Format)) previewError.value = '图片加载失败。';
+      else if (videoFormats.includes(item.Format)) previewError.value = '视频播放器加载失败。';
+      else previewError.value = error.message || '预览失败。';
+    }
+  });
+
+  const listeners = [
+    [document, 'webviewerloaded', watchPdfErrors],
+    [window, 'focus', trackVisibility],
+    [window, 'blur', trackVisibility],
+    [window, 'pageshow', trackVisibility],
+    [window, 'pagehide', flushReading],
+    [document, 'visibilitychange', trackVisibility],
+  ];
+  onMounted(() => {
+    for (const [target, event, handler] of listeners) target.addEventListener(event, handler);
+  });
+  onUnmounted(() => {
+    for (const [target, event, handler] of listeners) target.removeEventListener(event, handler);
+    ++readerGeneration;
+    previewController?.abort();
+    readerView?.destroy();
+    clearTimeout(scrollTimer);
+    if (activeReading) clearInterval(activeReading.timer);
+  });
+
+  return { position, progress, pageCount, textReader, proseReader, pdfFrame, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
+}

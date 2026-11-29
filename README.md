@@ -20,12 +20,12 @@ WackyBooks 是一个自托管电子书库。它扫描服务器上的书籍目录
 
 ## 快速开始
 
-需要 Go 1.25 或更新版本。Linux 上可选装 Poppler 的 `pdfinfo` 和 `pdftoppm`，用于读取 PDF 元数据、生成封面和逐页阅读。使用 Docker 时镜像已内置这些工具。
+需要 Go 1.25 或更新版本。Linux 上可选装 Poppler 的 `pdfinfo` 和 `pdftoppm`，用于读取 PDF 元数据和生成封面。使用 Docker 时镜像已内置这些工具。
 
 在项目根目录运行以下命令。
 
 ```bash
-go run ./app
+go run ./cmd/wackybooks
 ```
 
 1. 在浏览器打开 `http://127.0.0.1:8080`，按页面提示设置本地 `Admin` 的密码。
@@ -37,7 +37,7 @@ go run ./app
 在项目根目录执行以下命令，生成并启动适用于当前操作系统和 CPU 架构的可执行文件。前端资源已内嵌，部署时可以只复制二进制文件。
 
 ```bash
-CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o wackybooks ./app
+CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o wackybooks ./cmd/wackybooks
 ./wackybooks
 ```
 
@@ -48,6 +48,32 @@ WACKY_ADDR=127.0.0.1:8090 WACKY_DATA="./data" ./wackybooks
 ```
 
 前台运行时按 `Ctrl+C` 停止。相对数据目录以启动程序时所在的目录为基准，部署时可使用绝对路径来固定数据位置。
+
+## 项目结构
+
+| 目录 | 用途 |
+| --- | --- |
+| `cmd/wackybooks/` | Go 可执行程序入口和运行配置 |
+| `internal/server/` | HTTP API、书库扫描、认证、SQLite 存储和后端测试 |
+| `internal/webui/` | Go 静态资源处理和嵌入部署，`dist/` 保存生产资源 |
+| `frontend/` | Vue 3 源码、Vite 配置和浏览器阅读器 |
+| `docs/` | 项目文档 |
+
+## Vue 3 前端开发
+
+前端入口为 `frontend/src/main.js`，`App.vue` 组织页面布局和共享状态。页面放在 `views/`，共享组件放在 `components/`，会话、搜索、阅读和管理等业务逻辑放在 `composables/`。
+
+使用 Node.js 22.12 或更新版本，在项目根目录执行：
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Vite 开发服务器默认监听 `127.0.0.1:5173`（也可通过终端输出的地址访问），并将 API 和阅读器资源转发到 `http://127.0.0.1:8080`。请同时启动 Go 服务。后端使用其他地址时，可为 Vite 设置 `WACKY_FRONTEND_BACKEND`。
+
+修改前端后，在 `frontend/` 运行 `npm run build`，并将 `internal/webui/dist/` 中更新的生产资源随源码提交。Go 和 Docker 构建直接嵌入这些静态文件，构建 Go 二进制时无需安装 Node.js。
 
 ## Docker
 
@@ -65,7 +91,9 @@ docker run -d --name wackybooks \
   wackybooks
 ```
 
-进入后台添加书库时填写容器内的路径 `/books`。镜像使用 UID 和 GID `10001` 运行，宿主机上的书库文件需对该用户可读，目录需可遍历。运行镜像基于 Alpine，包含系统 CA 证书和用于 PDF 元数据、封面与逐页阅读的 Poppler 工具。
+进入后台添加书库时填写容器内的路径 `/books`。镜像使用 UID 和 GID `10001` 运行，宿主机上的书库文件需对该用户可读，目录需可遍历。运行镜像基于 Alpine，包含系统 CA 证书和用于 PDF 元数据及封面的 Poppler 工具。
+
+首次启动且 `/data` 为空时没有默认管理员密码。打开页面后使用用户名 `Admin`，并按页面提示设置管理员密码（8–72 字节）；后续登录使用自己设置的密码。Docker 命名卷可直接用于首次启动。
 
 容器内监听 `0.0.0.0:8080`，示例将它发布到宿主机的 `127.0.0.1:8080`。如果宿主机端口已被占用，可将端口映射改为 `-p 127.0.0.1:8090:8080`，然后访问 `http://127.0.0.1:8090`。
 
@@ -75,7 +103,15 @@ docker stop wackybooks
 docker start wackybooks
 ```
 
-如需把状态直接保存到宿主机目录，可将 `-v wackybooks-data:/data` 替换为 `-v "$(pwd)/data:/data"`。先创建该目录并确保容器用户 `10001:10001` 可读写目录及现有状态文件。重建容器时使用同一个卷或宿主机目录即可继续读取已有状态。
+如需把状态直接保存到宿主机目录，可将 `-v wackybooks-data:/data` 替换为 `-v "$(pwd)/data:/data"`。首次使用时可这样创建目录并授予容器用户 `10001:10001` 读写权限：
+
+```bash
+mkdir -p ./data
+sudo chown 10001:10001 ./data
+sudo chmod 700 ./data
+```
+
+如果目录中已有状态文件，也要确保容器用户 `10001:10001` 可读写这些文件。重建容器时使用同一个卷或宿主机目录即可继续读取已有状态。
 
 ### 用 Docker 导出单文件
 
@@ -98,20 +134,33 @@ docker buildx build --target binary --output type=local,dest=dist .
 - 点击封面在线阅读，阅读页可下载原文件。最近阅读显示上次阅读时间、进度和累计时长。时长按阅读页在前台且窗口处于焦点的时间估算，阅读中约每 15 秒保存一次。
 - 每条收藏清单记录保存收藏时间。一本书被同一读者加入多个清单时，收藏人数只计一次。
 
-| 格式 | 阅读与进度 |
-| --- | --- |
-| PDF | 使用 Poppler 逐页阅读并保存页码。缺少 Poppler 或页面渲染失败时，使用浏览器内置阅读器，此时只记录打开时间和阅读时长 |
-| EPUB | 在网页中阅读，保存当前章节 |
-| TXT、LOG、JSON、JSONL、YAML、TOML、INI、PROPERTIES | UTF-8 文本预览，保存滚动位置 |
-| MD、MARKDOWN | 渲染 Markdown 标题、列表、表格和代码块，保存滚动位置 |
-| CSV、TSV | 首行作为列名，每页显示 50 行数据，保存页码 |
-| XLSX | 按工作表分页，每页 50 行，保存工作表和页码 |
-| Parquet | 按行组读取，每页显示 50 行，保存页码 |
-| DOCX | 预览正文段落和受支持的内嵌图片，保存滚动位置 |
-| PPTX | 按幻灯片顺序预览文字，保存幻灯片页码 |
-| PNG、JPEG、GIF、WebP、BMP、AVIF | 由浏览器预览图片 |
+| 格式 | 渲染库 | 异常处理 |
+| --- | --- | --- |
+| PDF | PDF.js（Apache-2.0） | 损坏或解析失败时提示预览失败 |
+| EPUB、TXT | Prose Reader（MIT） | EPUB 损坏时停止渲染并显示提示 |
+| CSV | Papa Parse（MIT）与 Vue 表格 | 首行作为列名，每页 50 行，非法 CSV 显示提示 |
+| JSON、JSONL、YAML、TOML、INI、PROPERTIES，以及 Java、C/C++、C#、Go、Python、JavaScript/JSX、TypeScript/TSX、Rust、Shell、SQL、HTML、CSS | Shiki（MIT） | 解析或高亮失败时原样显示文本 |
+| PNG、JPG、JPEG、GIF、BMP、WebP | Viewer.js（MIT） | 支持缩放、平移、旋转、全屏和翻转，加载失败时显示占位提示 |
 
-Office 预览以提取的内容为主。预览最多显示 100 列，文本类预览最多读取前 2 MiB。Office 文件的预览大小上限为 64 MiB，CSV、TSV 和 Parquet 为 512 MiB。超出预览范围的内容可通过阅读页下载原文件。
+书库只收录以上格式。数据库升级会将其他格式的已有索引标记为离线，保留文件及历史记录。
+已有书库重新扫描后会收录新增支持的源码文件。
+
+本软件是纯只读阅读器，不支持编辑修改，也不支持 Office 文档。
+
+| 格式 | 渲染库 | 图片支持 | 异常处理 |
+| --- | --- | --- | --- |
+| PDF | PDF.js（Apache-2.0） | 原生支持 | 损坏或解析失败时提示预览失败 |
+| EPUB / TXT | @prose-reader/core（MIT） | EPUB 内置图片 | 损坏 EPUB 提示文件损坏并停止 |
+| MOBI / AZW / AZW3 / FB2 / CBZ | foliate-js（MIT） | 支持提取内嵌图片 | DRM、损坏或异常文件提示无法打开 |
+| Markdown（md） | marked（MIT） | 支持 Markdown 图片 | 解析异常时原样展示文本 |
+| CSV | Papa Parse + Vue 表格组件（MIT） | 不支持 | 解析失败时提示不是合法 CSV |
+| JSON、JSONL、YAML、TOML、INI、PROPERTIES 及 Java、C++、C#、Go、Python、JS、TS、Rust | Shiki（MIT） | 不支持 | 识别失败时关闭高亮并展示原文 |
+| PNG、JPG、JPEG、GIF、BMP、WebP | Viewer.js（MIT） | 支持缩放、平移、旋转和全屏 | 加载失败时显示占位提示 |
+| MP4 / WebM | Video.js（Apache-2.0） | 不适用 | 编码不支持或损坏时提示无法播放，H.265 和 AV1 取决于浏览器 |
+
+CBR 漫画包暂不支持。视频优先使用 H.264 + AAC 的 MP4，WebM 由浏览器原生解码能力决定。
+
+浏览器渲染库随应用打包。修改阅读器依赖后，在 `frontend/readers` 目录运行 `npm ci` 和 `npm run build` 更新打包资源。
 
 ### 封面和元数据
 
@@ -131,6 +180,8 @@ WackyBooks 可读取 EPUB 内置元数据和封面。自定义封面可放在书
 修改元数据后，在后台重新扫描书库。
 
 ## 登录与书库授权
+
+系统启动、登录和主页数据请求的逐步说明见 [系统启动、登录与主页数据流](docs/startup-login-home-flow.md)。
 
 | 登录名 | 认证方式 |
 | --- | --- |
@@ -197,7 +248,7 @@ WackyBooks 可读取 EPUB 内置元数据和封面。自定义封面可放在书
 
 ### SQLite 表结构
 
-当前数据库结构版本为 `4`（`PRAGMA user_version`）。首次启动时直接创建当前表结构。建表语句见 [app/storage_sqlite.go](app/storage_sqlite.go)。
+当前数据库结构版本为 `6`（`PRAGMA user_version`）。首次启动时直接创建当前表结构。建表语句见 [app/storage_sqlite.go](app/storage_sqlite.go)。
 
 | 表 | 整数主键与关联 | 用途 |
 | --- | --- | --- |
@@ -213,7 +264,7 @@ WackyBooks 可读取 EPUB 内置元数据和封面。自定义封面可放在书
 
 - `public_key` 是书库、读者和书籍的唯一文本标识。书库和书籍 API 使用整数 ID，书库的 public_key 用于保持扫描标识稳定。内置管理员的读者 `public_key` 使用空字符串。
 - 历史书籍即使暂时无法扫描，也保留其收藏和阅读记录。书籍重新出现后会复用原有整数 ID。
-- 阅读位置从 `0` 开始，表示页索引、章节索引或滚动像素位置。XLSX 位置同时编码工作表索引和页索引。
+- 阅读位置从 `0` 开始，表示页索引、章节索引或滚动像素位置。
 - `opened_ms` 和 `added_ms` 使用 Unix 毫秒时间戳。`duration_ms` 是累计时长，单位为毫秒。
 - `books_library` 索引覆盖 `(library_id, active)`，`favorites_book` 索引覆盖 `(book_id, list_id)`。收藏人数查询对同一本书的 `reader_id` 去重，同一读者添加到多个清单时只计一人。
 

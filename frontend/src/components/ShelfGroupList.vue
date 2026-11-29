@@ -1,0 +1,75 @@
+<script setup>
+import { computed, ref, watch } from 'vue';
+import { link } from '../format.js';
+
+const props = defineProps({
+  label: { type: String, required: true },
+  route: { type: String, required: true },
+  groups: { type: Array, required: true },
+  selected: { type: String, default: '' },
+});
+
+const pageSize = 24;
+const page = ref(1);
+const pageCount = computed(() => Math.max(1, Math.ceil(props.groups.length / pageSize)));
+const currentPage = computed(() => Math.min(page.value, pageCount.value));
+const visibleGroups = computed(() => {
+  const offset = (currentPage.value - 1) * pageSize;
+  return props.groups.slice(offset, offset + pageSize);
+});
+
+const selectedPage = computed(() => {
+  const index = props.groups.findIndex(group => group.name === props.selected);
+  return Math.floor(Math.max(0, index) / pageSize) + 1;
+});
+watch([() => props.selected, selectedPage], () => {
+  page.value = selectedPage.value;
+}, { immediate: true });
+</script>
+
+<template>
+  <section class="group-list" :aria-label="label">
+    <ul class="group-grid">
+      <li v-for="group in visibleGroups" :key="group.name">
+        <a :href="link(route, group.name)" :aria-current="group.name === selected ? 'location' : null">
+          {{ group.name }}
+        </a>
+      </li>
+    </ul>
+    <nav v-if="pageCount > 1" class="shelf-pagination" :aria-label="label + '分页'">
+      <button type="button" :disabled="currentPage === 1" @click="page = currentPage - 1">上一页</button>
+      <span role="status">第 {{ currentPage }} / {{ pageCount }} 页</span>
+      <button type="button" :disabled="currentPage === pageCount" @click="page = currentPage + 1">下一页</button>
+    </nav>
+  </section>
+</template>
+
+<style scoped>
+.group-list {
+  margin-bottom: 1.5rem;
+  padding: .75rem;
+  border: 1px solid var(--line);
+  border-radius: .9rem;
+  background: var(--panel);
+}
+.group-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr));
+  gap: .35rem .65rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.group-grid a {
+  display: block;
+  height: 100%;
+  padding: .4rem .55rem;
+  border-radius: .45rem;
+  overflow-wrap: anywhere;
+}
+.group-grid a:hover, .group-grid a:focus-visible, .group-grid a[aria-current] {
+  background: var(--active);
+  color: var(--accent-dark);
+}
+.group-grid a[aria-current] { font-weight: 700; }
+</style>

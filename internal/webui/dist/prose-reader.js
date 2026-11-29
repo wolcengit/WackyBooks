@@ -1,0 +1,143 @@
+import {
+  createArchiveFromJszip, createArchiveFromText, createReader, defer, filter,
+  firstValueFrom, generateManifestFromArchive, generateResourceFromArchive, JSZip, purify, timeout,
+} from './vendor/readers/prose.js';
+
+const policy = "default-src 'none'; img-src blob: data:; style-src blob: 'unsafe-inline'; font-src blob: data:; media-src blob:; base-uri 'none'; form-action 'none'";
+
+function ensureRandomUUID() {
+  // Prose Reader needs UUIDs even when the server is accessed over plain HTTP.
+  if (typeof crypto.randomUUID === 'function') return;
+  Object.defineProperty(crypto, 'randomUUID', {
+    configurable: true,
+    writable: true,
+    value() {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+      return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+    },
+  });
+}
+
+async function chapterHTML(body, kind) {
+  const text = typeof body === 'string' ? body : await body.text();
+  const parser = new DOMParser();
+  // Use HTML parsing for chapters that rely on named entities such as &nbsp;.
+  const doc = parser.parseFromString(kind === 'text/plain' ? '<pre></pre>' : text, 'text/html');
+  if (kind === 'text/plain') {
+    const pre = doc.querySelector('pre');
+    pre.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere';
+    pre.textContent = text;
+  }
+  for (const link of doc.querySelectorAll('link')) {
+    if (link.getAttribute('rel')?.toLowerCase() !== 'stylesheet') link.remove();
+  }
+  purify.sanitize(doc.documentElement, {
+    IN_PLACE: true,
+    WHOLE_DOCUMENT: true,
+    ADD_TAGS: ['link'],
+    FORBID_TAGS: ['script', 'iframe', 'frame', 'object', 'embed', 'base', 'form', 'foreignObject'],
+  });
+  for (const meta of doc.querySelectorAll('meta[http-equiv]')) meta.remove();
+  const csp = doc.createElement('meta');
+  csp.httpEquiv = 'Content-Security-Policy';
+  csp.content = policy;
+  doc.head.prepend(csp);
+  return '<!doctype html>' + doc.documentElement.outerHTML;
+}
+
+export async function openProse(container, response, format, position, signal, onPosition, onError) {
+  const isEpub = format === 'epub';
+  let archive;
+  if (isEpub) {
+    const data = await response.arrayBuffer();
+    try {
+      archive = await createArchiveFromJszip(await JSZip.loadAsync(data));
+    } catch (error) {
+      throw new Error('EPUB 文件损坏，无法读取压缩包。', { cause: error });
+    }
+  } else {
+    archive = await createArchiveFromText(await response.blob(), { mimeType: 'text/plain' });
+  }
+  let reader;
+  let updates;
+  let navigation;
+  function destroy() {
+    updates?.unsubscribe();
+    navigation?.unsubscribe();
+    reader?.destroy();
+    void archive.close().catch(console.error);
+  }
+  try {
+    if (isEpub && !archive.recordsByUri.has('META-INF/container.xml')) {
+      throw new Error('EPUB 缺少容器索引，无法预览。');
+    }
+    if (isEpub && archive.records.some(record => !record.dir && record.size > 64 * 1024 * 1024)) {
+      throw new Error('文件包含超过 64 MiB 的单个资源，无法预览。');
+    }
+    const manifest = await generateManifestFromArchive(archive).catch(error => {
+      throw new Error(isEpub ? '无法读取 EPUB 目录或元数据。' : '无法读取 TXT 内容。', { cause: error });
+    });
+    if (!manifest.spineItems.length || (isEpub && manifest.mediaType !== 'application/epub+zip')) {
+      throw new Error('文件没有可阅读的内容。');
+    }
+    signal.throwIfAborted();
+    ensureRandomUUID();
+    reader = createReader({
+      manifest,
+      target: isEpub ? { type: 'spineItem', value: Math.max(0, Math.min(position, manifest.spineItems.length - 1)) } : undefined,
+      getResource: item => defer(async () => {
+        const resourcePath = item.containerUri ?? decodeURIComponent(item.href.replace(/^file:\/\//, '').split(/[?#]/, 1)[0]);
+        const { body, params } = await generateResourceFromArchive(archive, resourcePath);
+        if (body === undefined) throw new Error('书籍资源缺失');
+        const kind = (params.contentType || item.mediaType || '').split(';')[0].trim().toLowerCase();
+        if (['text/plain', 'text/html', 'application/xhtml+xml'].includes(kind)) {
+          return new Response(await chapterHTML(body, kind), { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+        }
+        if (manifest.spineItems.some(chapter => chapter.href === item.href) && !/^image\/(png|jpeg|gif|bmp|webp|svg\+xml)$/.test(kind)) {
+          throw new Error('章节格式不受支持');
+        }
+        return new Response(body, { headers: { 'Content-Type': kind || 'application/octet-stream' } });
+      }),
+    });
+    const ready = firstValueFrom(reader.navigation.readingPosition$.pipe(
+      filter(value => value.status !== 'pending'), timeout(15000),
+    ));
+    reader.mount(container);
+    if ((await ready).status === 'error') throw new Error(isEpub ? 'EPUB 章节无法加载。' : 'TXT 内容无法加载。');
+    signal.throwIfAborted();
+    if (!isEpub && position > 0) {
+      const last = Math.max(0, reader.pagination.state.begin.numberOfPagesInSpineItem - 1);
+      reader.navigation.goToPageOfSpineItem({ spineItemId: 0, pageIndex: Math.min(position, last) });
+    }
+    updates = reader.pagination.state$.subscribe(({ begin, isSettled }) => {
+      if (!isSettled) return;
+      const chapter = begin.spineItemIndex ?? 0;
+      const page = begin.pageIndexInSpineItem ?? 0;
+      const pages = Math.max(1, begin.numberOfPagesInSpineItem);
+      const count = manifest.spineItems.length;
+      onPosition(isEpub ? chapter : page, isEpub ? count : pages,
+        Math.round(100 * (chapter + (page + 1) / pages) / count));
+    });
+    navigation = reader.navigation.readingPosition$.subscribe(value => {
+      if (value.status === 'error') onError();
+    });
+    return {
+      turn(forward) {
+        const right = forward !== (manifest.readingDirection === 'rtl');
+        if (right) reader.navigation.turnRightOrBottom();
+        else reader.navigation.turnLeftOrTop();
+      },
+      go(index) {
+        if (isEpub) reader.navigation.goToSpineItem({ indexOrId: index });
+        else reader.navigation.goToPageOfSpineItem({ spineItemId: 0, pageIndex: index });
+      },
+      destroy,
+    };
+  } catch (error) {
+    destroy();
+    throw error;
+  }
+}

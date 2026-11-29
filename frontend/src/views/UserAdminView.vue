@@ -1,0 +1,35 @@
+<script setup>
+import { useAppContext } from '../context.js';
+
+const {
+  session: { ldapEnabled },
+  userManager: { users, editUser, editAccess },
+} = useAppContext();
+</script>
+
+<template>
+  <main class="content">
+    <div class="page-heading">
+      <h1>用户管理</h1>
+      <button class="primary" @click="editUser()">＋ 新增本地用户</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>用户</th><th>来源</th><th>状态</th><th>书库授权</th><th>操作</th></tr></thead>
+        <tbody>
+          <tr><td>Admin</td><td>本地管理员</td><td>启用</td><td>全部书库</td><td></td></tr>
+          <tr v-for="user in users" :key="user.ID">
+            <td>{{ user.Username }}</td><td>{{ user.Source==='ldap' ? 'LDAP' : user.Source==='oidc' ? 'OIDC' : '本地' }}</td>
+            <td>{{ user.Disabled ? '停用' : '启用' }}</td>
+            <td>{{ user.LibraryIDs?.length ? user.LibraryIDs.length + ' 个书库' : '未授权' }}</td>
+            <td><div class="actions">
+              <button @click="editUser(user)">编辑</button>
+              <button @click="editAccess(user)">书库授权</button>
+            </div></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p v-if="ldapEnabled" class="admin-hint">LDAP 用户首次登录后会出现在此列表。</p>
+  </main>
+</template>
