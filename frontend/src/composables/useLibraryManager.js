@@ -1,6 +1,6 @@
 import { ref, watch } from 'vue';
 
-export function useLibraryManager({ api, task, notice, loadCatalog }, { dialog, dialogMode, dialogError, showDialog }) {
+export function useLibraryManager({ api, task, notice, loadCatalog, watchScan }, { dialog, dialogMode, dialogError, showDialog }) {
   const libraryForm = ref({});
   const supportedFormats = ['pdf','epub','txt','mobi','azw','azw3','fb2','cbz','md','csv','json','jsonl','yaml','toml','ini','properties','java','c','h','cc','cpp','cxx','hpp','hh','hxx','cs','go','py','pyi','js','mjs','cjs','jsx','ts','mts','cts','tsx','rs','sh','bash','zsh','sql','html','htm','css','png','jpg','jpeg','gif','bmp','webp','mp4','webm'];
   const formatGroups = [
@@ -19,14 +19,14 @@ export function useLibraryManager({ api, task, notice, loadCatalog }, { dialog, 
   function scan() {
     return task(async () => {
       await api('/api/scan', 'POST');
-      await loadCatalog();
+      watchScan();
       notice.value = '扫描任务已加入后台队列';
     });
   }
   function scanLibrary(lib) {
     return task(async () => {
       await api('/api/library/scan', 'POST', { ID: lib.ID });
-      await loadCatalog();
+      watchScan();
       notice.value = '书库「' + lib.Name + '」扫描任务已加入后台队列';
     });
   }

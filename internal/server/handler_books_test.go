@@ -267,3 +267,46 @@ func TestCatalogRespondsWhileScanWaitsForSQLiteWriter(t *testing.T) {
 		}
 	}
 }
+
+func TestShelfCatalogAndScanStatus(t *testing.T) {
+	db, err := openStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &Server{
+		db: db,
+		state: State{
+			Libraries: []Library{{ID: 1}, {ID: 2}},
+			Users:     map[string]User{"reader": {LibraryIDs: []int64{1}}},
+		},
+		books: map[int64]Book{
+			1: {ID: 1, Library: 1, Metadata: Metadata{Title: "Visible", Description: "Large text", Series: "Series"}},
+			2: {ID: 2, Library: 2, Metadata: Metadata{Title: "Private"}},
+		},
+		tasks:    []BackgroundTask{{Status: "running"}},
+		sessions: map[string]Session{"reader": {readerID: "reader", Expires: time.Now().Add(time.Minute)}},
+	}
+	get := func(path string) string {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.AddCookie(&http.Cookie{Name: "wacky_session", Value: "reader"})
+		w := httptest.NewRecorder()
+		s.api(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s status %d: %s", path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	body := get("/api/catalog?view=shelf")
+	if !strings.Contains(body, "Visible") || !strings.Contains(body, "Series") || strings.Contains(body, "Private") || strings.Contains(body, "Large text") {
+		t.Fatalf("unexpected shelf payload: %s", body)
+	}
+	if got := strings.TrimSpace(get("/api/scan/status")); got != "true" {
+		t.Fatalf("running scan status = %s", got)
+	}
+	s.tasks[0].Status = "completed"
+	if got := strings.TrimSpace(get("/api/scan/status")); got != "false" {
+		t.Fatalf("completed scan status = %s", got)
+	}
+}

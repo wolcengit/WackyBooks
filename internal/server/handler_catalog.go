@@ -2,6 +2,7 @@ package server
 
 // 本文件负责书目索引、可见书库筛选、目录响应和全文搜索。
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -50,7 +51,7 @@ func (s *Server) indexBookSet(books map[string]Book, libraryID int64) error {
 		if err != nil {
 			return err
 		}
-		terms := []string{book.Title, book.Path, book.Publisher, book.Format, book.Description, book.Language, book.Identifier, book.Date}
+		terms := []string{book.Title, book.Path, book.Publisher, book.Series, book.Format, book.Description, book.Language, book.Identifier, book.Date}
 		terms = append(terms, book.Authors...)
 		terms = append(terms, book.Subjects...)
 		if err = stmt.QueryRow(key, book.Library, string(metadata), strings.ToLower(strings.Join(terms, "\n")), strings.ToLower(book.Title), book.Format).Scan(&book.ID); err != nil {
@@ -67,9 +68,9 @@ const visibleBooks = ` FROM books b WHERE b.active=1 AND b.library_id IS NOT NUL
   WHERE g.reader_id=(SELECT id FROM readers WHERE public_key=?) AND g.library_id=b.library_id AND u.disabled=0))`
 const selectBooks = `SELECT b.id,b.library_id,b.metadata,(SELECT COUNT(DISTINCT l.reader_id) FROM favorites f JOIN lists l ON l.id=f.list_id WHERE f.book_id=b.id) AS favorite_count`
 
-func (s *Server) listBooks(query string, args ...any) ([]Book, error) {
+func (s *Server) listBooks(ctx context.Context, query string, args ...any) ([]Book, error) {
 	books := []Book{}
-	err := readRows(s.db, query, func(rows *sql.Rows) error {
+	err := readRowsContext(ctx, s.db, query, func(rows *sql.Rows) error {
 		var meta string
 		var count int
 		var id, libraryID int64
@@ -89,7 +90,7 @@ func (s *Server) listBooks(query string, args ...any) ([]Book, error) {
 
 // restoreBookIndex 从 SQLite 恢复已扫描的书籍，启动时无需访问书库文件。
 func (s *Server) restoreBookIndex() error {
-	books, err := s.listBooks(`SELECT id,library_id,metadata,0 FROM books WHERE active=1 AND library_id IS NOT NULL`)
+	books, err := s.listBooks(context.Background(), `SELECT id,library_id,metadata,0 FROM books WHERE active=1 AND library_id IS NOT NULL`)
 	if err != nil {
 		return err
 	}
@@ -118,22 +119,55 @@ func (s *Server) restoreBookIndex() error {
 	return nil
 }
 
-func (s *Server) catalog(w http.ResponseWriter, session Session) {
+func (s *Server) scanInProgress() bool {
 	s.taskMu.Lock()
-	scanning := false
+	defer s.taskMu.Unlock()
 	for _, task := range s.tasks {
 		if task.Status == "queued" || task.Status == "running" {
-			scanning = true
-			break
+			return true
 		}
 	}
-	s.taskMu.Unlock()
-	books, err := s.listBooks(selectBooks+visibleBooks, session.Admin, session.readerID)
+	return false
+}
+
+// shelfBook contains the fields used for grouping, cards, navigation and the reader.
+type shelfBook struct {
+	ID, Library                            int64
+	Title, Path, Format, Publisher, Series string
+	Authors                                []string
+	Added                                  time.Time
+}
+
+func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session) {
+	scanning := s.scanInProgress()
+	compact := r.URL.Query().Get("view") == "shelf"
+	var books any
+	if compact {
+		items := []shelfBook{}
+		for _, book := range s.books {
+			if s.canAccessLibrary(session, book.Library) {
+				items = append(items, shelfBook{
+					ID: book.ID, Library: book.Library, Title: book.Title, Path: book.Path,
+					Format: book.Format, Publisher: book.Publisher, Series: book.Series,
+					Authors: book.Authors, Added: book.Added,
+				})
+			}
+		}
+		books = items
+	} else {
+		items, err := s.listBooks(r.Context(), selectBooks+visibleBooks, session.Admin, session.readerID)
+		if err != nil {
+			storageError(w, err)
+			return
+		}
+		books = items
+	}
+	reader, err := s.visibleReaderData(session)
 	if err != nil {
 		storageError(w, err)
 		return
 	}
-	reader, err := s.visibleReaderData(session)
+	tags, err := s.visibleTags(session)
 	if err != nil {
 		storageError(w, err)
 		return
@@ -148,11 +182,13 @@ func (s *Server) catalog(w http.ResponseWriter, session Session) {
 			library.Directory = ""
 		}
 		libraries = append(libraries, library)
-		directories[library.ID] = s.directories[library.ID]
+		if !compact {
+			directories[library.ID] = s.directories[library.ID]
+		}
 	}
 	reply(w, map[string]any{"libraries": libraries, "books": books, "directories": directories,
 		"reading": reader.Reading, "lists": reader.Lists, "favoriteDates": reader.FavoriteDates, "scanning": scanning,
-		"booksPerPage": s.state.pageSize()})
+		"booksPerPage": s.state.pageSize(), "tags": tags})
 }
 
 func (s *Server) backgroundTasks(w http.ResponseWriter) {
@@ -194,9 +230,11 @@ func (s *Server) searchBooks(w http.ResponseWriter, r *http.Request, session Ses
 		return
 	}
 	const pageSize = 48
-	books, err := s.listBooks(query+` LIMIT ? OFFSET ?`, append(args, pageSize+1, offset)...)
+	books, err := s.listBooks(r.Context(), query+` LIMIT ? OFFSET ?`, append(args, pageSize+1, offset)...)
 	if err != nil {
-		storageError(w, err)
+		if r.Context().Err() == nil {
+			storageError(w, err)
+		}
 		return
 	}
 	more := len(books) > pageSize

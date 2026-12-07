@@ -215,8 +215,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/session", "/api/login", "/api/logout", "/api/password",
 		"/api/oidc/login", "/api/oidc/callback", "/api/oidc", "/api/oidc/test",
 		"/api/ldap", "/api/ldap/test", "/api/users", "/api/users/access",
-		"/api/library", "/api/library/scan", "/api/directories", "/api/scan",
-		"/api/catalog", "/api/search", "/api/tasks", "/api/list", "/api/reading", "/api/settings":
+		"/api/library", "/api/library/scan", "/api/directories", "/api/scan", "/api/scan/status",
+		"/api/catalog", "/api/search", "/api/tasks", "/api/list", "/api/tags", "/api/reading", "/api/settings":
 		operation = r.URL.Path
 	default:
 		if strings.HasPrefix(r.URL.Path, "/api/book/") {
@@ -246,7 +246,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "POST /api/login", "GET /api/oidc/callback",
 		"POST /api/password", "POST /api/ldap", "POST /api/oidc",
 		"POST /api/users", "POST /api/users/access", "POST /api/settings",
-		"POST /api/library", "DELETE /api/library", "POST /api/list", "POST /api/reading":
+		"POST /api/library", "DELETE /api/library", "POST /api/list", "POST /api/tags", "POST /api/reading":
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
 	}
@@ -351,12 +351,17 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 			reply(w, true)
 		}
-	case "GET /api/catalog", "POST /api/scan":
-		if r.Method == "POST" {
-			s.enqueueScan(0, "扫描书库", requestID)
-		}
-		s.catalog(w, session)
+	case "GET /api/catalog":
+		s.catalog(w, r, session)
+	case "GET /api/scan/status":
+		reply(w, s.scanInProgress())
+	case "POST /api/scan":
+		s.enqueueScan(0, "扫描书库", requestID)
+		reply(w, true)
 	case "GET /api/search":
+		if r.Context().Err() != nil {
+			return
+		}
 		s.searchBooks(w, r, session)
 	case "POST /api/library", "DELETE /api/library":
 		s.library(w, r)
@@ -379,6 +384,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}) {
 			reply(w, settings)
 		}
+	case "POST /api/tags":
+		s.changeTag(w, r, session)
 	case "POST /api/list":
 		s.changeList(w, r, session)
 	case "POST /api/reading":

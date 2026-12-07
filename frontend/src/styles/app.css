@@ -361,3 +361,26 @@ html::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb, *::-webkit-scrollb
 @media (prefers-reduced-motion: reduce) { .loading-spinner { animation-duration: 2s; } }
 .loading-status, .login-submit { display: inline-flex; align-items: center; justify-content: center; gap: .6rem; }
 .login-submit .loading-spinner { width: 1rem; height: 1rem; border-width: .13rem; border-top-color: currentColor; }
+
+.tag-actions, .book-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem;
+}
+.book-tags { margin-top: .45rem; }
+.book-tags a, .book-tags button {
+  max-width: 100%;
+  padding: .16rem .45rem;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  font-size: .75rem;
+}
+.book-tags a {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent-dark);
+  background: var(--active);
+}
+.tag-options { max-height: 12rem; overflow-y: auto; }

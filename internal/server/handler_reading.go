@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-func (s *Server) visibleReaderData(session Session) (ReaderData, error) {
+func (s *Server) visibleLists(session Session) (ReaderData, error) {
 	reader := ReaderData{
-		Lists: make(map[string][]int64), Reading: make(map[int64]Reading),
+		Lists:         make(map[string][]int64),
 		FavoriteDates: make(map[string]map[int64]*time.Time),
 	}
 	id := session.readerID
@@ -49,7 +49,16 @@ func (s *Server) visibleReaderData(session Session) (ReaderData, error) {
 	}, id); err != nil {
 		return reader, err
 	}
-	err := readRows(s.db, `SELECT book_id,position,opened_ms,duration_ms,progress FROM reading WHERE reader_id=(SELECT id FROM readers WHERE public_key=?)`, func(rows *sql.Rows) error {
+	return reader, nil
+}
+
+func (s *Server) visibleReaderData(session Session) (ReaderData, error) {
+	reader, err := s.visibleLists(session)
+	if err != nil {
+		return reader, err
+	}
+	reader.Reading = make(map[int64]Reading)
+	err = readRows(s.db, `SELECT book_id,position,opened_ms,duration_ms,progress FROM reading WHERE reader_id=(SELECT id FROM readers WHERE public_key=?)`, func(rows *sql.Rows) error {
 		var book int64
 		var record Reading
 		var opened int64
@@ -61,7 +70,7 @@ func (s *Server) visibleReaderData(session Session) (ReaderData, error) {
 			reader.Reading[book] = record
 		}
 		return nil
-	}, id)
+	}, session.readerID)
 	return reader, err
 }
 
@@ -145,12 +154,12 @@ func (s *Server) changeList(w http.ResponseWriter, r *http.Request, session Sess
 		storageError(w, err)
 		return
 	}
-	reader, err := s.visibleReaderData(session)
+	reader, err := s.visibleLists(session)
 	if err != nil {
 		storageError(w, err)
 		return
 	}
-	reply(w, reader.Lists)
+	reply(w, map[string]any{"lists": reader.Lists, "favoriteDates": reader.FavoriteDates})
 }
 
 // saveReading 校验书籍权限和阅读位置，并原子更新进度与阅读时长。

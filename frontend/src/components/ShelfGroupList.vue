@@ -6,7 +6,7 @@ const props = defineProps({
   label: { type: String, required: true },
   route: { type: String, required: true },
   groups: { type: Array, required: true },
-  selected: { type: String, default: '' },
+  selected: { type: [String, Number], default: '' },
 });
 
 const pageSize = 24;
@@ -19,7 +19,7 @@ const visibleGroups = computed(() => {
 });
 
 const selectedPage = computed(() => {
-  const index = props.groups.findIndex(group => group.name === props.selected);
+  const index = props.groups.findIndex(group => (group.id ?? group.name) === props.selected);
   return Math.floor(Math.max(0, index) / pageSize) + 1;
 });
 watch([() => props.selected, selectedPage], () => {
@@ -30,8 +30,8 @@ watch([() => props.selected, selectedPage], () => {
 <template>
   <section class="group-list" :aria-label="label">
     <ul class="group-grid">
-      <li v-for="group in visibleGroups" :key="group.name">
-        <a :href="link(route, group.name)" :aria-current="group.name === selected ? 'location' : null">
+      <li v-for="group in visibleGroups" :key="group.id ?? group.name">
+        <a :href="link(route, group.id ?? group.name)" :aria-current="(group.id ?? group.name) === selected ? 'location' : null">
           {{ group.name }}
         </a>
       </li>

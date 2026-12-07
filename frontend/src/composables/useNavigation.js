@@ -2,7 +2,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { link } from '../format.js';
 
 export function useNavigation({ signed, admin, catalog, query }) {
-  const navigation = [['home','主页','⌂'],['favorites','收藏','☆'],['publishers','出版社','▤'],['authors','作者','♙']];
+  const navigation = [['home','主页','⌂'],['favorites','收藏','☆'],['publishers','出版社','▤'],['authors','作者','♙'],['series','系列','▥'],['tags','标签','#']];
   const parts = ref([]);
   const expandedFolders = ref(new Set());
   const returnRoutes = new Map();

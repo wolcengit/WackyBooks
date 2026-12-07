@@ -11,6 +11,7 @@ const {
     workCount, title, sections, folderRows, currentFolder, toggleFolder,
     groupLabel, groupRows, selectedGroup, visibleSections, turnShelfPage, coverColor,
   },
+  tags: { bookTags, editBookTags, editTag, deleteTag },
   favorites: { editList, deleteList, chooseLists, isFavorite },
 } = useAppContext();
 </script>
@@ -23,6 +24,7 @@ const {
         <p v-if="page==='home' && catalogLoaded" class="library-summary">{{ catalog.libraries.length }} 个书库 <span aria-hidden="true">·</span> {{ workCount }} 本书</p>
       </div>
         <div v-if="page==='home'" class="book-stack" aria-hidden="true"><i></i><i></i><i></i></div>
+      <button v-if="page==='tags' && catalogLoaded" class="primary" @click="editTag()">＋ 新建标签</button>
       <button v-if="page==='favorites'" class="primary" @click="editList">＋ 新建清单</button>
       <button v-if="admin && page==='home' && catalogLoaded && !catalog.libraries.length" class="primary" @click="go('admin-libraries')">＋ 添加书库</button>
     </div>
@@ -49,7 +51,7 @@ const {
       </nav>
     </template>
     <ShelfGroupList v-if="groupLabel && groupRows.length" :key="page"
-      :label="groupLabel" :route="page" :groups="groupRows" :selected="selectedGroup?.name" />
+      :label="groupLabel" :route="page" :groups="groupRows" :selected="selectedGroup?.id ?? selectedGroup?.name" />
     <div :class="{ 'library-layout': page==='library' && library }">
     <nav v-if="page==='library' && library" class="directory-tree" aria-label="目录树">
       <ul>
@@ -66,10 +68,14 @@ const {
     <div class="shelves">
     <p v-if="page==='search' && searchError" class="empty" role="alert">{{ searchError }}</p>
     <p v-if="page==='search' && searchBusy && !sections[0]?.books.length" class="empty" role="status">正在搜索…</p>
-    <p v-if="!sections.length" class="empty">{{ page==='favorites' ? '暂无收藏清单' : '暂无书籍' }}</p>
+    <p v-if="!sections.length" class="empty">{{ page==='favorites' ? '暂无收藏清单' : page==='tags' ? '暂无标签' : '暂无书籍' }}</p>
     <section v-for="section in visibleSections" :key="section.key" class="shelf">
       <div v-if="section.name" class="section-heading">
         <h2>{{ section.name }}</h2>
+        <div v-if="page==='tags'" class="tag-actions">
+          <button type="button" @click="editTag({ ID: section.id, Name: section.name })">重命名</button>
+          <button type="button" class="danger" @click="deleteTag({ ID: section.id, Name: section.name })">删除标签</button>
+        </div>
         <button v-if="page==='favorites'" class="danger" @click="deleteList(section.name)">删除清单</button>
       </div>
       <p v-if="!section.books.length" class="empty">{{ section.empty || '暂无书籍' }}</p>
@@ -84,6 +90,7 @@ const {
               <a class="book-title book-ellipsis" :title="item.Title" :href="link('read',item.ID)">{{ item.Title }}</a>
               <p v-if="item.Authors?.length" class="book-ellipsis" :title="item.Authors.join('、')">{{ item.Authors.join('、') }}</p>
               <p v-if="item.Publisher" class="book-ellipsis" :title="item.Publisher">{{ item.Publisher }}</p>
+              <p v-if="item.Series" class="book-ellipsis" :title="item.Series">{{ item.Series }}</p>
               <p v-if="page==='search'">{{ item.FavoriteCount }} 人收藏</p>
               <p v-if="page==='favorites'">{{ catalog.favoriteDates[section.name]?.[item.ID] ? '收藏于 ' + dateLabel(catalog.favoriteDates[section.name][item.ID]) : '收藏日期未知' }}</p>
               <template v-if="section.name==='最近阅读' && catalog.reading[item.ID]">
@@ -98,6 +105,10 @@ const {
               {{ edition.Format.toUpperCase() }}
             </a>
           </nav>
+          <div class="book-tags">
+            <a v-for="tag in bookTags(item)" :key="tag.ID" :href="link('tags', tag.ID)" :title="tag.Name">{{ tag.Name }}</a>
+            <button type="button" :aria-label="'编辑标签 · ' + item.Title" @click="editBookTags(item)">＋ 标签</button>
+          </div>
         </article>
       </div>
       <nav v-if="section.pageCount > 1" class="shelf-pagination" :aria-label="(section.name || title) + '分页'">

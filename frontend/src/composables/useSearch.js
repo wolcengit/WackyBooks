@@ -4,7 +4,7 @@ export function useSearch({ signed, catalog, query, api }, { page, parts, go }) 
   const formats = computed(() => [...new Set(catalog.value.books.map(item => item.Format))].sort());
   const searchLibrary = ref(''), searchFormat = ref(''), searchOrder = ref('title');
   const searchBooks = ref([]), searchMore = ref(false), searchBusy = ref(false), searchError = ref('');
-  let searchRequest = 0;
+  let searchRequest;
 
   function search() {
     const value = query.value.trim();
@@ -12,7 +12,9 @@ export function useSearch({ signed, catalog, query, api }, { page, parts, go }) 
     else go('search', value);
   }
   async function loadSearch(append = false) {
-    const request = ++searchRequest;
+    searchRequest?.abort();
+    const request = new AbortController();
+    searchRequest = request;
     searchBusy.value = true;
     searchError.value = '';
     if (!append) {
@@ -24,7 +26,7 @@ export function useSearch({ signed, catalog, query, api }, { page, parts, go }) 
       sort: searchOrder.value, offset: append ? searchBooks.value.length : 0,
     });
     try {
-      const result = await (await api('/api/search?' + params)).json();
+      const result = await (await api('/api/search?' + params, 'GET', undefined, false, request.signal)).json();
       if (request !== searchRequest) return;
       searchBooks.value = append ? [...searchBooks.value, ...result.books] : result.books;
       searchMore.value = result.more;
@@ -36,7 +38,11 @@ export function useSearch({ signed, catalog, query, api }, { page, parts, go }) 
   }
   watch([signed, page, () => parts.value[1], searchLibrary, searchFormat, searchOrder], () => {
     if (signed.value && page.value === 'search') void loadSearch();
-    else ++searchRequest;
+    else {
+      searchRequest?.abort();
+      searchRequest = null;
+      searchBusy.value = false;
+    }
   });
 
   watch(() => catalog.value.libraries, libraries => {

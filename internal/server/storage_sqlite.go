@@ -2,6 +2,7 @@ package server
 
 // 本文件定义 SQLite 表结构及应用配置、用户、授权和读者记录的存取逻辑。
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -38,7 +39,15 @@ CREATE TABLE lists (id INTEGER PRIMARY KEY, reader_id INTEGER NOT NULL REFERENCE
 CREATE TABLE favorites (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
     book_id INTEGER NOT NULL REFERENCES books(id), added_ms INTEGER, sequence INTEGER NOT NULL, UNIQUE(list_id, book_id));
 CREATE INDEX favorites_book ON favorites(book_id, list_id);
-PRAGMA user_version=7;
+` + tagSchema + `
+PRAGMA user_version=8;
+`
+
+const tagSchema = `
+CREATE TABLE IF NOT EXISTS tags (id INTEGER PRIMARY KEY AUTOINCREMENT, reader_id INTEGER NOT NULL REFERENCES readers(id),
+    name TEXT NOT NULL, UNIQUE(reader_id, name));
+CREATE TABLE IF NOT EXISTS book_tags (tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    book_id INTEGER NOT NULL REFERENCES books(id), PRIMARY KEY(tag_id, book_id));
 `
 
 // openStorage 创建权限受限的数据库文件并启用外键与繁忙等待。
@@ -92,16 +101,8 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 7:
+	case 8:
 		return nil
-	case 6:
-		if _, err := tx.Exec(`ALTER TABLE libraries ADD COLUMN formats TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`PRAGMA user_version=7`); err != nil {
-			return err
-		}
-		return tx.Commit()
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
 			return err
@@ -117,7 +118,20 @@ func initializeStorage(db *sql.DB) error {
 		if _, err := tx.Exec(`UPDATE books SET active=0 WHERE active=1 AND format NOT IN (`+markers+`)`, params...); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`PRAGMA user_version=6`); err != nil {
+		fallthrough
+	case 6:
+		var hasFormats bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('libraries') WHERE name='formats')`).Scan(&hasFormats); err != nil {
+			return err
+		}
+		if !hasFormats {
+			if _, err := tx.Exec(`ALTER TABLE libraries ADD COLUMN formats TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+		}
+		fallthrough
+	case 7:
+		if _, err := tx.Exec(tagSchema + `PRAGMA user_version=8;`); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -211,7 +225,11 @@ func ensureReader(tx *sql.Tx, key string) (int64, error) {
 }
 
 func readRows(db *sql.DB, query string, read func(*sql.Rows) error, args ...any) error {
-	rows, err := db.Query(query, args...)
+	return readRowsContext(context.Background(), db, query, read, args...)
+}
+
+func readRowsContext(ctx context.Context, db *sql.DB, query string, read func(*sql.Rows) error, args ...any) error {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}

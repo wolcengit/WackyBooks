@@ -16,6 +16,7 @@ import { useNavigation } from './composables/useNavigation.js';
 import { useSearch } from './composables/useSearch.js';
 import { useShelves } from './composables/useShelves.js';
 import { useDialogs } from './composables/useDialogs.js';
+import { useTags } from './composables/useTags.js';
 import { useFavorites } from './composables/useFavorites.js';
 import { useLibraryManager } from './composables/useLibraryManager.js';
 import { useUsers } from './composables/useUsers.js';
@@ -28,13 +29,14 @@ const searchState = useSearch(session, routing);
 const shelves = useShelves(session, routing, searchState);
 const dialogs = useDialogs(session);
 const favorites = useFavorites(session, routing, searchState, dialogs);
+const tags = useTags(session, routing, dialogs);
 const libraryManager = useLibraryManager(session, dialogs);
 const userManager = useUsers(session, routing, dialogs);
 const system = useAdmin(session, routing);
 const reader = useReader(session, routing);
 
 provide(appContext, {
-  session, routing, searchState, shelves, dialogs, favorites, libraryManager,
+  session, routing, searchState, shelves, dialogs, favorites, tags, libraryManager,
   userManager, system, reader,
 });
 

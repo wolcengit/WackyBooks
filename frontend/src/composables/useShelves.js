@@ -15,6 +15,8 @@ export function useShelves({ catalog, signed }, { page, parts, library, expanded
     }
     return groups;
   });
+  const seriesFor = book => book.Series?.trim()
+    || editionsByWork.value.get(workKey(book))?.find(edition => edition.Series?.trim())?.Series.trim();
   function groupCards(books, limit = Infinity) {
     const cards = new Map();
     for (const book of books) {
@@ -27,6 +29,7 @@ export function useShelves({ catalog, signed }, { page, parts, library, expanded
         ...book, key, formats,
         Authors: book.Authors?.length ? book.Authors : editions.find(edition => edition.Authors?.length)?.Authors,
         Publisher: book.Publisher || editions.find(edition => edition.Publisher)?.Publisher,
+        Series: seriesFor(book),
         coverEdition: editions.find(edition => edition.Format === 'epub')
           || editions.find(edition => edition.Format === 'pdf') || book,
       });
@@ -81,24 +84,35 @@ export function useShelves({ catalog, signed }, { page, parts, library, expanded
     }
     return [...grouped].sort(([a],[b]) => a.localeCompare(b,'zh-CN')).map(([name,books]) => ({ name, books }));
   }
-  const groupLabel = computed(() => ({ publishers: '出版社列表', authors: '作者列表' })[page.value]);
+  const groupLabel = computed(() => ({ publishers: '出版社列表', authors: '作者列表', series: '系列列表', tags: '标签列表' })[page.value]);
   const groupRows = computed(() => {
     if (page.value === 'publishers') return groups(b => [b.Publisher], '未知出版社');
     if (page.value === 'authors') return groups(b => b.Authors || [], '未知作者');
+    if (page.value === 'tags') {
+      const booksByID = new Map(catalog.value.books.map(book => [book.ID, book]));
+      const rows = (catalog.value.tags || []).map(tag => ({
+        id: tag.ID, name: tag.Name,
+        books: tag.Books.map(id => booksByID.get(id)).filter(Boolean).sort(compareTitles),
+      }));
+      return rows.sort((a, b) => titleCollator.compare(a.name, b.name));
+    }
+    if (page.value === 'series') return groups(b => [seriesFor(b)], '未知系列');
     return [];
   });
   const selectedGroup = computed(() =>
-    groupRows.value.find(group => group.name === parts.value[1]) ?? groupRows.value[0]
+    groupRows.value.find(group => String(group.id ?? group.name) === parts.value[1]) ?? groupRows.value[0]
   );
   const title = computed(() => ({
-    home: '主页', favorites: '收藏', publishers: '出版社', authors: '作者',
+    home: '主页', favorites: '收藏', publishers: '出版社', authors: '作者', series: '系列', tags: '标签管理',
     library: library.value?.Name || '书库', search: '超级搜索',
   })[page.value] || '主页');
   const sections = computed(() => {
     switch (page.value) {
       case 'favorites': return Object.entries(catalog.value.lists).map(([name, ids]) => ({ name, books: sorted.value.filter(b => ids.includes(b.ID)) }));
       case 'publishers':
-      case 'authors': return selectedGroup.value ? [selectedGroup.value] : [];
+      case 'authors':
+      case 'series':
+      case 'tags': return selectedGroup.value ? [selectedGroup.value] : [];
       case 'library': {
         const directory = parts.value.slice(2).join('/');
         return [{ books: sorted.value.filter(b => b.Library === library.value?.ID && b.Path.slice(0, Math.max(0, b.Path.lastIndexOf('/'))) === directory) }];
@@ -126,10 +140,10 @@ export function useShelves({ catalog, signed }, { page, parts, library, expanded
   });
   const visibleSections = computed(() => {
     if (page.value === 'search' && !searchBooks.value.length && (searchBusy.value || searchError.value)) return [];
-    const paginated = ['favorites', 'publishers', 'authors', 'library'].includes(page.value);
+    const paginated = ['favorites', 'publishers', 'authors', 'series', 'tags', 'library'].includes(page.value);
     const pageSize = booksPerPage.value;
     return sections.value.map(section => {
-      const key = groupLabel.value ? link(page.value, section.name) : JSON.stringify([currentFolder.value, section.name]);
+      const key = groupLabel.value ? link(page.value, section.id ?? section.name) : JSON.stringify([currentFolder.value, section.name]);
       const books = groupCards(section.books, page.value === 'home' ? 10 : Infinity);
       const pageCount = paginated ? Math.max(1, Math.ceil(books.length / pageSize)) : 1;
       const currentPage = Math.min(shelfPages.value.get(key) ?? 1, pageCount);

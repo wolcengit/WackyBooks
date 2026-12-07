@@ -1,13 +1,13 @@
 import { ref, watch } from 'vue';
 
-export function useFavorites({ catalog, api, loadCatalog, task }, { page }, { loadSearch }, { dialog, dialogMode, dialogError, showDialog }) {
+export function useFavorites({ catalog, api, setCatalogFavorites, task }, { page }, { loadSearch }, { dialog, dialogMode, dialogError, showDialog }) {
   const listName = ref(''), selectedBook = ref(null);
 
   function editList() { listName.value = ''; showDialog('list'); }
   async function listAction(action, name, item) {
-    catalog.value.lists = await (await api('/api/list', 'POST', { action, name, book: item?.ID })).json();
-    await loadCatalog();
-    if (page.value === 'search') await loadSearch();
+    const favorites = await (await api('/api/list', 'POST', { action, name, book: item?.ID })).json();
+    setCatalogFavorites(favorites);
+    if (page.value === 'search' && action !== 'create') void loadSearch();
   }
   function createList() {
     return task(async () => {

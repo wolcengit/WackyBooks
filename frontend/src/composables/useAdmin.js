@@ -1,6 +1,6 @@
 import { onUnmounted, ref, watch } from 'vue';
 
-export function useAdmin({ api, task, notice, loadCatalog, loadSession, catalog, ldapEnabled, signed, admin }, { page }) {
+export function useAdmin({ api, task, notice, loadCatalog, scanPending, catalogLoading, loadSession, catalog, ldapEnabled, signed, admin }, { page }) {
   const ldapForm = ref(null), ldapMessage = ref(''), ldapError = ref('');
   const ldapTestUsername = ref(''), ldapTestPassword = ref('');
   const oidcForm = ref(null), oidcMessage = ref(''), oidcError = ref('');
@@ -92,7 +92,7 @@ export function useAdmin({ api, task, notice, loadCatalog, loadSession, catalog,
             if (previous !== item.Status && item.Status === 'completed') finished = true;
             taskStates.set(item.ID, item.Status);
           }
-          if (finished) {
+          if (finished && !scanPending.value && !catalogLoading.value) {
             return loadCatalog();
           }
         }).catch(error => { notice.value = error.message; });

@@ -1,14 +1,56 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 
 export function useSession() {
-  const empty = () => ({ libraries: [], books: [], directories: {}, lists: {}, reading: {}, favoriteDates: {} });
+  const empty = () => ({ libraries: [], books: [], directories: {}, lists: {}, tags: [], reading: {}, favoriteDates: {} });
   const catalog = ref(empty()), ready = ref(false), signed = ref(false), setup = ref(false);
   const catalogLoading = ref(false), catalogLoaded = ref(false);
   const catalogError = ref('');
-  let catalogPoll, catalogRequest;
+  let catalogPoll, catalogRequest, scanRequest;
+  const scanPending = ref(false);
+  let tagRevision = 0, favoriteRevision = 0;
+
+  function setCatalogTags(tags) {
+    catalog.value.tags = tags;
+    tagRevision++;
+  }
+
+  function setCatalogFavorites({ lists, favoriteDates }) {
+    catalog.value.lists = lists;
+    catalog.value.favoriteDates = favoriteDates;
+    favoriteRevision++;
+  }
+
+  function watchScan() {
+    clearTimeout(catalogPoll);
+    scanRequest?.abort();
+    scanPending.value = true;
+    const request = new AbortController();
+    scanRequest = request;
+    catalogPoll = setTimeout(async () => {
+      if (!signed.value) return;
+      try {
+        const scanning = await (await api('/api/scan/status', 'GET', undefined, false, request.signal)).json();
+        if (request !== scanRequest) return;
+        if (scanning) watchScan();
+        else await loadCatalog();
+      } catch (error) {
+        if (request === scanRequest && signed.value) {
+          notice.value = error.message;
+          watchScan();
+        }
+      }
+    }, 3000);
+  }
+
+  function stopWatchingScan() {
+    clearTimeout(catalogPoll);
+    scanRequest?.abort();
+    scanRequest = null;
+    scanPending.value = false;
+  }
 
   function resetCatalog() {
-    clearTimeout(catalogPoll);
+    stopWatchingScan();
     catalogRequest?.abort();
     catalogRequest = null;
     catalog.value = empty();
@@ -42,24 +84,26 @@ export function useSession() {
     return response;
   }
   async function loadCatalog() {
-    clearTimeout(catalogPoll);
+    stopWatchingScan();
     catalogRequest?.abort();
     const request = new AbortController();
     catalogRequest = request;
+    const requestedTagRevision = tagRevision;
+    const requestedFavoriteRevision = favoriteRevision;
     catalogLoading.value = true;
     catalogError.value = '';
     try {
-      const data = await (await api('/api/catalog', 'GET', undefined, false, request.signal)).json();
+      const data = await (await api('/api/catalog?view=shelf', 'GET', undefined, false, request.signal)).json();
       if (request !== catalogRequest) return;
-      catalog.value = { ...data, libraries: data.libraries || [] };
+      const tags = requestedTagRevision === tagRevision ? data.tags : catalog.value.tags;
+      const favorites = requestedFavoriteRevision === favoriteRevision ? data : catalog.value;
+      catalog.value = {
+        ...data, libraries: data.libraries || [], tags,
+        lists: favorites.lists, favoriteDates: favorites.favoriteDates,
+      };
       catalogLoaded.value = true;
       imageVersion.value++;
-      clearTimeout(catalogPoll);
-      if (data.scanning) {
-        catalogPoll = setTimeout(() => {
-          if (signed.value) void loadCatalog().catch(error => { notice.value = error.message; });
-        }, 3000);
-      }
+      if (data.scanning && !scanPending.value) watchScan();
     } catch (error) {
       if (request !== catalogRequest) return;
       catalogError.value = error.message;
@@ -134,5 +178,5 @@ export function useSession() {
   });
   onUnmounted(resetCatalog);
 
-  return { catalog, catalogLoading, catalogLoaded, catalogError, ready, signed, setup, busy, notice, query, password, currentPassword, newPassword, imageVersion, username, ldapEnabled, oidcEnabled, identity, admin, api, loadCatalog, loadSession, task, login, logout, changePassword };
+  return { catalog, setCatalogTags, setCatalogFavorites, watchScan, scanPending, catalogLoading, catalogLoaded, catalogError, ready, signed, setup, busy, notice, query, password, currentPassword, newPassword, imageVersion, username, ldapEnabled, oidcEnabled, identity, admin, api, loadCatalog, loadSession, task, login, logout, changePassword };
 }
