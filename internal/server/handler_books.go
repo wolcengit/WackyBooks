@@ -25,7 +25,7 @@ import (
 type Metadata struct {
 	Title                                   string
 	Authors                                 []string
-	Publisher                               string
+	Publisher, Series                       string
 	Subjects                                []string
 	Description, Language, Identifier, Date string
 }
@@ -384,7 +384,7 @@ func (s *Server) scanScope(libraryID int64, progress func(library, book string))
 					if f, err := root.Open(base + ".json"); err == nil {
 						var override Metadata
 						if json.NewDecoder(io.LimitReader(f, 65536)).Decode(&override) == nil {
-							if override.Title != "" || override.Authors != nil || override.Publisher != "" || override.Subjects != nil ||
+							if override.Title != "" || override.Authors != nil || override.Publisher != "" || override.Series != "" || override.Subjects != nil ||
 								override.Description != "" || override.Language != "" || override.Identifier != "" || override.Date != "" {
 								sidecars[bookKey(lib.key, base+".json")] = true
 							}
@@ -396,6 +396,9 @@ func (s *Server) scanScope(libraryID int64, progress func(library, book string))
 							}
 							if override.Publisher != "" {
 								b.Publisher = override.Publisher
+							}
+							if override.Series != "" {
+								b.Series = override.Series
 							}
 							if override.Subjects != nil {
 								b.Subjects = override.Subjects
@@ -517,6 +520,7 @@ func (b *Book) loadPDF() {
 	if err != nil {
 		return
 	}
+	hasXMP := false
 	for _, line := range strings.Split(string(out), "\n") {
 		key, value, _ := strings.Cut(line, ":")
 		value = strings.TrimSpace(value)
@@ -530,6 +534,8 @@ func (b *Book) loadPDF() {
 			b.Authors = []string{value}
 		case "Publisher":
 			b.Publisher = value
+		case "Metadata Stream":
+			hasXMP = value == "yes"
 		case "Subject":
 			b.Description = value
 		case "Keywords":
@@ -538,6 +544,65 @@ func (b *Book) loadPDF() {
 			b.Date = value
 		case "Pages":
 			b.Pages, _ = strconv.Atoi(value)
+		}
+	}
+	// -custom replaces the normal report, which provides the page count and XMP flag.
+	cmd = exec.Command("pdfinfo", "-custom", "/proc/self/fd/3")
+	cmd.ExtraFiles = []*os.File{f}
+	if custom, err := cmd.Output(); err == nil {
+		for _, line := range strings.Split(string(custom), "\n") {
+			line = strings.TrimPrefix(line, "calibre:")
+			key, value, _ := strings.Cut(line, ":")
+			if name := strings.TrimSpace(value); strings.EqualFold(key, "series") && name != "" {
+				b.Series = name
+				break
+			}
+		}
+	}
+
+	if b.Series == "" && hasXMP {
+		cmd := exec.Command("pdfinfo", "-meta", "/proc/self/fd/3")
+		cmd.ExtraFiles = []*os.File{f}
+		stdout, err := cmd.StdoutPipe()
+		if err == nil && cmd.Start() == nil {
+			b.Series = pdfXMPSeries(io.LimitReader(stdout, 1<<20))
+			stdout.Close()
+			_ = cmd.Wait()
+		}
+	}
+}
+
+func pdfXMPSeries(r io.Reader) string {
+	decoder := xml.NewDecoder(r)
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return ""
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(start.Name.Local, "series") {
+			var value struct {
+				Text  string   `xml:",chardata"`
+				Items []string `xml:"Seq>li"`
+			}
+			if decoder.DecodeElement(&value, &start) != nil {
+				return ""
+			}
+			for _, item := range append([]string{value.Text}, value.Items...) {
+				if name := strings.TrimSpace(item); name != "" {
+					return name
+				}
+			}
+		}
+		for _, attr := range start.Attr {
+			if attr.Name.Space != "xmlns" && strings.EqualFold(attr.Name.Local, "series") {
+				if name := strings.TrimSpace(attr.Value); name != "" {
+					return name
+				}
+			}
 		}
 	}
 }
@@ -607,8 +672,12 @@ func (b *Book) loadEPUB() {
 			Identifier  string   `xml:"identifier"`
 			Date        string   `xml:"date"`
 			Meta        []struct {
-				Name    string `xml:"name,attr"`
-				Content string `xml:"content,attr"`
+				Name     string `xml:"name,attr"`
+				Content  string `xml:"content,attr"`
+				ID       string `xml:"id,attr"`
+				Property string `xml:"property,attr"`
+				Refines  string `xml:"refines,attr"`
+				Text     string `xml:",chardata"`
 			} `xml:"meta"`
 		} `xml:"metadata"`
 		Items []struct {
@@ -627,9 +696,24 @@ func (b *Book) loadEPUB() {
 	b.Subjects, b.Description = pkg.Metadata.Subjects, pkg.Metadata.Description
 	b.Language, b.Identifier, b.Date = pkg.Metadata.Language, pkg.Metadata.Identifier, pkg.Metadata.Date
 	coverID := ""
+	seriesCollections := make(map[string]bool)
 	for _, meta := range pkg.Metadata.Meta {
 		if meta.Name == "cover" {
 			coverID = meta.Content
+		}
+		if meta.Name == "calibre:series" {
+			b.Series = strings.TrimSpace(meta.Content)
+		}
+		if meta.Property == "collection-type" && strings.TrimSpace(meta.Text) == "series" {
+			seriesCollections[meta.Refines] = true
+		}
+	}
+	for _, meta := range pkg.Metadata.Meta {
+		if meta.Property == "belongs-to-collection" && meta.ID != "" && seriesCollections["#"+meta.ID] {
+			if name := strings.TrimSpace(meta.Text); name != "" {
+				b.Series = name
+				break
+			}
 		}
 	}
 	for _, item := range pkg.Items {
