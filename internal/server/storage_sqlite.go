@@ -86,6 +86,10 @@ func openStorage(dir string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS reading_recent ON reading(reader_id,opened_ms DESC,book_id)`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 

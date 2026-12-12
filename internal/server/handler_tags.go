@@ -15,9 +15,14 @@ type tag struct {
 }
 
 func (s *Server) visibleTags(session Session) ([]tag, error) {
+	return s.tagsFor(session, nil)
+}
+
+func (s *Server) tagsFor(session Session, books []shelfBook) ([]tag, error) {
+	filter, args := associationFilter(books, "bt.book_id")
 	tags := []tag{}
 	err := readRows(s.db, `SELECT t.id,t.name,bt.book_id FROM tags t
- LEFT JOIN book_tags bt ON bt.tag_id=t.id
+ LEFT JOIN book_tags bt ON bt.tag_id=t.id`+filter+`
  WHERE t.reader_id=(SELECT id FROM readers WHERE public_key=?) ORDER BY t.name,t.id,bt.book_id`, func(rows *sql.Rows) error {
 		var item tag
 		var book sql.NullInt64
@@ -35,7 +40,7 @@ func (s *Server) visibleTags(session Session) ([]tag, error) {
 			}
 		}
 		return nil
-	}, session.readerID)
+	}, append(args, session.readerID)...)
 	return tags, err
 }
 
@@ -114,6 +119,10 @@ func (s *Server) changeTag(w http.ResponseWriter, r *http.Request, session Sessi
 	}
 	if err != nil {
 		storageError(w, err)
+		return
+	}
+	if r.URL.Query().Get("delta") == "1" {
+		reply(w, in)
 		return
 	}
 	tags, err := s.visibleTags(session)

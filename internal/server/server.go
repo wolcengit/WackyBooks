@@ -73,18 +73,20 @@ func (s State) pageSize() int {
 
 // Server 汇总 API 处理所需的状态、存储连接、会话和扫描索引。
 type Server struct {
-	mu          sync.Mutex
-	scanMu      sync.Mutex
-	writeMu     sync.Mutex // 数据库写入者先获取此锁，再获取 mu。
-	taskMu      sync.Mutex
-	state       State
-	db          *sql.DB
-	sessions    map[string]Session
-	oidcFlows   map[string]oidcFlow
-	books       map[int64]Book
-	directories map[int64][]string
-	tasks       []BackgroundTask
-	taskID      int64
+	mu                           sync.Mutex
+	scanMu                       sync.Mutex
+	writeMu                      sync.Mutex // 数据库写入者先获取此锁，再获取 mu。
+	taskMu                       sync.Mutex
+	state                        State
+	db                           *sql.DB
+	sessions                     map[string]Session
+	oidcFlows                    map[string]oidcFlow
+	books                        map[int64]Book
+	home                         map[int64]*homeLibrary
+	directories                  map[int64][]string
+	tasks                        []BackgroundTask
+	taskRevision, completedScans uint64
+	taskID                       int64
 }
 
 type BackgroundTask struct {
@@ -368,7 +370,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "POST /api/library/scan":
 		s.rescanLibrary(w, r)
 	case "GET /api/tasks":
-		s.backgroundTasks(w)
+		s.backgroundTasks(w, r)
 	case "POST /api/settings":
 		var settings struct{ BooksPerPage int }
 		if !decode(w, r, &settings) {

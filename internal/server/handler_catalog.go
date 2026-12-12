@@ -116,6 +116,7 @@ func (s *Server) restoreBookIndex() error {
 	for _, dirs := range s.directories {
 		slices.Sort(dirs)
 	}
+	s.rebuildHome(0)
 	return nil
 }
 
@@ -140,17 +141,134 @@ type shelfBook struct {
 
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session) {
 	scanning := s.scanInProgress()
-	compact := r.URL.Query().Get("view") == "shelf"
+	params := r.URL.Query()
+	view := params.Get("view")
+	paged := view == "authors" || view == "publishers" || view == "series" || view == "library"
+	light := view == "meta" || view == "read" || view == "search" || view == "favorites" || view == "tags" || paged
+	compact := view == "shelf" || view == "home" || light
+	reader := ReaderData{Lists: map[string][]int64{}, FavoriteDates: map[string]map[int64]*time.Time{}}
+	var err error
+	tags := []tag{}
+	if view == "home" {
+		reader.Reading, err = s.recentReading(r.Context(), session)
+	} else if !light {
+		reader, err = s.visibleReaderData(session)
+	} else if view == "favorites" {
+		reader, err = s.visibleLists(session)
+	}
+	if err == nil && view == "tags" {
+		tags, err = s.tagsFor(session, []shelfBook{})
+	} else if err == nil && !light && view != "home" {
+		tags, err = s.visibleTags(session)
+	}
+	if err != nil {
+		storageError(w, err)
+		return
+	}
+	visible := make(map[int64]bool)
+	for _, library := range s.state.Libraries {
+		visible[library.ID] = s.canAccessLibrary(session, library.ID)
+	}
+	var count int
+	var page browsePage
 	var books any
-	if compact {
+	extra := map[string]any{}
+	if view == "home" || light {
+		items := []shelfBook{}
+		switch {
+		case paged:
+			items, page = s.browse(params, visible)
+		case view == "read":
+			id, _ := strconv.ParseInt(params.Get("name"), 10, 64)
+			if b, ok := s.accessibleBook(session, id); ok {
+				items = append(items, compactBook(b))
+			}
+		case view == "search":
+			formats := []string{}
+			seen := map[string]bool{}
+			for id, lib := range s.home {
+				if visible[id] {
+					for f := range lib.formats {
+						if !seen[f] {
+							formats = append(formats, f)
+							seen[f] = true
+						}
+					}
+				}
+			}
+			slices.Sort(formats)
+			extra["formats"] = formats
+		case view == "favorites":
+			pages := map[string]personalPage{}
+			ids := []int64{}
+			for name, list := range reader.Lists {
+				p := s.personalBooks(list, params.Get("list:"+name))
+				pages[name] = p
+				ids = append(ids, p.IDs...)
+			}
+			extra["favoritePages"] = pages
+			items = s.expandEditions(ids)
+		case view == "tags":
+			selected, _ := strconv.ParseInt(params.Get("name"), 10, 64)
+			if len(tags) > 0 {
+				current := tags[0]
+				for _, t := range tags {
+					if t.ID == selected {
+						current = t
+						break
+					}
+				}
+				err = readRows(s.db, `SELECT book_id FROM book_tags WHERE tag_id=?`, func(rows *sql.Rows) error {
+					var id int64
+					if e := rows.Scan(&id); e != nil {
+						return e
+					}
+					if _, ok := s.accessibleBook(session, id); ok {
+						current.Books = append(current.Books, id)
+					}
+					return nil
+				}, current.ID)
+				if err != nil {
+					storageError(w, err)
+					return
+				}
+				p := s.personalBooks(current.Books, params.Get("page"))
+				extra["tagPage"] = p
+				extra["tagID"] = current.ID
+				items = s.expandEditions(p.IDs)
+			}
+		case view == "home":
+			items, count = s.homeBooks(visible, reader.Reading)
+		}
+		books = items
+		if view != "meta" && view != "read" && view != "search" {
+			if view != "favorites" {
+				data, e := s.listsFor(session, items)
+				if e != nil {
+					storageError(w, e)
+					return
+				}
+				reader.Lists, reader.FavoriteDates = data.Lists, data.FavoriteDates
+			}
+			tags, err = s.tagsFor(session, items)
+			if err != nil {
+				storageError(w, err)
+				return
+			}
+			limitAssociations(reader, tags, items)
+		}
+		if light || view == "home" {
+			reader.Reading, err = s.readingFor(session, items)
+			if err != nil {
+				storageError(w, err)
+				return
+			}
+		}
+	} else if compact {
 		items := []shelfBook{}
 		for _, book := range s.books {
-			if s.canAccessLibrary(session, book.Library) {
-				items = append(items, shelfBook{
-					ID: book.ID, Library: book.Library, Title: book.Title, Path: book.Path,
-					Format: book.Format, Publisher: book.Publisher, Series: book.Series,
-					Authors: book.Authors, Added: book.Added,
-				})
+			if visible[book.Library] {
+				items = append(items, compactBook(book))
 			}
 		}
 		books = items
@@ -162,40 +280,83 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 		}
 		books = items
 	}
-	reader, err := s.visibleReaderData(session)
-	if err != nil {
-		storageError(w, err)
-		return
-	}
-	tags, err := s.visibleTags(session)
-	if err != nil {
-		storageError(w, err)
-		return
-	}
 	libraries := []Library{}
 	directories := make(map[int64][]string)
 	for _, library := range s.state.Libraries {
-		if !s.canAccessLibrary(session, library.ID) {
+		if !visible[library.ID] {
 			continue
 		}
 		if !session.Admin {
 			library.Directory = ""
 		}
 		libraries = append(libraries, library)
-		if !compact {
+		if !compact || view == "library" && strconv.FormatInt(library.ID, 10) == params.Get("library") {
 			directories[library.ID] = s.directories[library.ID]
 		}
 	}
-	reply(w, map[string]any{"libraries": libraries, "books": books, "directories": directories,
+	result := map[string]any{"libraries": libraries, "books": books, "directories": directories,
 		"reading": reader.Reading, "lists": reader.Lists, "favoriteDates": reader.FavoriteDates, "scanning": scanning,
-		"booksPerPage": s.state.pageSize(), "tags": tags})
+		"booksPerPage": s.state.pageSize(), "tags": tags}
+	if view == "home" {
+		result["workCount"] = count
+	}
+	if paged {
+		result["browse"] = page
+	}
+	for key, value := range extra {
+		result[key] = value
+	}
+	reply(w, result)
 }
 
-func (s *Server) backgroundTasks(w http.ResponseWriter) {
+func limitAssociations(reader ReaderData, tags []tag, items []shelfBook) {
+	shown := make(map[int64]bool, len(items))
+	for _, item := range items {
+		shown[item.ID] = true
+	}
+	hidden := func(id int64) bool { return !shown[id] }
+	for name, ids := range reader.Lists {
+		reader.Lists[name] = slices.DeleteFunc(ids, hidden)
+		for id := range reader.FavoriteDates[name] {
+			if hidden(id) {
+				delete(reader.FavoriteDates[name], id)
+			}
+		}
+	}
+	for i := range tags {
+		tags[i].Books = slices.DeleteFunc(tags[i].Books, hidden)
+	}
+}
+
+func adminPage(requested string, n int) (page, pages, start, end int) {
+	const size = 25
+	pages = max(1, (n+size-1)/size)
+	page, _ = strconv.Atoi(requested)
+	page = min(pages, max(1, page))
+	start = (page - 1) * size
+	return page, pages, start, min(n, start+size)
+}
+
+func (s *Server) backgroundTasks(w http.ResponseWriter, r *http.Request) {
+	params := r.URL.Query()
 	s.taskMu.Lock()
-	defer s.taskMu.Unlock()
-	tasks := append([]BackgroundTask{}, s.tasks...)
-	reply(w, tasks)
+	if !params.Has("page") {
+		tasks := append([]BackgroundTask{}, s.tasks...)
+		s.taskMu.Unlock()
+		reply(w, tasks)
+		return
+	}
+	n := len(s.tasks)
+	page, pages, start, end := adminPage(params.Get("page"), n)
+	revision := strconv.Itoa(page) + ":" + strconv.FormatUint(s.taskRevision, 10)
+	result := map[string]any{"page": page, "pages": pages, "revision": revision, "completed": s.completedScans}
+	if params.Get("revision") != revision {
+		items := append([]BackgroundTask{}, s.tasks[n-end:n-start]...)
+		slices.Reverse(items)
+		result["items"] = items
+	}
+	s.taskMu.Unlock()
+	reply(w, result)
 }
 
 func (s *Server) searchBooks(w http.ResponseWriter, r *http.Request, session Session) {
@@ -241,5 +402,20 @@ func (s *Server) searchBooks(w http.ResponseWriter, r *http.Request, session Ses
 	if more {
 		books = books[:pageSize]
 	}
-	reply(w, map[string]any{"books": books, "more": more})
+	ids := make([]int64, len(books))
+	for i, b := range books {
+		ids[i] = b.ID
+	}
+	editions := s.expandEditions(ids)
+	reader, err := s.listsFor(session, editions)
+	if err != nil {
+		storageError(w, err)
+		return
+	}
+	tags, err := s.tagsFor(session, editions)
+	if err != nil {
+		storageError(w, err)
+		return
+	}
+	reply(w, map[string]any{"books": books, "more": more, "editions": editions, "lists": reader.Lists, "tags": tags})
 }

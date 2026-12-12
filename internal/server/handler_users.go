@@ -74,16 +74,31 @@ func (state *State) putUser(id string, user User) {
 func (s *Server) userManagement(w http.ResponseWriter, r *http.Request) {
 	switch r.Method + " " + r.URL.Path {
 	case "GET /api/users":
-		users := make([]userInfo, 0, len(s.state.Users))
-		for id, user := range s.state.Users {
+		ids := make([]string, 0, len(s.state.Users))
+		for id := range s.state.Users {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool {
+			a, b := s.state.Users[ids[i]].Username, s.state.Users[ids[j]].Username
+			if a == b {
+				return ids[i] < ids[j]
+			}
+			return a < b
+		})
+		params := r.URL.Query()
+		page, pages, start, end := adminPage(params.Get("page"), len(ids))
+		if params.Has("page") {
+			ids = ids[start:end]
+		}
+		users := make([]userInfo, 0, len(ids))
+		for _, id := range ids {
+			user := s.state.Users[id]
 			users = append(users, userInfo{id, user.Username, user.Source, user.Disabled, user.LibraryIDs})
 		}
-		sort.Slice(users, func(i, j int) bool {
-			if users[i].Username == users[j].Username {
-				return users[i].ID < users[j].ID
-			}
-			return users[i].Username < users[j].Username
-		})
+		if params.Has("page") {
+			reply(w, map[string]any{"items": users, "page": page, "pages": pages})
+			return
+		}
 		reply(w, users)
 	case "POST /api/users":
 		var in struct {

@@ -1,0 +1,205 @@
+package server
+
+import (
+	"cmp"
+	"net/url"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
+)
+
+func (s *Server) titleOrder() func(int64, int64) int {
+	c := collate.New(language.Chinese)
+	return func(a, b int64) int {
+		x, y := s.books[a], s.books[b]
+		if n := c.CompareString(x.Title, y.Title); n != 0 {
+			return n
+		}
+		return cmp.Or(strings.Compare(x.Path, y.Path), cmp.Compare(a, b))
+	}
+}
+
+// Each group stores one matching edition per work. Expand formats only after paging.
+func (s *Server) indexGroups(lib *homeLibrary) {
+	lib.formats = make(map[string]bool)
+	lib.groups = map[string]map[string][]int64{"authors": {}, "publishers": {}, "series": {}, "library": {}}
+	order := s.titleOrder()
+	for work, ids := range lib.editions {
+		slices.SortFunc(ids, order)
+		add := func(kind, name string, id int64) {
+			group := lib.groups[kind]
+			list := group[name]
+			if len(list) > 0 && workPath(s.books[list[len(list)-1]]) == work {
+				return
+			}
+			group[name] = append(list, id)
+		}
+		dir := path.Dir(s.books[ids[0]].Path)
+		if dir == "." {
+			dir = ""
+		}
+		add("library", dir, ids[0])
+		series := "未知系列"
+		for _, id := range ids {
+			if name := strings.TrimSpace(s.books[id].Series); name != "" {
+				series = name
+				break
+			}
+		}
+		for _, id := range ids {
+			b := s.books[id]
+			lib.formats[b.Format] = true
+			add("publishers", cmp.Or(strings.TrimSpace(b.Publisher), "未知出版社"), id)
+			add("series", cmp.Or(strings.TrimSpace(b.Series), series), id)
+			named := false
+			for _, author := range b.Authors {
+				if name := strings.TrimSpace(author); name != "" {
+					add("authors", name, id)
+					named = true
+				}
+			}
+			if !named {
+				add("authors", "未知作者", id)
+			}
+		}
+	}
+	for _, groups := range lib.groups {
+		for _, ids := range groups {
+			slices.SortFunc(ids, order)
+		}
+	}
+}
+
+type personalPage struct {
+	IDs   []int64 `json:"ids"`
+	Page  int     `json:"page"`
+	Pages int     `json:"pages"`
+}
+
+// Input IDs have already passed the reader's visibility checks.
+func (s *Server) personalBooks(ids []int64, requested string) personalPage {
+	ids = slices.Clone(ids)
+	slices.SortFunc(ids, s.titleOrder())
+	seen := map[int64]bool{}
+	works := ids[:0]
+	for _, id := range ids {
+		b := s.books[id]
+		key := s.home[b.Library].editions[workPath(b)][0]
+		if !seen[key] {
+			seen[key] = true
+			works = append(works, id)
+		}
+	}
+	size := s.state.pageSize()
+	pages := max(1, (len(works)-1)/size+1)
+	n, _ := strconv.Atoi(requested)
+	n = min(max(n, 1), pages)
+	start := (n - 1) * size
+	return personalPage{works[start:min(start+size, len(works))], n, pages}
+}
+
+func (s *Server) expandEditions(ids []int64) []shelfBook {
+	items := []shelfBook{}
+	seen := map[int64]bool{}
+	for _, id := range ids {
+		b, ok := s.books[id]
+		if !ok || s.home[b.Library] == nil {
+			continue
+		}
+		for _, edition := range s.home[b.Library].editions[workPath(b)] {
+			if !seen[edition] {
+				items = append(items, compactBook(s.books[edition]))
+				seen[edition] = true
+			}
+		}
+	}
+	return items
+}
+
+type browsePage struct {
+	Names      []string `json:"names"`
+	Selected   string   `json:"selected"`
+	GroupPage  int      `json:"groupPage"`
+	GroupPages int      `json:"groupPages"`
+	Page       int      `json:"page"`
+	Pages      int      `json:"pages"`
+}
+
+func (s *Server) browse(params url.Values, visible map[int64]bool) ([]shelfBook, browsePage) {
+	kind := params.Get("view")
+	library, _ := strconv.ParseInt(params.Get("library"), 10, 64)
+	p := browsePage{Selected: params.Get("name"), Names: []string{}}
+	groups := map[string][][]int64{}
+	for id, lib := range s.home {
+		if !visible[id] {
+			continue
+		}
+		if kind == "library" {
+			if id == library {
+				groups[p.Selected] = [][]int64{lib.groups[kind][p.Selected]}
+			}
+			continue
+		}
+		for name, ids := range lib.groups[kind] {
+			groups[name] = append(groups[name], ids)
+		}
+	}
+	if kind != "library" && len(groups) > 0 {
+		const size = 24
+		names := make([]string, 0, len(groups))
+		for name := range groups {
+			names = append(names, name)
+		}
+		c := collate.New(language.Chinese)
+		slices.SortFunc(names, func(a, b string) int { return cmp.Or(c.CompareString(a, b), strings.Compare(a, b)) })
+		if groups[p.Selected] == nil {
+			p.Selected = names[0]
+		}
+		p.GroupPages = (len(names)-1)/size + 1
+		n, _ := strconv.Atoi(params.Get("groupPage"))
+		if n < 1 {
+			n = slices.Index(names, p.Selected)/size + 1
+		}
+		p.GroupPage = min(n, p.GroupPages)
+		start := (p.GroupPage - 1) * size
+		p.Names = names[start:min(start+size, len(names))]
+	}
+	lists := groups[p.Selected]
+	total := 0
+	for _, list := range lists {
+		total += len(list)
+	}
+	size := s.state.pageSize()
+	p.Pages = max(1, (total-1)/size+1)
+	n, _ := strconv.Atoi(params.Get("page"))
+	p.Page = min(max(1, n), p.Pages)
+	start := (p.Page - 1) * size
+	books := []shelfBook{}
+	order := s.titleOrder()
+	// Merge pre-sorted library lists only up to the requested page.
+	for i := 0; i < min(total, start+size); i++ {
+		best := -1
+		for j, list := range lists {
+			if len(list) > 0 && (best < 0 || order(list[0], lists[best][0]) < 0) {
+				best = j
+			}
+		}
+		id := lists[best][0]
+		lists[best] = lists[best][1:]
+		if i < start {
+			continue
+		}
+		b := s.books[id]
+		books = append(books, compactBook(b))
+		for _, other := range s.home[b.Library].editions[workPath(b)] {
+			if other != id {
+				books = append(books, compactBook(s.books[other]))
+			}
+		}
+	}
+	return books, p
+}

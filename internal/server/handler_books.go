@@ -119,6 +119,7 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				delete(s.directories, previousLibraryID)
+				delete(s.home, previousLibraryID)
 			}
 			s.enqueueScan(libraryID, "扫描书库", w.Header().Get("X-Request-ID"))
 		}
@@ -183,6 +184,7 @@ func (s *Server) enqueueScan(libraryID int64, label, requestID string) {
 	task.Library = strings.Join(names, "、")
 	index := len(s.tasks)
 	s.tasks = append(s.tasks, task)
+	s.taskRevision++
 	s.taskMu.Unlock()
 	log.Printf("scan request_id=%q task_id=%d library_id=%d status=queued", requestID, task.ID, libraryID)
 	go s.runScanTask(index, task, libraryID, requestID)
@@ -195,6 +197,7 @@ func (s *Server) runScanTask(index int, task BackgroundTask, libraryID int64, re
 	started := time.Now()
 	s.taskMu.Lock()
 	s.tasks[index].Status = "running"
+	s.taskRevision++
 	s.tasks[index].Started = &started
 	s.taskMu.Unlock()
 	log.Printf("scan request_id=%q task_id=%d library_id=%d status=running queue_wait=%s", requestID, taskID, libraryID, started.Sub(task.Created).Round(time.Microsecond))
@@ -202,11 +205,13 @@ func (s *Server) runScanTask(index int, task BackgroundTask, libraryID int64, re
 		s.taskMu.Lock()
 		s.tasks[index].CurrentLibrary = library
 		s.tasks[index].CurrentBook = book
+		s.taskRevision++
 		s.taskMu.Unlock()
 	})
 	s.taskMu.Lock()
 	finished := time.Now()
 	s.tasks[index].Finished = &finished
+	s.taskRevision++
 	s.tasks[index].CurrentLibrary = ""
 	s.tasks[index].CurrentBook = ""
 	if err != nil {
@@ -214,6 +219,7 @@ func (s *Server) runScanTask(index int, task BackgroundTask, libraryID int64, re
 		s.tasks[index].Error = err.Error()
 	} else {
 		s.tasks[index].Status = "completed"
+		s.completedScans++
 	}
 	s.taskMu.Unlock()
 	duration := finished.Sub(started).Round(time.Millisecond)
@@ -480,6 +486,7 @@ func (s *Server) scanScope(libraryID int64, progress func(library, book string))
 			s.books[book.ID] = book
 		}
 		s.directories = directories
+		s.rebuildHome(0)
 		return nil
 	}
 	nextBooks := make(map[int64]Book, len(s.books)+len(books))
@@ -492,6 +499,7 @@ func (s *Server) scanScope(libraryID int64, progress func(library, book string))
 		nextBooks[book.ID] = book
 	}
 	s.books = nextBooks
+	s.rebuildHome(libraryID)
 	if s.directories == nil {
 		s.directories = make(map[int64][]string)
 	}

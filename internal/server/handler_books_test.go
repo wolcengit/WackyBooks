@@ -298,6 +298,14 @@ func TestShelfCatalogAndScanStatus(t *testing.T) {
 		}
 		return w.Body.String()
 	}
+	s.rebuildHome(0)
+	var home struct {
+		WorkCount int
+		Books     []shelfBook
+	}
+	if err := json.Unmarshal([]byte(get("/api/catalog?view=home")), &home); err != nil || home.WorkCount != 1 || len(home.Books) != 1 || home.Books[0].ID != 1 {
+		t.Fatalf("unexpected home payload: %+v, %v", home, err)
+	}
 	body := get("/api/catalog?view=shelf")
 	if !strings.Contains(body, "Visible") || !strings.Contains(body, "Series") || strings.Contains(body, "Private") || strings.Contains(body, "Large text") {
 		t.Fatalf("unexpected shelf payload: %s", body)

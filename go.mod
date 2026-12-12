@@ -6,6 +6,7 @@ require (
 	github.com/coreos/go-oidc/v3 v3.16.0
 	github.com/go-ldap/ldap/v3 v3.4.14
 	golang.org/x/oauth2 v0.30.0
+	golang.org/x/text v0.40.0
 	modernc.org/sqlite v1.39.1
 )
 
