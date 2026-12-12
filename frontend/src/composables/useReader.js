@@ -75,7 +75,7 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     return range <= 0 ? 100 : Math.min(100, Math.max(0, Math.round(100 * element.scrollTop / range)));
   }
   function textScroll() {
-    if (!activeReading || !textReader.value) return;
+    if (!activeReading || !textReader.value || configPreview.value?.chunked) return;
     position.value = Math.max(0, Math.round(textReader.value.scrollTop));
     progress.value = textProgress();
     clearTimeout(scrollTimer);
@@ -94,7 +94,11 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
       activeReading.since = null;
     }
   }
-  watch(() => signed.value && page.value === 'read' ? book.value?.ID : null, async id => {
+  const txtEncoding = ref(''), detectedEncoding = ref('');
+  const readingID = computed(() => signed.value && page.value === 'read' ? book.value?.ID : null);
+  watch(readingID, () => { txtEncoding.value = ''; });
+  watch([readingID, txtEncoding], async ([id, encoding]) => {
+    detectedEncoding.value = '';
     clearTimeout(scrollTimer);
     flushReading();
     const lastSave = activeReading?.pending;
@@ -125,30 +129,56 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
         progress.value = previous?.Progress ?? null;
       } else {
         previewBusy.value = true;
-        const fileURL = bookURL(item, 'file');
-        if (item.Format === 'md') {
-          const response = await api(fileURL, 'GET', undefined, false, controller.signal);
+        const fileURL = bookURL(item, 'file') + '?preview=1';
+        const fetchPage = index => api(fileURL + '&page=' + index + '&encoding=' + (encoding || detectedEncoding.value), 'GET', undefined, false, controller.signal);
+        const response = videoFormats.includes(item.Format) || imageFormats.includes(item.Format) ? null : await fetchPage(position.value);
+        if (generation !== readerGeneration) return;
+        detectedEncoding.value = response?.headers.get('X-Text-Encoding') || '';
+        if (response?.headers.has('X-Text-Pages')) {
+          const show = async part => {
+            const text = await part.text();
+            if (generation !== readerGeneration) return;
+            position.value = Number(part.headers.get('X-Text-Page'));
+            pageCount.value = Number(part.headers.get('X-Text-Pages'));
+            progress.value = Math.round(100 * (position.value + 1) / pageCount.value);
+            configPreview.value = { text, chunked: true };
+            if (textReader.value) textReader.value.scrollTop = 0;
+            if (activeReading) savePosition(activeReading);
+          };
+          await show(response);
+          if (generation !== readerGeneration) return;
+          const go = async index => {
+            if (previewBusy.value || index < 0 || index >= pageCount.value) return;
+            previewBusy.value = true;
+            try { await show(await fetchPage(index)); }
+            catch (error) { if (generation === readerGeneration) notice.value = error.message; }
+            finally { if (generation === readerGeneration) previewBusy.value = false; }
+          };
+          readerView = { go, turn: forward => go(position.value + (forward ? 1 : -1)), destroy() {} };
+        } else if (item.Format === 'md') {
           const text = await response.text();
+          if (generation !== readerGeneration) return;
           try {
             const { renderMarkdown } = await loadReaderModule('/vendor/readers/markdown.js');
+            if (generation !== readerGeneration) return;
             markdownPreview.value = renderMarkdown(text);
           } catch {
+            if (generation !== readerGeneration) return;
             markdownPreview.value = `<pre>${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</pre>`;
           }
           await nextTick();
         } else if (foliateFormats.includes(item.Format)) {
           const { openFoliate } = await loadReaderModule('/vendor/readers/foliate.js');
           await nextTick();
-          const view = await openFoliate(foliateReader.value, fileURL, position.value,
-            (index, count, percent) => { position.value = index; pageCount.value = count; progress.value = Math.round(percent * 100); },
-            () => { previewError.value = '文件损坏，无法预览。'; });
+          if (generation !== readerGeneration) return;
+          const view = await openFoliate(foliateReader.value, response, position.value,
+            (index, count, percent) => { if (generation === readerGeneration) { position.value = index; pageCount.value = count; progress.value = Math.round(percent * 100); } },
+            () => { if (generation === readerGeneration) previewError.value = '文件损坏，无法预览。'; }, controller.signal, item.Format);
           if (generation !== readerGeneration) { view.destroy(); return; }
           readerView = view;
         } else if (['epub', 'txt'].includes(item.Format)) {
           const { openProse } = await loadReaderModule('/prose-reader.js');
           if (generation !== readerGeneration) return;
-          const source = item.Format === 'epub' ? bookURL(item, 'download') : fileURL;
-          const response = await api(source, 'GET', undefined, false, controller.signal);
           await nextTick();
           if (generation !== readerGeneration) return;
           const stopWithError = () => {
@@ -196,7 +226,6 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
           position.value = 0;
           progress.value = 100;
         } else {
-          const response = await api(fileURL, 'GET', undefined, false, controller.signal);
           const text = await response.text();
           if (generation !== readerGeneration) return;
           if (item.Format === 'csv') {
@@ -226,6 +255,7 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
             progress.value = textProgress();
           }
         }
+        if (generation !== readerGeneration) return;
         previewBusy.value = false;
       }
       const reading = { id, identity: identity.value, since: readingActive() ? performance.now() : null, pending: Promise.resolve() };
@@ -237,7 +267,7 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     } catch (error) {
       if (generation !== readerGeneration) return;
       previewBusy.value = false;
-      if (imageFormats.includes(item.Format)) previewError.value = '图片加载失败。';
+      if (imageFormats.includes(item.Format)) previewError.value = '图片过大或无法解码，请下载原文件查看。';
       else if (videoFormats.includes(item.Format)) previewError.value = '视频播放器加载失败。';
       else previewError.value = error.message || '预览失败。';
     }
@@ -263,5 +293,5 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     if (activeReading) clearInterval(activeReading.timer);
   });
 
-  return { position, progress, pageCount, textReader, proseReader, pdfFrame, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
+  return { txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, pdfFrame, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
 }

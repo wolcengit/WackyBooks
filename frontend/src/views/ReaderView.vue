@@ -4,6 +4,7 @@ import { durationLabel, bookURL } from '../format.js';
 import CsvTable from '../components/CsvTable.vue';
 
 const {
+  reader: { txtEncoding, detectedEncoding },
   session: { catalog, catalogLoading, catalogError, loadCatalog },
   routing: { book },
   reader: { position, progress, pageCount, textReader, proseReader, foliateReader, pdfFrame, imageHost, imageSource, videoSource, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll },
@@ -13,7 +14,15 @@ const {
 <template>
   <main class="reader">
     <div v-if="book" class="reader-tools">
-      <div v-if="['epub','txt','mobi','azw','azw3','fb2','cbz'].includes(book.Format) && pageCount" class="reader-pagination">
+      <select v-if="book.Format === 'txt'" v-model="txtEncoding" aria-label="文本编码">
+        <option value="">自动识别{{ !txtEncoding && detectedEncoding ? ` (${detectedEncoding})` : '' }}</option>
+        <option value="UTF-8">UTF-8</option>
+        <option value="GB18030">GB18030 / GBK / GB2312</option>
+        <option value="Big5">Big5（繁体）</option>
+        <option value="UTF-16LE">UTF-16 LE</option>
+        <option value="UTF-16BE">UTF-16 BE</option>
+      </select>
+      <div v-if="pageCount" class="reader-pagination">
         <button @click="turnProse(false)">← 上一页</button>
         <label>{{ book.Format==='epub' ? '章节' : '页码' }}
           <input type="number" min="1" :max="pageCount" :value="position+1" @change="setPage($event.target.valueAsNumber-1); $event.target.value=position+1">
@@ -37,7 +46,7 @@ const {
     <p v-if="previewError" class="reader-message preview-placeholder" role="alert">{{ previewError }}</p>
     <iframe v-if="book?.Format==='pdf' && !previewError" ref="pdfFrame" title="PDF 阅读器" :src="'/vendor/pdfjs/web/viewer.html?file=' + encodeURIComponent(bookURL(book,'file'))"></iframe>
     <div v-if="['mobi','azw','azw3','fb2','cbz'].includes(book?.Format) && !previewError" :key="book.ID" ref="foliateReader" class="foliate-reader" aria-label="电子书阅读器"></div>
-    <div v-if="['epub','txt'].includes(book?.Format) && !previewError" :key="book.ID" ref="proseReader" class="prose-reader" :aria-label="book.Format.toUpperCase() + ' 阅读器'"></div>
+    <div v-if="['epub','txt'].includes(book?.Format) && !configPreview && !previewError" :key="book.ID" ref="proseReader" class="prose-reader" :aria-label="book.Format.toUpperCase() + ' 阅读器'"></div>
     <article v-if="markdownPreview" class="markdown-reader" v-html="markdownPreview"></article>
     <div v-if="configPreview" ref="textReader" class="text-reader config-reader" @scroll.passive="textScroll">
       <div v-if="configPreview.html" v-html="configPreview.html"></div>

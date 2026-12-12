@@ -3,6 +3,8 @@ package server
 // 本文件管理书库配置、目录扫描、书籍元数据以及书籍文件服务。
 import (
 	"archive/zip"
+	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -770,7 +772,7 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 			if f, err := root.Open(b.cover); err == nil {
 				defer f.Close()
 				if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
-					if header, err := previewHeader(f); err == nil && detectImage(header) != "" {
+					if header, err := previewHeader(f); err == nil && info.Size() <= 8<<20 && detectImage(header) != "" && fitsImage(io.NewSectionReader(f, 0, info.Size()), detectImage(header), 12_000_000) {
 						w.Header().Set("Content-Type", detectImage(header))
 						http.ServeContent(w, r, b.cover, info.ModTime(), f)
 						return
@@ -796,6 +798,9 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(b.Path)}))
 		http.ServeContent(w, r, filepath.Base(b.Path), info.ModTime(), f)
 	case "file":
+		if r.URL.Query().Has("preview") && previewFile(w, r, f, b.Format, info.Size()) {
+			return
+		}
 		switch b.Format {
 		case "pdf":
 			w.Header().Set("Content-Type", "application/pdf")
@@ -806,7 +811,7 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 			w.Header().Set("Content-Type", "video/mp4")
 		case "webm":
 			w.Header().Set("Content-Type", "video/webm")
-		case "mobi", "azw3":
+		case "mobi", "azw", "azw3":
 			w.Header().Set("Content-Type", "application/octet-stream")
 		case "fb2":
 			w.Header().Set("Content-Type", "application/x-fictionbook+xml")
@@ -827,7 +832,9 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 			return
 		}
 		if b.Format == "pdf" {
-			cmd := exec.CommandContext(r.Context(), "pdftoppm", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "420", "-png", "/proc/self/fd/3")
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "pdftoppm", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "420", "-png", "/proc/self/fd/3")
 			cmd.ExtraFiles = []*os.File{f}
 			if data, err := cmd.Output(); err == nil {
 				w.Header().Set("Content-Type", "image/png")
@@ -839,7 +846,7 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 			if z, err := archive(f); err == nil {
 				if data, err := zipData(z, b.epubCover, 8<<20); err == nil {
 					kind := http.DetectContentType(data)
-					if kind == "image/png" || kind == "image/jpeg" || kind == "image/gif" || kind == "image/webp" {
+					if detectImage(data) != "" && fitsImage(bytes.NewReader(data), kind, 12_000_000) {
 						w.Header().Set("Content-Type", kind)
 						w.Write(data)
 						return
@@ -860,6 +867,16 @@ func serveImage(w http.ResponseWriter, r *http.Request, f *os.File, b Book, info
 	}
 	kind := detectImage(header)
 	if kind == "" {
+		return false
+	}
+	limit := int64(32_000_000)
+	if r.PathValue("action") == "cover" {
+		limit = 12_000_000
+		if info.Size() > 8<<20 {
+			return false
+		}
+	}
+	if info.Size() > 32<<20 || !fitsImage(io.NewSectionReader(f, 0, info.Size()), kind, limit) {
 		return false
 	}
 	w.Header().Set("Content-Type", kind)
