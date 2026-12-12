@@ -4,7 +4,7 @@ import { durationLabel, bookURL } from '../format.js';
 import CsvTable from '../components/CsvTable.vue';
 
 const {
-  session: { catalog },
+  session: { catalog, catalogLoading, catalogError, loadCatalog },
   routing: { book },
   reader: { position, progress, pageCount, textReader, proseReader, foliateReader, pdfFrame, imageHost, imageSource, videoSource, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll },
 } = useAppContext();
@@ -48,6 +48,8 @@ const {
     <div v-if="imageFormats.includes(book?.Format) && !previewError" :key="book.ID" ref="imageHost" class="image-reader" aria-label="图片查看器">
       <img ref="imageSource" class="image-source" :src="bookURL(book,'file')" :alt="book.Title">
     </div>
-    <p v-if="!book" class="empty">找不到可阅读的内容</p>
+    <p v-if="!book && catalogLoading" role="status" class="empty">正在加载书籍…</p>
+    <p v-else-if="!book && catalogError" role="alert" class="empty">{{ catalogError }} <button @click="loadCatalog">重试</button></p>
+    <p v-else-if="!book" class="empty">找不到可阅读的内容</p>
   </main>
 </template>

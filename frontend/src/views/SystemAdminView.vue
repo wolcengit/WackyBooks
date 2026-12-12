@@ -4,7 +4,7 @@ import { dateLabel } from '../format.js';
 
 const {
   session: { busy },
-  system: { tasks, loadTasks, taskStatus, pageSizeInput, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction },
+  system: { tasks, taskPage, taskPages, loadTasks, taskStatus, pageSizeInput, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction },
 } = useAppContext();
 </script>
 
@@ -12,7 +12,7 @@ const {
   <main class="content">
     <div class="page-heading"><h1>后台管理</h1></div>
     <section aria-labelledby="tasks-heading">
-      <div class="section-heading"><h2 id="tasks-heading">后台任务</h2><button @click="loadTasks">刷新</button></div>
+      <div class="section-heading"><h2 id="tasks-heading">后台任务</h2><button @click="loadTasks()">刷新</button></div>
       <div class="table-wrap"><table><thead><tr><th>任务</th><th>书库</th><th>状态</th><th>提交时间</th><th>详情</th></tr></thead><tbody>
         <tr v-for="task in tasks" :key="task.ID">
           <td>{{ task.Type }}</td><td>{{ task.CurrentLibrary || task.Library || '—' }}</td>
@@ -21,6 +21,11 @@ const {
         </tr>
         <tr v-if="!tasks.length"><td colspan="5">暂无后台任务</td></tr>
       </tbody></table></div>
+      <nav v-if="taskPages > 1" class="shelf-pagination">
+        <button :disabled="taskPage === 1" @click="loadTasks(taskPage - 1)">上一页</button>
+        {{ taskPage }} / {{ taskPages }}
+        <button :disabled="taskPage === taskPages" @click="loadTasks(taskPage + 1)">下一页</button>
+      </nav>
     </section>
     <details class="ldap-panel" aria-labelledby="system-settings-heading">
       <summary id="system-settings-heading">系统参数</summary>

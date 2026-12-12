@@ -6,14 +6,21 @@ const props = defineProps({
   label: { type: String, required: true },
   route: { type: String, required: true },
   groups: { type: Array, required: true },
+  browse: Object,
   selected: { type: [String, Number], default: '' },
 });
 
+const emit = defineEmits(['turn']);
 const pageSize = 24;
 const page = ref(1);
-const pageCount = computed(() => Math.max(1, Math.ceil(props.groups.length / pageSize)));
-const currentPage = computed(() => Math.min(page.value, pageCount.value));
+const pageCount = computed(() => props.browse?.groupPages ?? Math.max(1, Math.ceil(props.groups.length / pageSize)));
+const currentPage = computed(() => props.browse?.groupPage ?? Math.min(page.value, pageCount.value));
+function turn(next) {
+  if (props.browse) emit('turn', props.browse.page, next);
+  else page.value = next;
+}
 const visibleGroups = computed(() => {
+  if (props.browse) return props.groups;
   const offset = (currentPage.value - 1) * pageSize;
   return props.groups.slice(offset, offset + pageSize);
 });
@@ -37,9 +44,9 @@ watch([() => props.selected, selectedPage], () => {
       </li>
     </ul>
     <nav v-if="pageCount > 1" class="shelf-pagination" :aria-label="label + '分页'">
-      <button type="button" :disabled="currentPage === 1" @click="page = currentPage - 1">上一页</button>
+      <button type="button" :disabled="currentPage === 1" @click="turn(currentPage - 1)">上一页</button>
       <span role="status">第 {{ currentPage }} / {{ pageCount }} 页</span>
-      <button type="button" :disabled="currentPage === pageCount" @click="page = currentPage + 1">下一页</button>
+      <button type="button" :disabled="currentPage === pageCount" @click="turn(currentPage + 1)">下一页</button>
     </nav>
   </section>
 </template>

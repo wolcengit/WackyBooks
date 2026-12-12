@@ -3,8 +3,18 @@ import { ref, watch } from 'vue';
 export function useUsers({ api, task, notice, signed, admin }, { page }, { dialog, dialogError, showDialog }) {
   const users = ref([]), userForm = ref({}), accessForm = ref({});
 
-  async function loadUsers() {
-    users.value = await (await api('/api/users')).json();
+  const userPage = ref(1), userPages = ref(1);
+  let generation = 0;
+  async function loadUsers(target = userPage.value) {
+    const request = ++generation;
+    const result = await (await api('/api/users?page=' + target)).json();
+    if (request !== generation) return;
+    users.value = result.items;
+    userPage.value = result.page;
+    userPages.value = result.pages;
+  }
+  function showUsers(target) {
+    void loadUsers(target).catch(error => { notice.value = error.message; });
   }
   function editUser(user) {
     userForm.value = user ? { ...user, Password: '' } : { Username: '', Password: '', Disabled: false, Source: 'local' };
@@ -33,9 +43,13 @@ export function useUsers({ api, task, notice, signed, admin }, { page }, { dialo
 
   watch([page, admin, signed], ([route, isAdmin, isSigned]) => {
     if (route === 'admin-users' && isAdmin && isSigned) {
-      void loadUsers().catch(error => { notice.value = error.message; });
+      showUsers(1);
+    } else {
+      generation++;
+      users.value = [];
+      userPage.value = userPages.value = 1;
     }
   });
 
-  return { users, userForm, accessForm, editUser, editAccess, saveUser, saveAccess };
+  return { users, userPage, userPages, showUsers, userForm, accessForm, editUser, editAccess, saveUser, saveAccess };
 }

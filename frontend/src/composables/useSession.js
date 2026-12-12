@@ -83,6 +83,30 @@ export function useSession() {
     }
     return response;
   }
+  let catalogParams = new URLSearchParams({ view: 'home' });
+  function ensureCatalog(page, route) {
+    if (catalogLoaded.value && page === 'read' && catalog.value.books.some(b => String(b.ID) === route[1])) return;
+    const view = ['home', 'publishers', 'authors', 'series', 'library', 'favorites', 'tags', 'search', 'read'].includes(page) ? page : 'meta';
+    const params = new URLSearchParams({ view });
+    if (view === 'library') {
+      params.set('library', route[1] || '');
+      params.set('name', route.slice(2).join('/'));
+    } else if (['publishers', 'authors', 'series', 'tags', 'read'].includes(view)) {
+      params.set('name', route[1] || '');
+    }
+    if ((catalogLoaded.value || catalogLoading.value) && ['view', 'library', 'name'].every(key => params.get(key) === catalogParams.get(key))) return;
+    catalogParams = params;
+    catalogLoaded.value = false;
+    void loadCatalog().catch(error => { notice.value = error.message; });
+  }
+
+  function browsePage(page, groupPage, list) {
+    if (catalogLoading.value) return;
+    catalogParams.set(list == null ? 'page' : `list:${list}`, page);
+    if (groupPage != null) catalogParams.set('groupPage', groupPage);
+    void loadCatalog().catch(error => { notice.value = error.message; });
+  }
+
   async function loadCatalog() {
     stopWatchingScan();
     catalogRequest?.abort();
@@ -93,10 +117,11 @@ export function useSession() {
     catalogLoading.value = true;
     catalogError.value = '';
     try {
-      const data = await (await api('/api/catalog?view=shelf', 'GET', undefined, false, request.signal)).json();
+      const data = await (await api(`/api/catalog?${catalogParams}`, 'GET', undefined, false, request.signal)).json();
       if (request !== catalogRequest) return;
-      const tags = requestedTagRevision === tagRevision ? data.tags : catalog.value.tags;
-      const favorites = requestedFavoriteRevision === favoriteRevision ? data : catalog.value;
+      const search = catalogParams.get('view') === 'search';
+      const tags = !search && requestedTagRevision === tagRevision ? data.tags : catalog.value.tags;
+      const favorites = !search && requestedFavoriteRevision === favoriteRevision ? data : catalog.value;
       catalog.value = {
         ...data, libraries: data.libraries || [], tags,
         lists: favorites.lists, favoriteDates: favorites.favoriteDates,
@@ -132,7 +157,6 @@ export function useSession() {
       identity.value = { username: user.Username, admin: user.Admin, source: user.Source };
       catalogLoaded.value = false;
       signed.value = true;
-      void loadCatalog().catch(error => { notice.value = error.message; });
     });
   }
   function logout() {
@@ -170,7 +194,6 @@ export function useSession() {
         catalogLoaded.value = false;
         signed.value = true;
         ready.value = true;
-        void loadCatalog().catch(error => { notice.value = error.message; });
         return;
       }
     } catch (error) { notice.value = error.message; }
@@ -178,5 +201,5 @@ export function useSession() {
   });
   onUnmounted(resetCatalog);
 
-  return { catalog, setCatalogTags, setCatalogFavorites, watchScan, scanPending, catalogLoading, catalogLoaded, catalogError, ready, signed, setup, busy, notice, query, password, currentPassword, newPassword, imageVersion, username, ldapEnabled, oidcEnabled, identity, admin, api, loadCatalog, loadSession, task, login, logout, changePassword };
+  return { catalog, ensureCatalog, browsePage, setCatalogTags, setCatalogFavorites, watchScan, scanPending, catalogLoading, catalogLoaded, catalogError, ready, signed, setup, busy, notice, query, password, currentPassword, newPassword, imageVersion, username, ldapEnabled, oidcEnabled, identity, admin, api, loadCatalog, loadSession, task, login, logout, changePassword };
 }

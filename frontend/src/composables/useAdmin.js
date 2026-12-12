@@ -7,7 +7,27 @@ export function useAdmin({ api, task, notice, loadCatalog, scanPending, catalogL
   const tasks = ref([]);
   const pageSizeInput = ref(10), settingsMessage = ref(''), settingsError = ref('');
 
-  async function loadTasks() { tasks.value = (await (await api('/api/tasks')).json()) ?? []; }
+  const taskPage = ref(1), taskPages = ref(1);
+  let revision = '', completed, pending;
+  async function loadTasks(target = taskPage.value, poll = false) {
+    if (poll && pending) return;
+    const request = pending = new AbortController();
+    try {
+      const params = new URLSearchParams({ page: target, revision: poll ? revision : '' });
+      const result = await (await api('/api/tasks?' + params, 'GET', undefined, false, request.signal)).json();
+      if (request !== pending) return;
+      if (result.items) tasks.value = result.items;
+      taskPage.value = result.page;
+      taskPages.value = result.pages;
+      revision = result.revision;
+      if (completed !== undefined && completed !== result.completed && !scanPending.value && !catalogLoading.value) await loadCatalog();
+      if (request === pending) completed = result.completed;
+    } catch (error) {
+      if (request === pending) notice.value = error.message;
+    } finally {
+      if (request === pending) pending = null;
+    }
+  }
   function taskStatus(status) { return ({ queued: '等待中', running: '运行中', completed: '已完成', failed: '失败' })[status] || status; }
   function saveSystemSettings() {
     return task(async () => {
@@ -77,30 +97,21 @@ export function useAdmin({ api, task, notice, loadCatalog, scanPending, catalogL
   });
 
   let taskPoll;
-  const taskStates = new Map();
-  watch([signed, page], ([isSigned, currentPage]) => {
+  watch([signed, page, admin], ([isSigned, currentPage]) => {
     clearInterval(taskPoll);
+    pending?.abort();
+    pending = null;
+    completed = undefined;
+    revision = '';
+    tasks.value = [];
+    taskPage.value = taskPages.value = 1;
     if (isSigned && currentPage === 'admin' && admin.value) {
-      void loadTasks().then(() => {
-        for (const item of tasks.value) taskStates.set(item.ID, item.Status);
-      }).catch(error => { notice.value = error.message; });
-      taskPoll = setInterval(() => {
-        void loadTasks().then(() => {
-          let finished = false;
-          for (const item of tasks.value) {
-            const previous = taskStates.get(item.ID);
-            if (previous !== item.Status && item.Status === 'completed') finished = true;
-            taskStates.set(item.ID, item.Status);
-          }
-          if (finished && !scanPending.value && !catalogLoading.value) {
-            return loadCatalog();
-          }
-        }).catch(error => { notice.value = error.message; });
-      }, 3000);
+      void loadTasks();
+      taskPoll = setInterval(() => loadTasks(taskPage.value, true), 3000);
     }
   });
 
   onUnmounted(() => clearInterval(taskPoll));
 
-  return { tasks, loadTasks, taskStatus, pageSizeInput, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction };
+  return { tasks, taskPage, taskPages, loadTasks, taskStatus, pageSizeInput, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction };
 }

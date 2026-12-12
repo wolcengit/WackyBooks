@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue';
 
-export function useTags({ catalog, api, setCatalogTags, task }, { go }, { dialog, dialogError, showDialog }) {
+export function useTags({ catalog, api, setCatalogTags, task, loadCatalog }, { go, page }, { dialog, dialogError, showDialog }) {
   const book = ref(null), editionID = ref(null), editingTag = ref(null), tagName = ref('');
   const tagsByBook = computed(() => {
     const byBook = new Map();
@@ -31,8 +31,17 @@ export function useTags({ catalog, api, setCatalogTags, task }, { go }, { dialog
   }
 
   async function changeTag(body) {
-    const tags = await (await api('/api/tags', 'POST', body)).json();
-    setCatalogTags(tags);
+    const change = await (await api('/api/tags?delta=1', 'POST', body)).json();
+    const tags = catalog.value.tags.filter(tag => tag.ID !== change.ID);
+    if (change.Action !== 'delete') {
+      const previous = catalog.value.tags.find(tag => tag.ID === change.ID);
+      const ids = new Set(previous?.Books);
+      if (change.Book && (change.Assigned || change.Action === 'create')) ids.add(change.Book);
+      else if (change.Action === 'assign') ids.delete(change.Book);
+      tags.push({ ID: change.ID, Name: change.Name || previous?.Name, Books: [...ids] });
+    }
+    setCatalogTags(tags.sort((a, b) => a.Name.localeCompare(b.Name, 'zh-CN')));
+    if (page.value === 'tags') await loadCatalog();
   }
 
   function saveTag(forBook = false) {

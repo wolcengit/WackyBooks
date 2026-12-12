@@ -1,7 +1,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { link } from '../format.js';
 
-export function useNavigation({ signed, admin, catalog, query }) {
+export function useNavigation({ signed, admin, catalog, query, ensureCatalog }) {
   const navigation = [['home','主页','⌂'],['favorites','收藏','☆'],['publishers','出版社','▤'],['authors','作者','♙'],['series','系列','▥'],['tags','标签','#']];
   const parts = ref([]);
   const expandedFolders = ref(new Set());
@@ -46,6 +46,9 @@ export function useNavigation({ signed, admin, catalog, query }) {
   function back() { location.hash = returnRoutes.get(link(...parts.value)) || 'home'; }
 
   readRoute();
+  watch([signed, parts], ([loggedIn, route]) => {
+    if (loggedIn) ensureCatalog(page.value, route);
+  });
   watch([signed, admin], ([loggedIn, isAdmin]) => {
     if (loggedIn && adminPage.value && !isAdmin) go('home');
     if (!loggedIn) returnRoutes.clear();

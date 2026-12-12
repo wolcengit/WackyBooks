@@ -1,14 +1,15 @@
-import { computed, ref, watch } from 'vue';
+import { computed } from 'vue';
 import { link } from '../format.js';
 
-export function useShelves({ catalog, signed }, { page, parts, library, expandedFolders }, { searchBooks, searchBusy, searchError }) {
+export function useShelves({ catalog, browsePage }, { page, parts, library, expandedFolders }, { searchBooks, searchEditions, searchBusy, searchError }) {
   const titleCollator = new Intl.Collator('zh-CN');
   const compareTitles = (a, b) => titleCollator.compare(a.Title, b.Title) || a.Path.localeCompare(b.Path);
-  const sorted = computed(() => [...catalog.value.books].sort(compareTitles));
+  const booksByID = computed(() => new Map(catalog.value.books.map(book => [book.ID, book])));
+  const pageBooks = info => (info?.ids || []).map(id => booksByID.value.get(id)).filter(Boolean);
   const workKey = book => JSON.stringify([book.Library, book.Path.replace(/\.[^/.]+$/, '')]);
   const editionsByWork = computed(() => {
     const groups = new Map();
-    for (const book of catalog.value.books) {
+    for (const book of page.value === 'search' ? searchEditions.value : catalog.value.books) {
       const key = workKey(book);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(book);
@@ -37,18 +38,11 @@ export function useShelves({ catalog, signed }, { page, parts, library, expanded
     }
     return [...cards.values()];
   }
-  const workCount = computed(() => editionsByWork.value.size);
+  const workCount = computed(() => catalog.value.workCount ?? editionsByWork.value.size);
   const folderRows = computed(() => {
     if (page.value !== 'library' || !library.value) return [];
     const children = new Map();
-    const populated = new Set();
-    for (const book of catalog.value.books) {
-      if (book.Library !== library.value.ID) continue;
-      const segments = book.Path.split('/');
-      segments.pop();
-      for (let i = 1; i <= segments.length; i++) populated.add(segments.slice(0, i).join('/'));
-    }
-    for (const path of populated) {
+    for (const path of catalog.value.directories[library.value.ID] || []) {
       const segments = path.split('/');
       const name = segments.pop();
       const parent = segments.join('/');
@@ -73,50 +67,35 @@ export function useShelves({ catalog, signed }, { page, parts, library, expanded
     if (expandedFolders.value.has(href)) expandedFolders.value.delete(href);
     else expandedFolders.value.add(href);
   }
-  function groups(values, fallback) {
-    const grouped = new Map();
-    for (const item of sorted.value) {
-      const names = [...new Set(values(item).map(name => name?.trim()).filter(Boolean))];
-      for (const name of names.length ? names : [fallback]) {
-        if (!grouped.has(name)) grouped.set(name, []);
-        grouped.get(name).push(item);
-      }
-    }
-    return [...grouped].sort(([a],[b]) => a.localeCompare(b,'zh-CN')).map(([name,books]) => ({ name, books }));
-  }
   const groupLabel = computed(() => ({ publishers: '出版社列表', authors: '作者列表', series: '系列列表', tags: '标签列表' })[page.value]);
   const groupRows = computed(() => {
-    if (page.value === 'publishers') return groups(b => [b.Publisher], '未知出版社');
-    if (page.value === 'authors') return groups(b => b.Authors || [], '未知作者');
+    if (catalog.value.browse) return catalog.value.browse.names.map(name => ({ name }));
     if (page.value === 'tags') {
-      const booksByID = new Map(catalog.value.books.map(book => [book.ID, book]));
       const rows = (catalog.value.tags || []).map(tag => ({
         id: tag.ID, name: tag.Name,
-        books: tag.Books.map(id => booksByID.get(id)).filter(Boolean).sort(compareTitles),
+        books: tag.ID === catalog.value.tagID ? pageBooks(catalog.value.tagPage) : [],
       }));
       return rows.sort((a, b) => titleCollator.compare(a.name, b.name));
     }
-    if (page.value === 'series') return groups(b => [seriesFor(b)], '未知系列');
     return [];
   });
-  const selectedGroup = computed(() =>
-    groupRows.value.find(group => String(group.id ?? group.name) === parts.value[1]) ?? groupRows.value[0]
-  );
+  const selectedGroup = computed(() => {
+    const browse = catalog.value.browse;
+    if (browse) return browse.selected ? { name: browse.selected, books: catalog.value.books } : null;
+    return groupRows.value.find(group => group.id === catalog.value.tagID) ?? groupRows.value[0];
+  });
   const title = computed(() => ({
     home: '主页', favorites: '收藏', publishers: '出版社', authors: '作者', series: '系列', tags: '标签管理',
     library: library.value?.Name || '书库', search: '超级搜索',
   })[page.value] || '主页');
   const sections = computed(() => {
     switch (page.value) {
-      case 'favorites': return Object.entries(catalog.value.lists).map(([name, ids]) => ({ name, books: sorted.value.filter(b => ids.includes(b.ID)) }));
+      case 'favorites': return Object.keys(catalog.value.lists).map(name => ({ name, books: pageBooks(catalog.value.favoritePages?.[name]) }));
       case 'publishers':
       case 'authors':
       case 'series':
       case 'tags': return selectedGroup.value ? [selectedGroup.value] : [];
-      case 'library': {
-        const directory = parts.value.slice(2).join('/');
-        return [{ books: sorted.value.filter(b => b.Library === library.value?.ID && b.Path.slice(0, Math.max(0, b.Path.lastIndexOf('/'))) === directory) }];
-      }
+      case 'library': return [{ books: catalog.value.books }];
       case 'search': return [{ books: searchBooks.value, empty: '没有找到匹配的书籍' }];
       case 'home': {
         const records = catalog.value.reading;
@@ -132,31 +111,19 @@ export function useShelves({ catalog, signed }, { page, parts, library, expanded
       default: return [];
     }
   });
-  const booksPerPage = computed(() => catalog.value.booksPerPage ?? 10);
-  const shelfPages = ref(new Map());
-  watch(booksPerPage, () => shelfPages.value.clear());
-  watch(signed, isSigned => {
-    if (!isSigned) shelfPages.value.clear();
-  });
   const visibleSections = computed(() => {
     if (page.value === 'search' && !searchBooks.value.length && (searchBusy.value || searchError.value)) return [];
-    const paginated = ['favorites', 'publishers', 'authors', 'series', 'tags', 'library'].includes(page.value);
-    const pageSize = booksPerPage.value;
     return sections.value.map(section => {
       const key = groupLabel.value ? link(page.value, section.id ?? section.name) : JSON.stringify([currentFolder.value, section.name]);
       const books = groupCards(section.books, page.value === 'home' ? 10 : Infinity);
-      const pageCount = paginated ? Math.max(1, Math.ceil(books.length / pageSize)) : 1;
-      const currentPage = Math.min(shelfPages.value.get(key) ?? 1, pageCount);
-      const start = (currentPage - 1) * pageSize;
-      return {
-        ...section, key, pageCount, currentPage,
-        books: paginated ? books.slice(start, start + pageSize) : books,
-      };
+      const info = catalog.value.browse ?? catalog.value.tagPage ?? catalog.value.favoritePages?.[section.name];
+      return { ...section, key, books, pageCount: info?.pages ?? 1, currentPage: info?.page ?? 1 };
     });
   });
   function turnShelfPage(section, step) {
     const nextPage = section.currentPage + step;
-    if (nextPage >= 1 && nextPage <= section.pageCount) shelfPages.value.set(section.key, nextPage);
+    if (nextPage < 1 || nextPage > section.pageCount) return;
+    browsePage(nextPage, catalog.value.browse?.groupPage, page.value === 'favorites' ? section.name : undefined);
   }
   function coverColor(item) {
     const colors = ['#253e37','#572b43','#2e3f5e','#83552f','#44532e','#783c30'];

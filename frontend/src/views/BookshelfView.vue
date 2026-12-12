@@ -4,7 +4,7 @@ import { useAppContext } from '../context.js';
 import { link, bookURL, dateLabel, durationLabel } from '../format.js';
 
 const {
-  session: { catalog, admin, imageVersion, catalogLoading, catalogLoaded, catalogError, loadCatalog },
+  session: { catalog, admin, imageVersion, catalogLoading, catalogLoaded, catalogError, loadCatalog, browsePage },
   routing: { page, parts, library, go },
   searchState: { formats, searchLibrary, searchFormat, searchOrder, searchMore, searchBusy, searchError, loadSearch },
   shelves: {
@@ -51,6 +51,7 @@ const {
       </nav>
     </template>
     <ShelfGroupList v-if="groupLabel && groupRows.length" :key="page"
+      :browse="catalog.browse" @turn="browsePage"
       :label="groupLabel" :route="page" :groups="groupRows" :selected="selectedGroup?.id ?? selectedGroup?.name" />
     <div :class="{ 'library-layout': page==='library' && library }">
     <nav v-if="page==='library' && library" class="directory-tree" aria-label="目录树">
