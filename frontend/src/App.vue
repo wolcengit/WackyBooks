@@ -6,6 +6,7 @@ import AppDialogs from './components/AppDialogs.vue';
 import SignInView from './views/SignInView.vue';
 import ReaderView from './views/ReaderView.vue';
 import LibraryAdminView from './views/LibraryAdminView.vue';
+import AIAdminView from './views/AIAdminView.vue';
 import UserAdminView from './views/UserAdminView.vue';
 import SystemAdminView from './views/SystemAdminView.vue';
 import ProfileView from './views/ProfileView.vue';
@@ -55,6 +56,7 @@ const { page, standalone } = routing;
     <LibrarySidebar v-if="!standalone" />
     <ReaderView v-if="page === 'read'" />
     <LibraryAdminView v-else-if="page === 'admin-libraries' && admin" />
+    <AIAdminView v-else-if="page === 'admin-ai' && admin" />
     <UserAdminView v-else-if="page === 'admin-users' && admin" />
     <SystemAdminView v-else-if="page === 'admin' && admin" />
     <ProfileView v-else-if="page === 'profile'" />

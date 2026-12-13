@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch, onUnmounted, nextTick } from 'vue';
 import { useAppContext } from '../context.js';
+import AIStart from './AIStart.vue';
 
 const props = defineProps({ kind: String, label: String });
 const { session: { api, busy, task, notice, catalog, catalogLoaded } } = useAppContext();
@@ -152,6 +153,7 @@ function remove(item) {
       </h2>
       <div class="group-tools">
         <template v-if="!tags">
+          <AIStart :kind="kind" :label="label" :names="[...checked]" :query="query" :loading="loading" />
           <button :disabled="busy || loading || !checked.size" @click="openBatch(false)">合并</button>
           <button class="danger" :disabled="busy || loading || !deletable.length" @click="openBatch(true)">删除</button>
         </template>
@@ -199,7 +201,7 @@ function remove(item) {
         <p v-if="deleting">所有书库中的关联书籍将归入「{{ unknown }}」，不会删除书籍。</p>
         <template v-else>
           <label>目标{{ label }}名称<input v-model="destination" :disabled="busy" required maxlength="200" autocomplete="off" autofocus></label>
-          <p class="admin-hint">可输入新名称或已有名称。合并对所有书库生效，无法撤销。</p>
+          <p class="admin-hint">可输入新名称或已有名称。合并对所有书库生效。</p>
         </template>
         <p v-if="batchError" class="error" role="alert">{{ batchError }}</p>
         <div class="actions">
@@ -213,7 +215,7 @@ function remove(item) {
         <h2>编辑{{ label }}</h2>
         <label>名称<input ref="input" v-model="name" :disabled="busy" required :maxlength="tags ? 60 : 200" autocomplete="off"></label>
         <p class="admin-hint">关联书籍：{{ selected?.Count }} 本</p>
-        <p v-if="conflict" class="error merge-warning" role="alert">名称已存在。确认后，所有书库中的「{{ selected.Name }}」将合并到「{{ name.trim() }}」，此操作无法撤销。</p>
+        <p v-if="conflict" class="error merge-warning" role="alert">名称已存在。确认后，所有书库中的「{{ selected.Name }}」将合并到「{{ name.trim() }}」。</p>
         <p v-if="editError" class="error" role="alert">{{ editError }}</p>
         <div class="actions">
           <button type="button" :disabled="busy" @click="dialog.close()">取消</button>

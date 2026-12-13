@@ -1,6 +1,7 @@
 <script setup>
 import { useAppContext } from '../context.js';
 import { dateLabel } from '../format.js';
+import AISettings from '../components/AISettings.vue';
 
 const {
   session: { busy },
@@ -17,7 +18,7 @@ function changeLDAPPort() {
   <main class="content">
     <div class="page-heading"><h1>后台管理</h1></div>
     <section aria-labelledby="tasks-heading">
-      <div class="section-heading"><h2 id="tasks-heading">后台任务</h2><button @click="loadTasks()">刷新</button></div>
+      <div class="section-heading"><h2 id="tasks-heading">后台任务</h2><div class="actions"><a class="button" href="#admin-ai/jobs">AI 分析任务</a><button @click="loadTasks()">刷新</button></div></div>
       <div class="table-wrap"><table><thead><tr><th>任务</th><th>书库</th><th>状态</th><th>提交时间</th><th>详情</th></tr></thead><tbody>
         <tr v-for="task in tasks" :key="task.ID">
           <td>{{ task.Type }}</td><td>{{ task.CurrentLibrary || task.Library || '—' }}</td>
@@ -43,6 +44,7 @@ function changeLDAPPort() {
       <p v-if="settingsError" class="error ldap-result" role="alert">{{ settingsError }}</p>
       <p v-if="settingsMessage" class="ldap-result" role="status">{{ settingsMessage }}</p>
     </details>
+    <AISettings />
     <details class="ldap-panel" aria-labelledby="ldap-heading">
       <summary id="ldap-heading">LDAP 配置<span v-if="ldapForm" class="config-state" :class="{ enabled: ldapForm.Enabled }">{{ ldapForm.Enabled ? '已启用' : '未启用' }}</span></summary>
       <form v-if="ldapForm" class="ldap-form" @submit.prevent="ldapAction(false)">

@@ -7,7 +7,7 @@ export function useNavigation({ signed, admin, catalog, query, ensureCatalog }) 
   const expandedFolders = ref(new Set());
   const returnRoutes = new Map();
   const page = computed(() => parts.value[0] || 'home');
-  const adminNavigation = [['admin-libraries', '书库管理'], ['admin-users', '用户管理'], ['admin', '后台管理']];
+  const adminNavigation = [['admin-libraries', '书库管理'], ['admin-ai', 'AI 书目治理'], ['admin-users', '用户管理'], ['admin', '后台管理']];
   const adminPage = computed(() => adminNavigation.find(([route]) => route === page.value)?.[1]);
   const standalone = computed(() => !!adminPage.value || ['search','read','profile'].includes(page.value));
   const book = computed(() => catalog.value.books.find(b => String(b.ID) === parts.value[1]));
