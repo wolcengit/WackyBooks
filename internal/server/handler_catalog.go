@@ -93,13 +93,17 @@ func (s *Server) restoreBookIndex() error {
 	s.books = make(map[int64]Book)
 	s.directories = make(map[int64][]string)
 	seen := make(map[int64]map[string]bool)
-	var legacy []int64
+	var legacy, legacySeries []int64
 	// Read in rowid order to avoid random table lookups through the title index.
 	const query = `SELECT id,library_id,CAST(metadata AS BLOB),0 FROM books
 		WHERE active=1 AND library_id IS NOT NULL ORDER BY id`
 	err := s.readBooks(context.Background(), query, func(book Book) {
 		if book.setDefaultName() && book.DisplayName != book.Title {
 			legacy = append(legacy, book.ID)
+		}
+		if book.Series != "" && !book.supportsSeries() {
+			book.Series = ""
+			legacySeries = append(legacySeries, book.ID)
 		}
 		book.root = roots[book.Library]
 		s.books[book.ID] = book
@@ -118,7 +122,7 @@ func (s *Server) restoreBookIndex() error {
 	for _, dirs := range s.directories {
 		slices.Sort(dirs)
 	}
-	logStartupStage("read_books", started, "indexed_books", len(s.books), "legacy_names", len(legacy))
+	logStartupStage("read_books", started, "indexed_books", len(s.books), "legacy_names", len(legacy), "legacy_series", len(legacySeries))
 	started = time.Now()
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -135,6 +139,23 @@ func (s *Server) restoreBookIndex() error {
 		for _, id := range legacy {
 			name := s.books[id].DisplayName
 			if _, err := stmt.Exec(strings.ToLower(name), name, id); err != nil {
+				return err
+			}
+		}
+	}
+	// Repair only old index entries that included non-book series in search results.
+	if len(legacySeries) > 0 {
+		stmt, err := tx.Prepare(`UPDATE books SET metadata=?,search_text=? WHERE id=?`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, id := range legacySeries {
+			data, terms, err := s.books[id].indexFields()
+			if err != nil {
+				return err
+			}
+			if _, err := stmt.Exec(data, terms, id); err != nil {
 				return err
 			}
 		}

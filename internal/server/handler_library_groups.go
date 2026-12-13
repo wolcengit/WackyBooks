@@ -381,6 +381,9 @@ func (b *Book) renameMetadata(kind string, names map[string]string) []string {
 			b.Publisher = name
 		}
 	case "series":
+		if !b.supportsSeries() {
+			return nil
+		}
 		if name := lookup(b.Series); name != "" {
 			b.Series = name
 		}

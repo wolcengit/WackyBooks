@@ -92,9 +92,10 @@ func TestMediaCollections(t *testing.T) {
 	aiRequest(t, s, "other", "POST", "tags?delta=1", input{"action": "assign", "id": 1, "track": 1, "assigned": true}, 404)
 	post("list", input{"action": "toggle", "name": list, "book": 1}, 200)
 	post("tags", input{"action": "assign", "id": 1, "book": 1, "assigned": true}, 200)
-	for _, view := range []string{"video", "read&name=1", "library&library=1", "publishers", "authors", "series"} {
+	for _, view := range []string{"video", "read&name=1", "library&library=1", "publishers", "authors"} {
 		assertTracks("catalog?view="+view, 1)
 	}
+	assertTracks("catalog?view=series")
 	if raw := aiRequest(t, s, "admin", "GET", "library/groups?kind=tags", nil, 200); !strings.Contains(raw, `"Count":3`) {
 		t.Fatal(raw)
 	}

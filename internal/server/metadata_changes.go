@@ -165,6 +165,9 @@ func (s *Server) undoChange(ctx context.Context, id int64) error {
 		if !ok {
 			return errBookOffline
 		}
+		if kind == "series" && !b.supportsSeries() {
+			continue
+		}
 		if later {
 			return errLaterChange
 		}

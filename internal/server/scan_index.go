@@ -38,6 +38,9 @@ func (s *Server) prepareScan(ctx context.Context, books map[string]Book, library
 	for key, b := range books {
 		b.ID = 0
 		b.setDefaultName()
+		if b.Series != "" && !b.supportsSeries() {
+			b.Series = ""
+		}
 		books[key] = b
 	}
 	plan := &scanIndex{}

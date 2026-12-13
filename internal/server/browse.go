@@ -59,7 +59,8 @@ func (s *Server) indexGroups(lib *homeLibrary) {
 		add("library", dir, ids[0])
 		series := "未知系列"
 		for _, id := range ids {
-			if name := strings.TrimSpace(s.books[id].Series); name != "" {
+			b := s.books[id]
+			if name := strings.TrimSpace(b.Series); name != "" && b.supportsSeries() {
 				series = name
 				break
 			}
@@ -74,7 +75,9 @@ func (s *Server) indexGroups(lib *homeLibrary) {
 			}
 			lib.formats[b.Format] = true
 			add("publishers", cmp.Or(strings.TrimSpace(b.Publisher), "未知出版社"), id)
-			add("series", cmp.Or(strings.TrimSpace(b.Series), series), id)
+			if b.supportsSeries() {
+				add("series", cmp.Or(strings.TrimSpace(b.Series), series), id)
+			}
 			named := false
 			for _, author := range b.Authors {
 				if name := strings.TrimSpace(author); name != "" {
@@ -225,7 +228,7 @@ func (s *Server) browse(params url.Values, visible map[int64]bool) ([]shelfBook,
 		b := s.books[id]
 		books = append(books, compactBook(b))
 		for _, other := range s.home[b.Library].editions[workPath(b)] {
-			if other != id {
+			if other != id && (kind != "series" || s.books[other].supportsSeries()) {
 				books = append(books, compactBook(s.books[other]))
 			}
 		}

@@ -127,7 +127,7 @@ func TestLibraryGroupManagement(t *testing.T) {
 			t.Fatal(got)
 		}
 		var count int
-		if err := db.QueryRow(`SELECT count(*) FROM books WHERE instr(search_text,'最终作者') AND instr(search_text,'新出版社') AND instr(search_text,'新系列') AND instr(search_text,'作者乙')`).Scan(&count); err != nil || count != 3 {
+		if err := db.QueryRow(`SELECT count(*) FROM books WHERE instr(search_text,'最终作者') AND instr(search_text,'新出版社') AND instr(search_text,'新系列') AND instr(search_text,'作者乙')`).Scan(&count); err != nil || count != 2 {
 			t.Fatal(count, err)
 		}
 	}
@@ -158,7 +158,11 @@ func TestLibraryGroupManagement(t *testing.T) {
 			}
 		}
 		for _, b := range s.books {
-			if b.Title == "name" && (b.Publisher != "未知出版社" || b.Series != "未知系列" || !slices.Equal(b.Authors, []string{"未知作者", "作者甲"})) {
+			wantSeries := "未知系列"
+			if b.Path == "one.md" {
+				wantSeries = ""
+			}
+			if b.Title == "name" && (b.Publisher != "未知出版社" || b.Series != wantSeries || !slices.Equal(b.Authors, []string{"未知作者", "作者甲"})) {
 				t.Fatalf("metadata after deletion: %+v", b.Metadata)
 			}
 		}
@@ -189,10 +193,10 @@ func TestLibraryGroupMerge(t *testing.T) {
 	scan := func() {
 		t.Helper()
 		books := map[string]Book{
-			"a": {Library: 1, Path: "a.md", Metadata: Metadata{Title: "Z", Authors: []string{"甲", "丙", "乙"}, Publisher: "甲", Series: "甲"}},
+			"a": {Library: 1, Path: "a.epub", Metadata: Metadata{Title: "Z", Authors: []string{"甲", "丙", "乙"}, Publisher: "甲", Series: "甲"}},
 			"b": {Library: 1, Path: "a.txt", Metadata: Metadata{Title: "Z", Authors: []string{"乙"}, Publisher: "乙", Series: "乙"}},
 			"c": {Library: 1, Path: "c.txt", Metadata: Metadata{Title: "A", Authors: []string{"乙"}, Publisher: "乙", Series: "乙"}},
-			"d": {Library: 2, Path: "a.md", Metadata: Metadata{Title: "Z", Authors: []string{"甲"}, Publisher: "甲", Series: "甲"}},
+			"d": {Library: 2, Path: "a.epub", Metadata: Metadata{Title: "Z", Authors: []string{"甲"}, Publisher: "甲", Series: "甲"}},
 			"e": {Library: 2, Path: "e.txt"},
 		}
 		if err := s.indexBooks(books); err != nil {
@@ -235,7 +239,7 @@ func TestLibraryGroupMerge(t *testing.T) {
 		change(kind, "甲", "乙", true, 200)
 		change(kind, "甲", "乙", true, 404)
 		ids := s.home[1].groups[kind]["乙"]
-		if count(kind, "甲") != 0 || count(kind, "乙") != 3 || len(ids) != 2 || s.books[ids[0]].Path != "c.txt" || s.books[ids[1]].Path != "a.md" {
+		if count(kind, "甲") != 0 || count(kind, "乙") != 3 || len(ids) != 2 || s.books[ids[0]].Path != "c.txt" || s.books[ids[1]].Path != "a.epub" {
 			t.Fatalf("bad merged index for %s: %v, %v", kind, s.groupSummaries(kind), ids)
 		}
 	}
@@ -246,7 +250,7 @@ func TestLibraryGroupMerge(t *testing.T) {
 				continue
 			}
 			want := []string{name}
-			if b.Path == "a.md" && b.Library == 1 {
+			if b.Path == "a.epub" && b.Library == 1 {
 				want = append(want, "丙")
 			}
 			if !slices.Equal(b.Authors, want) || b.Publisher != "乙" || b.Series != "乙" {

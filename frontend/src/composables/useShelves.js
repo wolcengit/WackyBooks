@@ -1,6 +1,8 @@
 import { computed } from 'vue';
 import { link } from '../format.js';
 
+const seriesFormats = new Set(['epub', 'pdf', 'txt', 'mobi', 'azw', 'azw3', 'fb2', 'cbz', 'chm']);
+
 export function useShelves({ catalog, browsePage }, { page, parts, library, expandedFolders }, { searchBooks, searchEditions, searchBusy, searchError }) {
   const titleCollator = new Intl.Collator('zh-CN');
   const compareTitles = (a, b) => titleCollator.compare(a.DisplayName || a.Title, b.DisplayName || b.Title) || a.Path.localeCompare(b.Path);
@@ -16,8 +18,11 @@ export function useShelves({ catalog, browsePage }, { page, parts, library, expa
     }
     return groups;
   });
-  const seriesFor = book => book.Series?.trim()
-    || editionsByWork.value.get(workKey(book))?.find(edition => edition.Series?.trim())?.Series.trim();
+  function seriesFor(book) {
+    if (!seriesFormats.has(book.Format)) return;
+    return book.Series?.trim() || editionsByWork.value.get(workKey(book))
+      ?.find(edition => seriesFormats.has(edition.Format) && edition.Series?.trim())?.Series.trim();
+  }
   function groupCards(books, limit = Infinity) {
     const cards = new Map();
     for (const book of books) {

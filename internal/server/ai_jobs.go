@@ -345,7 +345,11 @@ func (s *Server) groupEvidence(kind, name string) (int, string) {
 	for _, lib := range s.home {
 		for _, first := range s.metadataGroup(lib, kind)[name] {
 			count++
-			ids = append(ids, lib.editions[workPath(s.books[first])]...)
+			for _, id := range lib.editions[workPath(s.books[first])] {
+				if kind != "series" || s.books[id].supportsSeries() {
+					ids = append(ids, id)
+				}
+			}
 		}
 	}
 	slices.Sort(ids)

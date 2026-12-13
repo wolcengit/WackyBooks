@@ -44,6 +44,18 @@ type Book struct {
 	root, cover, epubCover string
 }
 
+func (b Book) supportsSeries() bool {
+	format := b.Format
+	if format == "" {
+		format = fileFormat(b.Path)
+	}
+	switch strings.ToLower(format) {
+	case "epub", "pdf", "txt", "mobi", "azw", "azw3", "fb2", "cbz", "chm":
+		return true
+	}
+	return false
+}
+
 // library 新建、更新或删除书库配置，并在配置变化后刷新书目索引。
 func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 	var lib Library
