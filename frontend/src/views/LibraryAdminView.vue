@@ -4,12 +4,14 @@ import { useAppContext } from '../context.js';
 import LibraryGroupTable from '../components/LibraryGroupTable.vue';
 
 const {
-  session: { busy, catalog, catalogLoaded, scanPending },
-  libraryManager: { scan, scanLibrary, editLibrary, deleteLibrary },
+  session: { busy, catalog, catalogLoaded },
+  libraryManager: { scanLibrary, editLibrary, deleteLibrary },
 } = useAppContext();
 
 const sections = [['publishers', '出版社'], ['authors', '作者'], ['series', '系列'], ['tags', '标签']];
 const page = ref(1);
+const showTitles = ref(false);
+const scanning = id => catalog.value.scanningLibraries?.includes(id);
 const size = 10;
 const pages = computed(() => Math.max(1, Math.ceil(catalog.value.libraries.length / size)));
 const libraries = computed(() => catalog.value.libraries.slice((page.value - 1) * size, page.value * size));
@@ -21,20 +23,23 @@ watch(pages, total => { page.value = Math.min(page.value, total); });
     <div class="page-heading">
       <h1>书库管理</h1>
       <div class="actions">
-        <button @click="scan" :disabled="busy || scanPending">{{ scanPending ? '扫描中…' : '重新扫描' }}</button>
         <button class="primary" @click="editLibrary()">＋ 新增书库</button>
       </div>
     </div>
     <div class="table-wrap">
       <table class="library-list" aria-label="书库">
-        <thead><tr><th>书库</th><th>目录</th><th class="quantity">书籍 / 音频</th><th class="operations">操作</th></tr></thead>
+        <thead><tr><th>书库</th><th>目录</th><th class="quantity">书籍 / 音频 / 视频</th><th class="operations">操作</th></tr></thead>
         <tbody>
           <tr v-for="lib in libraries" :key="lib.ID">
             <td>{{ lib.Name }}</td>
             <td class="path">{{ lib.Directory }}</td>
-            <td class="quantity">{{ catalog.libraryCounts?.[lib.ID] ?? (catalogLoaded ? 0 : '…') }} / {{ catalog.audioCounts?.[lib.ID] ?? 0 }}</td>
+            <td class="quantity">
+              <span class="media-label">书籍 / 音频 / 视频</span>
+              <span v-if="catalogLoaded">{{ catalog.libraryCounts?.[lib.ID] ?? 0 }} / {{ catalog.audioCounts?.[lib.ID] ?? 0 }} / {{ catalog.videoCounts?.[lib.ID] ?? 0 }}</span>
+              <span v-else>…</span>
+            </td>
             <td><div class="actions">
-              <button :disabled="busy || scanPending" @click="scanLibrary(lib)">重扫</button>
+              <button :disabled="busy || scanning(lib.ID)" @click="scanLibrary(lib)">{{ scanning(lib.ID) ? '扫描中' : '重扫' }}</button>
               <button @click="editLibrary(lib)">编辑</button>
               <button class="danger" :disabled="busy" @click="deleteLibrary(lib)">删除</button>
             </div></td>
@@ -48,6 +53,11 @@ watch(pages, total => { page.value = Math.min(page.value, total); });
       <span>{{ page }} / {{ pages }}</span>
       <button :disabled="page >= pages" @click="page++">下一页</button>
     </nav>
+    <section v-if="!showTitles" class="section-heading">
+      <h2>书籍显示名称管理</h2>
+      <button @click="showTitles = true">查看书名与 AI 整理</button>
+    </section>
+    <LibraryGroupTable v-else kind="titles" label="书籍显示名称" />
     <LibraryGroupTable v-for="[kind, label] in sections" :key="kind" :kind="kind" :label="label" />
   </main>
 </template>

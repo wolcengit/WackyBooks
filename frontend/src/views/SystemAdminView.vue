@@ -5,7 +5,7 @@ import AISettings from '../components/AISettings.vue';
 
 const {
   session: { busy },
-  system: { tasks, taskPage, taskPages, loadTasks, taskStatus, pageSizeInput, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction },
+  system: { tasks, taskPage, taskPages, loadTasks, taskStatus, cancelScan, pageSizeInput, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction },
 } = useAppContext();
 
 function changeLDAPPort() {
@@ -19,13 +19,14 @@ function changeLDAPPort() {
     <div class="page-heading"><h1>后台管理</h1></div>
     <section aria-labelledby="tasks-heading">
       <div class="section-heading"><h2 id="tasks-heading">后台任务</h2><div class="actions"><a class="button" href="#admin-ai/jobs">AI 分析任务</a><button @click="loadTasks()">刷新</button></div></div>
-      <div class="table-wrap"><table class="responsive-list"><thead><tr><th>任务</th><th>书库</th><th>状态</th><th>提交时间</th><th>详情</th></tr></thead><tbody>
+      <div class="table-wrap"><table class="responsive-list scan-tasks"><thead><tr><th>任务</th><th>书库</th><th>状态</th><th>提交时间</th><th>详情</th><th>操作</th></tr></thead><tbody>
         <tr v-for="task in tasks" :key="task.ID">
           <td>{{ task.Type }}</td><td>{{ task.CurrentLibrary || task.Library || '—' }}</td>
           <td>{{ taskStatus(task.Status) }}</td><td>{{ dateLabel(task.Created) }}</td>
           <td>{{ task.Error || (task.CurrentBook ? '正在处理《' + task.CurrentBook + '》' : '') }}</td>
+          <td><button v-if="task.Status === 'queued' || task.Status === 'running'" class="danger" :disabled="busy" @click="cancelScan(task)">取消</button></td>
         </tr>
-        <tr v-if="!tasks.length"><td colspan="5">暂无后台任务</td></tr>
+        <tr v-if="!tasks.length"><td colspan="6">暂无后台任务</td></tr>
       </tbody></table></div>
       <nav v-if="taskPages > 1" class="shelf-pagination">
         <button :disabled="taskPage === 1" @click="loadTasks(taskPage - 1)">上一页</button>

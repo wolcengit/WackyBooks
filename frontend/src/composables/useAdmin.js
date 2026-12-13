@@ -28,7 +28,18 @@ export function useAdmin({ api, task, notice, loadCatalog, scanPending, catalogL
       if (request === pending) pending = null;
     }
   }
-  function taskStatus(status) { return ({ queued: '等待中', running: '运行中', completed: '已完成', failed: '失败' })[status] || status; }
+  function taskStatus(status) { return ({ queued: '等待中', running: '运行中', canceling: '取消中', canceled: '已取消', committing: '提交中', completed: '已完成', failed: '失败' })[status] || status; }
+  function cancelScan(item) {
+    if (!confirm('取消书库「' + item.Library + '」的扫描任务？本次扫描结果将被丢弃。')) return;
+    return task(async () => {
+      try {
+        await api('/api/tasks', 'POST', { Action: 'cancel', ID: item.ID });
+        notice.value = '已请求取消「' + item.Library + '」的扫描任务';
+      } finally {
+        if (page.value === 'admin') await loadTasks();
+      }
+    });
+  }
   function saveSystemSettings() {
     return task(async () => {
       settingsMessage.value = '';
@@ -119,5 +130,5 @@ export function useAdmin({ api, task, notice, loadCatalog, scanPending, catalogL
 
   onUnmounted(() => clearInterval(taskPoll));
 
-  return { tasks, taskPage, taskPages, loadTasks, taskStatus, pageSizeInput, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction };
+  return { tasks, taskPage, taskPages, loadTasks, taskStatus, cancelScan, pageSizeInput, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction };
 }

@@ -3,7 +3,7 @@ import { link } from '../format.js';
 
 export function useShelves({ catalog, browsePage }, { page, parts, library, expandedFolders }, { searchBooks, searchEditions, searchBusy, searchError }) {
   const titleCollator = new Intl.Collator('zh-CN');
-  const compareTitles = (a, b) => titleCollator.compare(a.Title, b.Title) || a.Path.localeCompare(b.Path);
+  const compareTitles = (a, b) => titleCollator.compare(a.DisplayName || a.Title, b.DisplayName || b.Title) || a.Path.localeCompare(b.Path);
   const booksByID = computed(() => new Map(catalog.value.books.map(book => [book.ID, book])));
   const pageBooks = info => (info?.ids || []).map(id => booksByID.value.get(id)).filter(Boolean);
   const workKey = book => JSON.stringify([book.Library, book.Path.replace(/\.[^/.]+$/, '')]);
@@ -27,7 +27,7 @@ export function useShelves({ catalog, browsePage }, { page, parts, library, expa
         .sort((a, b) => a.Format.localeCompare(b.Format) || a.ID - b.ID);
       const formats = [...new Map(editions.map(edition => [edition.Format, edition])).values()];
       cards.set(key, {
-        ...book, key, formats,
+        ...book, key, formats, Title: book.DisplayName || book.Title,
         Authors: book.Authors?.length ? book.Authors : editions.find(edition => edition.Authors?.length)?.Authors,
         Publisher: book.Publisher || editions.find(edition => edition.Publisher)?.Publisher,
         Series: seriesFor(book),
@@ -117,7 +117,7 @@ export function useShelves({ catalog, browsePage }, { page, parts, library, expa
       const key = groupLabel.value ? link(page.value, section.id ?? section.name) : JSON.stringify([currentFolder.value, section.name]);
       const books = groupCards(section.books, page.value === 'home' ? 10 : Infinity);
       const info = catalog.value.browse ?? catalog.value.tagPage ?? catalog.value.favoritePages?.[section.name];
-      return { ...section, key, books, pageCount: info?.pages ?? 1, currentPage: info?.page ?? 1 };
+      return { ...section, key, books, tracks: info?.tracks || [], pageCount: info?.pages ?? 1, currentPage: info?.page ?? 1 };
     });
   });
   function turnShelfPage(section, step) {

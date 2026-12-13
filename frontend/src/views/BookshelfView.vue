@@ -1,5 +1,7 @@
 <script setup>
 import ShelfGroupList from '../components/ShelfGroupList.vue';
+import MediaActions from '../components/MediaActions.vue';
+import AudioArt from '../components/AudioArt.vue';
 import { useAppContext } from '../context.js';
 import { link, bookURL, dateLabel, durationLabel } from '../format.js';
 
@@ -11,8 +13,8 @@ const {
     workCount, title, sections, folderRows, currentFolder, toggleFolder,
     groupLabel, groupRows, selectedGroup, visibleSections, turnShelfPage, coverColor,
   },
-  tags: { bookTags, editBookTags, editTag, deleteTag },
-  favorites: { editList, deleteList, chooseLists, isFavorite },
+  tags: { editTag, deleteTag },
+  favorites: { editList, deleteList }, audio,
 } = useAppContext();
 </script>
 
@@ -81,8 +83,8 @@ const {
         </div>
         <button v-if="page==='favorites'" class="danger" @click="deleteList(section.name)">删除清单</button>
       </div>
-      <p v-if="!section.books.length" class="empty">{{ section.empty || '暂无书籍' }}</p>
-      <div v-else class="book-grid" :class="{ 'book-grid-fill': groupLabel }">
+      <p v-if="!section.books.length && !section.tracks.length" class="empty">{{ section.empty || '暂无内容' }}</p>
+      <div v-else class="book-grid">
         <article v-for="item in section.books" :key="item.key">
           <a :href="link('read',item.ID)" :aria-label="'阅读 '+item.Title" class="cover" :style="{ '--cover': coverColor(item) }">
             <span class="book-ellipsis">{{ item.Title }}</span>
@@ -101,17 +103,23 @@ const {
                 <p><span v-if="catalog.reading[item.ID].Progress!==null">{{ catalog.reading[item.ID].Progress }}% · </span>{{ durationLabel(catalog.reading[item.ID].DurationMS) }}</p>
               </template>
             </div>
-            <button class="favorite" @click="chooseLists(item)" :title="'收藏 '+item.Title" :aria-label="'收藏 '+item.Title">{{ isFavorite(item) ? '★' : '☆' }}</button>
           </div>
           <nav class="book-formats" :aria-label="item.Title + '的阅读格式'">
             <a v-for="edition in item.formats" :key="edition.ID" :href="link('read', edition.ID)">
               {{ edition.Format.toUpperCase() }}
             </a>
           </nav>
-          <div class="book-tags">
-            <a v-for="tag in bookTags(item)" :key="tag.ID" :href="link('tags', tag.ID)" :title="tag.Name">{{ tag.Name }}</a>
-            <button type="button" :aria-label="'编辑标签 · ' + item.Title" @click="editBookTags(item)">＋ 标签</button>
-          </div>
+          <MediaActions :item="item" />
+        </article>
+        <article v-for="t in section.tracks" :key="'track:'+t.ID" class="saved-track">
+          <button type="button" :aria-label="'播放 '+t.Title" :title="t.Title" @click="audio.playWork(t)">
+            <AudioArt :id="t.Cover && t.ID" />
+            <strong class="book-ellipsis">{{ t.Title }}</strong>
+            <small class="book-ellipsis">{{ t.Kind==='music' ? '音乐' : '有声书' }} · {{ t.Format.toUpperCase() }} · {{ t.Artist }}</small>
+            <small class="book-ellipsis">{{ t.Album }}</small>
+            <small v-if="t.Added" class="book-ellipsis">收藏于 {{ dateLabel(t.Added) }}</small>
+          </button>
+          <MediaActions :item="t" />
         </article>
       </div>
       <nav v-if="section.pageCount > 1" class="shelf-pagination" :aria-label="(section.name || title) + '分页'">
@@ -126,3 +134,9 @@ const {
     </template>
   </main>
 </template>
+
+<style scoped>
+.saved-track button { display: block; border: 0; padding: 0; width: 100%; text-align: left; }
+.saved-track strong { margin-top: .6rem; }
+.saved-track small { color: var(--muted); }
+</style>

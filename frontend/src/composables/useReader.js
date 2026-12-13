@@ -9,6 +9,7 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
   const csvRows = ref(null);
   const configPreview = ref(null);
   const markdownPreview = ref(null);
+  const chmTitles = ref([]), chmBody = ref(''), chmReader = ref(null);
   const imageReady = ref(false);
   const csvPageCount = computed(() => csvRows.value ? Math.max(1, Math.ceil((csvRows.value.length - 1) / csvPageSize)) : 0);
   const csvPageRows = computed(() => csvRows.value?.slice(position.value * csvPageSize + 1, (position.value + 1) * csvPageSize + 1));
@@ -43,6 +44,12 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     if (Number.isInteger(value) && value >= 0 && value < pageCount.value) readerView?.go(value);
   }
   function turnProse(forward) { readerView?.turn(forward); }
+  function followCHMLink(event) {
+    const link = event.target.closest('a[data-chapter]');
+    if (!link) return;
+    event.preventDefault();
+    readerView?.go(Number(link.dataset.chapter), link.dataset.fragment);
+  }
   function changeCsvPage(value) {
     if (!activeReading || value < 0 || value >= csvPageCount.value) return;
     position.value = value;
@@ -113,6 +120,8 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     csvRows.value = null;
     configPreview.value = null;
     markdownPreview.value = null;
+    chmTitles.value = [];
+    chmBody.value = '';
     imageReady.value = false;
     previewBusy.value = false;
     previewError.value = '';
@@ -127,6 +136,44 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     try {
       if (item.Format === 'pdf') {
         progress.value = previous?.Progress ?? null;
+      } else if (item.Format === 'chm') {
+        previewBusy.value = true;
+        const get = async action => (await api(bookURL(item, action), 'GET', undefined, false, controller.signal)).json();
+        const titles = await get('manifest');
+        if (generation !== readerGeneration) return;
+        chmTitles.value = titles;
+        pageCount.value = titles.length;
+        position.value = Math.max(0, Math.min(position.value, titles.length - 1));
+        const go = async (index, fragment) => {
+          if (index < 0 || index >= titles.length || controller.signal.aborted) return;
+          previewBusy.value = true;
+          previewError.value = '';
+          try {
+            if (index !== position.value || !chmBody.value) {
+              const body = await get('chapter?index=' + index);
+              if (controller.signal.aborted) return;
+              chmBody.value = body;
+              position.value = index;
+              progress.value = Math.round(100 * (index + 1) / titles.length);
+              if (activeReading) savePosition(activeReading);
+            }
+          } catch (error) {
+            if (!controller.signal.aborted) previewError.value = error.message;
+            return;
+          } finally {
+            if (!controller.signal.aborted) previewBusy.value = false;
+          }
+          await nextTick();
+          const host = chmReader.value;
+          if (controller.signal.aborted || !host) return;
+          host.scrollTop = 0;
+          if (fragment) {
+            host.querySelector('[data-anchor="' + CSS.escape(fragment) + '"]')?.scrollIntoView({ block: 'start' });
+          }
+        };
+        readerView = { go, turn: forward => go(position.value + (forward ? 1 : -1)), destroy() {} };
+        await go(position.value);
+        if (generation !== readerGeneration) return;
       } else {
         previewBusy.value = true;
         const fileURL = bookURL(item, 'file') + '?preview=1';
@@ -304,5 +351,5 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     if (activeReading) clearInterval(activeReading.timer);
   });
 
-  return { txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, pdfFrame, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
+  return { chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, pdfFrame, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
 }

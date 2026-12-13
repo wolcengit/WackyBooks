@@ -22,7 +22,7 @@ const {
       <button type="submit">超级搜索</button>
     </form>
     <a v-if="signed && page==='read' && book" class="button download" :href="bookURL(book,'download')" download>下载</a>
-    <strong v-if="page==='read'">{{ book?.Title }}</strong>
+    <strong v-if="page==='read'">{{ book?.DisplayName || book?.Title }}</strong>
     <strong v-if="signed && adminPage">{{ adminPage }}</strong>
     <strong v-if="signed && page==='profile'">个人中心</strong>
     <details v-if="signed && page!=='read'" class="account" ref="account">

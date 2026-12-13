@@ -4,6 +4,7 @@ import { Play, Search, ChevronLeft, ChevronRight, AudioLines } from '@lucide/vue
 import { useAppContext } from '../context.js';
 import { clock } from '../composables/useAudio.js';
 import AudioArt from '../components/AudioArt.vue';
+import MediaActions from '../components/MediaActions.vue';
 
 const { session: { catalog, admin, scanPending }, routing: { page, parts, go }, audio } = useAppContext();
 const kind = page.value, spoken = kind === 'audiobook';
@@ -48,9 +49,6 @@ function openTab(key, selected = null, at = 0) {
   query.value = search.value.trim();
   load(at);
 }
-function playWork(t) {
-  audio.select({kind, library:t.Library, album:t.Album}, 0, t.ID);
-}
 function name(g) { return g.Name === '.' ? '根目录' : g.Name; }
 function libraryName(id) { return libraries.value.find(l => l.ID === id)?.Name; }
 watch(scanPending, (pending, wasPending) => { if (wasPending && !pending) load(offset.value); });
@@ -73,9 +71,14 @@ load();
     <template v-else-if="data">
       <section v-if="recent.length">
         <h2>继续收听</h2>
-        <div class="art-grid"><button v-for="t in recent" :key="t.ID" @click="playWork(t)">
-          <AudioArt :id="t.Cover && t.ID" /><strong>{{ t.Title }}</strong><small>{{ clock(t.Position) }} / {{ clock(t.Duration) }}</small>
-        </button></div>
+        <div class="art-grid">
+          <article v-for="t in recent" :key="t.ID">
+            <button @click="audio.playWork(t)">
+              <AudioArt :id="t.Cover && t.ID" /><strong>{{ t.Title }}</strong><small>{{ clock(t.Position) }} / {{ clock(t.Duration) }}</small>
+            </button>
+            <MediaActions :item="t" />
+          </article>
+        </div>
       </section>
       <div class="section-heading">
         <button v-if="group" @click="openTab(tab,null,previous)" :title="'返回'+tabs[tab]"><ChevronLeft :size="16" />{{ tabs[tab] }}</button>
@@ -89,13 +92,16 @@ load();
         </button>
       </div>
       <div v-else-if="data.items.length" class="tracks">
-        <button v-for="(t,i) in data.items" :key="t.ID" :class="{ current:audio.current.value?.ID===t.ID }" @click="tab==='home'?playWork(t):audio.select(filter,offset+i)" :title="t.Title">
+        <div v-for="(t,i) in data.items" :key="t.ID" class="track-row" :class="{ current:audio.current.value?.ID===t.ID }">
+        <button @click="tab==='home'?audio.playWork(t):audio.select(filter,offset+i)" :title="t.Title">
           <AudioArt :id="t.Cover && t.ID" />
           <span><strong>{{ t.Title }}</strong><small>{{ t.Artist }} · {{ spoken && group ? t.Folder : t.Album }}</small></span>
           <small>{{ t.Format.toUpperCase() }}</small>
           <small v-if="t.Duration" class="position">{{ clock(t.Position) }} / {{ clock(t.Duration) }}</small><span v-else class="position"></span>
           <AudioLines v-if="audio.current.value?.ID===t.ID" :size="18" /><Play v-else :size="16" />
         </button>
+        <MediaActions :item="t" compact />
+        </div>
       </div>
       <div v-else class="empty"><p>{{ scanPending ? '正在扫描书库…' : query ? '未找到匹配的音频' : '暂无音频' }}</p><button v-if="admin && !query && !scanPending" @click="go('admin-libraries')">管理书库</button></div>
       <nav v-if="data.total>50 || offset" class="shelf-pagination">
@@ -120,20 +126,28 @@ form button { min-height:2.5rem; }
 .section-heading button { gap:5px; }
 .section-heading .primary { margin-left:auto; }
 .art-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(142px,1fr)); gap:20px; margin-top:14px; }
-.art-grid button { display:block; background:none; border:0; padding:0; text-align:left; min-width:0; }
+.art-grid article { min-width:0; }
+.art-grid button { display:block; background:none; border:0; padding:0; text-align:left; min-width:0; width:100%; }
 .art-grid strong { margin-top:6px; }
 .art-grid button:nth-child(3n+2) .audio-art { color:#7c5535; background:#f2e5d8; }
 .art-grid button:nth-child(3n) .audio-art { color:#375f7a; background:#e0eaf1; }
 small,strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 small { font-size:12px; color:var(--muted); font-weight:400; }
-.tracks button { display:grid; width:100%; grid-template-columns:44px minmax(0,1fr) 45px 130px 20px; gap:16px; align-items:center; text-align:left; padding:10px; background:none; border:none; border-bottom:1px solid var(--line); border-radius:0; font-size:15px; }
-.tracks button.current { background:var(--active); color:var(--accent-dark); }
+.track-row { display:flex; align-items:center; gap:6px; border-bottom:1px solid var(--line); }
+.track-row>button { display:grid; flex:1; min-width:0; grid-template-columns:44px minmax(0,1fr) 45px 130px 20px; gap:16px; align-items:center; text-align:left; padding:10px; background:none; border:none; border-radius:0; font-size:15px; }
+.track-row.current { background:var(--active); color:var(--accent-dark); }
+@media(max-width:960px) {
+  .track-row>button { grid-template-columns:38px minmax(0,1fr) auto 18px; gap:9px; padding-inline:0; }
+  .position { display:none; }
+}
+@media(max-width:380px) {
+  .track-row>button { grid-template-columns:32px minmax(0,1fr) 18px; gap:6px; }
+  .track-row>button>small { display:none; }
+}
 @media(max-width:720px) {
   form { flex-basis:100%; gap:5px; }
   .tabs { gap:0; justify-content:space-between; }
   .tabs button { padding:10px 4px; }
-  .tracks button { grid-template-columns:38px minmax(0,1fr) auto 18px; gap:9px; padding-inline:0; }
-  .position { display:none; }
   .art-grid {grid-template-columns:repeat(auto-fill,minmax(115px,1fr)); gap:14px;}
 }
 </style>

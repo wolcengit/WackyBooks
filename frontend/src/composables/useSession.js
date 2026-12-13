@@ -20,7 +20,8 @@ export function useSession() {
     favoriteRevision++;
   }
 
-  function watchScan() {
+  function watchScan(libraryID) {
+    if (libraryID) catalog.value.scanningLibraries = [...new Set([...(catalog.value.scanningLibraries || []), libraryID])];
     clearTimeout(catalogPoll);
     scanRequest?.abort();
     scanPending.value = true;
@@ -29,9 +30,14 @@ export function useSession() {
     catalogPoll = setTimeout(async () => {
       if (!signed.value) return;
       try {
-        const scanning = await (await api('/api/scan/status', 'GET', undefined, false, request.signal)).json();
+        const perLibrary = admin.value && catalogParams.has('audioCounts');
+        const scanning = await (await api('/api/scan/status' + (perLibrary ? '?libraries=1' : ''), 'GET', undefined, false, request.signal)).json();
         if (request !== scanRequest) return;
-        if (scanning) watchScan();
+        if (perLibrary) {
+          if (!scanning.length || catalog.value.scanningLibraries?.some(id => !scanning.includes(id))) return await loadCatalog();
+          catalog.value.scanningLibraries = scanning;
+          watchScan();
+        } else if (scanning) watchScan();
         else await loadCatalog();
       } catch (error) {
         if (request === scanRequest && signed.value) {
@@ -85,7 +91,14 @@ export function useSession() {
   }
   let catalogParams = new URLSearchParams({ view: 'home' });
   function ensureCatalog(page, route) {
-    if (catalogLoaded.value && page === 'read' && catalog.value.books.some(b => String(b.ID) === route[1])) return;
+    if (catalogLoaded.value && page === 'read' && catalog.value.books.some(b => String(b.ID) === route[1])) {
+      // A scan can change the page that originally contained this book.
+      catalogRequest?.abort();
+      catalogRequest = null;
+      catalogLoading.value = false;
+      catalogParams = new URLSearchParams({ view: 'read', name: route[1] });
+      return;
+    }
     const view = ['home', 'publishers', 'authors', 'series', 'library', 'favorites', 'tags', 'search', 'read', 'video'].includes(page) ? page : 'meta';
     const params = new URLSearchParams({ view });
     if (page === 'admin-libraries') params.set('audioCounts', '1');

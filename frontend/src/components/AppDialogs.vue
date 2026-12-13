@@ -1,14 +1,21 @@
 <script setup>
+import { watchEffect } from 'vue';
 import { useAppContext } from '../context.js';
 
 const {
+  tracks,
   session: { catalog, busy },
   dialogs: { dialog, dialogMode, dialogError, setDialogElement, closeDialog },
   userManager: { userForm, accessForm, saveUser, saveAccess },
   libraryManager: { libraryForm, formatGroups, selectedFormatGroups, directoryBrowser, directoryBusy, directoryError, browseDirectory, selectDirectory, saveLibrary },
-  tags: { book, editionID, editingTag, tagName, saveTag, assignTag },
-  favorites: { selectedBook, listName, createList, editList, toggleList },
+  tags: { book, selectedTags, editionID, editingTag, tagName, saveTag, assignTag },
+  favorites: { selectedBook, selectedLists, favoriteID, listName, createList, editList, toggleList },
 } = useAppContext();
+
+watchEffect(cleanup => {
+  const item = dialogMode.value === 'book-tags' ? book.value : selectedBook.value;
+  if (dialogMode.value && item?.Kind) cleanup(tracks.register(item.ID));
+});
 </script>
 
 <template>
@@ -78,15 +85,15 @@ const {
       <div class="actions"><button type="button" @click="dialog.close()">取消</button><button class="primary" :disabled="busy">保存</button></div>
     </form>
     <form v-if="dialogMode==='book-tags'" class="form" @submit.prevent="saveTag(true)">
-      <h2>标签 · {{ book.Title }}</h2>
-      <label v-if="book.formats.length > 1">书籍格式
+      <h2>标签 · {{ book.DisplayName || book.Title }}</h2>
+      <label v-if="book.formats?.length > 1">书籍格式
         <select v-model="editionID" :disabled="busy">
           <option v-for="edition in book.formats" :key="edition.ID" :value="edition.ID">{{ edition.Format.toUpperCase() }}</option>
         </select>
       </label>
-      <fieldset v-if="catalog.tags?.length" class="library-options tag-options" :disabled="busy">
+      <fieldset v-if="selectedTags.length" class="library-options tag-options" :disabled="busy">
         <legend>已有标签</legend>
-        <label v-for="tag in catalog.tags" :key="tag.ID" class="checkbox">
+        <label v-for="tag in selectedTags" :key="tag.ID" class="checkbox">
           <input type="checkbox" :checked="tag.Books.includes(editionID)" @click.prevent="assignTag(tag, !tag.Books.includes(editionID))">
           {{ tag.Name }}
         </label>
@@ -106,7 +113,12 @@ const {
     </form>
     <div v-if="dialogMode==='favorites' && selectedBook" class="form">
       <h2>收藏清单</h2>
-      <label v-for="(ids,name) in catalog.lists" :key="name" class="checkbox"><input type="checkbox" :checked="ids.includes(selectedBook.ID)" :disabled="busy" @change="toggleList(name)">{{ name }}</label>
+      <label v-if="selectedBook.formats?.length > 1">书籍格式
+        <select v-model="favoriteID" :disabled="busy">
+          <option v-for="edition in selectedBook.formats" :key="edition.ID" :value="edition.ID">{{ edition.Format.toUpperCase() }}</option>
+        </select>
+      </label>
+      <label v-for="(ids,name) in selectedLists" :key="name" class="checkbox"><input type="checkbox" :checked="ids.includes(favoriteID)" :disabled="busy" @click.prevent="toggleList(name)">{{ name }}</label>
       <p v-if="dialogError" class="error" role="alert">{{ dialogError }}</p>
       <div class="actions"><button @click="editList">新建清单</button><button class="primary" @click="dialog.close()">完成</button></div>
     </div>

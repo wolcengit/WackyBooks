@@ -2,9 +2,9 @@ import { ref, watch } from 'vue';
 
 export function useLibraryManager({ api, task, notice, loadCatalog, watchScan }, { dialog, dialogMode, dialogError, showDialog }) {
   const libraryForm = ref({});
-  const supportedFormats = ['pdf','epub','txt','mobi','azw','azw3','fb2','cbz','md','csv','json','jsonl','yaml','toml','ini','properties','java','c','h','cc','cpp','cxx','hpp','hh','hxx','cs','go','py','pyi','js','mjs','cjs','jsx','ts','mts','cts','tsx','rs','sh','bash','zsh','sql','html','htm','css','png','jpg','jpeg','gif','bmp','webp','mp4','webm'];
+  const supportedFormats = ['pdf','epub','txt','mobi','azw','azw3','fb2','chm','cbz','md','csv','json','jsonl','yaml','toml','ini','properties','java','c','h','cc','cpp','cxx','hpp','hh','hxx','cs','go','py','pyi','js','mjs','cjs','jsx','ts','mts','cts','tsx','rs','sh','bash','zsh','sql','html','htm','css','png','jpg','jpeg','gif','bmp','webp','mp4','webm'];
   const formatGroups = [
-    { key: 'ebook', name: '电子书', formats: ['pdf','epub','txt','mobi','azw','azw3','fb2'] },
+    { key: 'ebook', name: '电子书', formats: ['pdf','epub','txt','mobi','azw','azw3','fb2','chm'] },
     { key: 'comic', name: '漫画', formats: ['cbz'] },
     { key: 'code', name: '配置和源码', formats: ['json','jsonl','yaml','toml','ini','properties','java','c','h','cc','cpp','cxx','hpp','hh','hxx','cs','go','py','pyi','js','mjs','cjs','jsx','ts','mts','cts','tsx','rs','sh','bash','zsh','sql','html','htm','css'] },
     { key: 'image', name: '图片', formats: ['png','jpg','jpeg','gif','bmp','webp'] },
@@ -17,17 +17,10 @@ export function useLibraryManager({ api, task, notice, loadCatalog, watchScan },
 
   const directoryBrowser = ref(null), directoryBusy = ref(false), directoryError = ref('');
 
-  function scan() {
-    return task(async () => {
-      await api('/api/scan', 'POST');
-      watchScan();
-      notice.value = '扫描任务已加入后台队列';
-    });
-  }
   function scanLibrary(lib) {
     return task(async () => {
       await api('/api/library/scan', 'POST', { ID: lib.ID });
-      watchScan();
+      watchScan(lib.ID);
       notice.value = '书库「' + lib.Name + '」扫描任务已加入后台队列';
     });
   }
@@ -88,5 +81,5 @@ export function useLibraryManager({ api, task, notice, loadCatalog, watchScan },
     }
   });
 
-  return { libraryForm, supportedFormats, formatGroups, selectedFormatGroups, directoryBrowser, directoryBusy, directoryError, scan, scanLibrary, editLibrary, browseDirectory, selectDirectory, saveLibrary, deleteLibrary };
+  return { libraryForm, supportedFormats, formatGroups, selectedFormatGroups, directoryBrowser, directoryBusy, directoryError, scanLibrary, editLibrary, browseDirectory, selectDirectory, saveLibrary, deleteLibrary };
 }

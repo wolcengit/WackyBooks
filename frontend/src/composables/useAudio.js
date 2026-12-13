@@ -93,6 +93,9 @@ export function useAudio({ api, notice, signed, onLogout }) {
       if (queueOpen.value) showQueue();
     } catch (e) { if (token === revision) notice.value = e.message; }
   }
+  function playWork(t) {
+    return select({ kind: t.Kind, library: t.Library, album: t.Album }, 0, t.ID);
+  }
   function step(delta, automatic = false) {
     let next = index.value + delta;
     if (automatic && mode.value === 'one') { seek(0); play(); return; }
@@ -133,5 +136,5 @@ export function useAudio({ api, notice, signed, onLogout }) {
   window.addEventListener('pagehide', save);
   onUnmounted(() => { clearTimeout(timer); window.removeEventListener('pagehide', save); });
   return { element, current, playing, time, duration, rate, mode, sleep, index, total, queue, start, queueOpen, error,
-    list, select, step, showQueue, jump: offset => select(filter, offset), close, seek, ready, update, paused, ended, failed, play };
+    list, select, playWork, step, showQueue, jump: offset => select(filter, offset), close, seek, ready, update, paused, ended, failed, play };
 }

@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, Film, Play, Search } from '@lucide/vue';
 import { useAppContext } from '../context.js';
 import { link, bookURL } from '../format.js';
 import { clock } from '../composables/useAudio.js';
+import MediaActions from '../components/MediaActions.vue';
 
 const {
   session: { catalog, catalogLoaded, catalogError, loadCatalog, imageVersion, admin },
@@ -46,7 +47,8 @@ function browse({ lib = library.value, view = tab.value, type = format.value, q 
     <p v-else-if="!catalogLoaded" class="empty" role="status">正在加载视频…</p>
     <template v-else>
       <div v-if="catalog.books.length" class="video-grid">
-        <a v-for="item in catalog.books" :key="item.ID" :href="link('read',item.ID)" :title="item.Path">
+        <article v-for="item in catalog.books" :key="item.ID">
+        <a :href="link('read',item.ID)" :title="item.Path">
           <div class="poster">
             <Film :size="44" :stroke-width="1.3" />
             <img :key="imageVersion" :src="bookURL(item,'cover')+'?v='+imageVersion" alt="" loading="lazy" @error="$event.target.hidden=true">
@@ -57,6 +59,8 @@ function browse({ lib = library.value, view = tab.value, type = format.value, q 
           <strong class="book-ellipsis">{{ item.Title }}</strong>
           <small class="book-ellipsis">{{ names.get(item.Library) }}<template v-if="catalog.reading[item.ID]?.Position"> · {{ catalog.reading[item.ID].Progress===100 ? '已看完' : '已看至 '+clock(catalog.reading[item.ID].Position) }}</template></small>
         </a>
+        <MediaActions :item="item" />
+        </article>
       </div>
       <div v-else class="empty">
         <p>{{ query || format ? '未找到匹配的视频' : tab==='recent' ? '暂无未看完的视频' : '暂无视频' }}</p>
@@ -79,12 +83,13 @@ function browse({ lib = library.value, view = tab.value, type = format.value, q 
 .video-tabs button { background:none; border:0; border-bottom:2px solid transparent; border-radius:0; padding:10px 14px; color:var(--muted); }
 .video-tabs button[aria-current] { color:var(--accent-dark); border-color:var(--accent); font-weight:700; }
 .video-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,235px),1fr)); gap:22px 18px; }
-.video-grid a { min-width:0; }
+.video-grid article { min-width:0; }
+.video-grid a { display:block; }
 .video-grid strong,.video-grid small { display:block; }
 .video-grid small { color:var(--muted); }
 .poster { position:relative; display:grid; place-items:center; aspect-ratio:16/9; overflow:hidden; border-radius:7px; background:#e0ebe5; color:#547765; margin-bottom:9px; }
-.video-grid a:nth-child(3n+2) .poster { color:#586d7c; background:#e0e8ed; }
-.video-grid a:nth-child(3n) .poster { color:#886544; background:#f1e6dc; }
+.video-grid article:nth-child(3n+2) .poster { color:#586d7c; background:#e0e8ed; }
+.video-grid article:nth-child(3n) .poster { color:#886544; background:#f1e6dc; }
 .poster img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
 .format,.play { position:absolute; bottom:10px; background:#172820cc; color:white; }
 .format { right:10px; font-size:11px; border-radius:4px; padding:2px 6px; }

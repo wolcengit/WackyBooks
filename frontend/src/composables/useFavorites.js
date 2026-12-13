@@ -1,24 +1,34 @@
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 
-export function useFavorites({ catalog, api, setCatalogFavorites, task, loadCatalog }, { page }, { loadSearch }, { dialog, dialogMode, dialogError, showDialog }) {
+export function useFavorites({ catalog, api, setCatalogFavorites, task, loadCatalog }, { page }, { loadSearch }, { dialog, dialogMode, dialogError, showDialog }, tracks) {
   const listName = ref(''), selectedBook = ref(null);
+  const favoriteID = ref(null);
+  const selectedLists = computed(() => selectedBook.value?.Kind ? tracks.data.value.lists : catalog.value.lists);
 
   function editList() { listName.value = ''; showDialog('list'); }
   async function listAction(action, name, item) {
-    const result = await (await api('/api/list?delta=1', 'POST', { action, name, book: item?.ID })).json();
-    const lists = { ...catalog.value.lists };
+    const target = item?.Kind ? { track: item.ID } : { book: item && favoriteID.value };
+    const result = await (await api('/api/list?delta=1', 'POST', { action, name, ...target })).json();
     name = result.name;
-    if (action === 'delete') delete lists[name];
-    else if (action === 'create') lists[name] = [];
-    else {
-      const ids = new Set(lists[name]);
-      if (result.added) ids.add(item.ID);
-      else ids.delete(item.ID);
-      lists[name] = [...ids];
+    function update(previous, id) {
+      const lists = Object.assign(Object.create(null), previous);
+      if (action === 'delete') delete lists[name];
+      else if (action === 'create') lists[name] = [];
+      else {
+        const ids = new Set(lists[name]);
+        if (result.added) ids.add(id);
+        else ids.delete(id);
+        lists[name] = [...ids];
+      }
+      return lists;
     }
-    setCatalogFavorites({ lists, favoriteDates: catalog.value.favoriteDates });
+    if (!target.track) setCatalogFavorites({ lists: update(catalog.value.lists, target.book), favoriteDates: catalog.value.favoriteDates });
+    if (!target.book) {
+      tracks.data.value.lists = update(tracks.data.value.lists, target.track);
+      tracks.refresh();
+    }
     if (page.value === 'favorites') await loadCatalog();
-    if (page.value === 'search' && action !== 'create') void loadSearch();
+    if (page.value === 'search' && target.book) void loadSearch();
   }
   function createList() {
     return task(async () => {
@@ -30,13 +40,22 @@ export function useFavorites({ catalog, api, setCatalogFavorites, task, loadCata
   function deleteList(name) {
     if (confirm('删除收藏清单「' + name + '」？')) return task(() => listAction('delete', name));
   }
-  function chooseLists(item) { selectedBook.value = item; showDialog('favorites'); }
+  function chooseLists(item) {
+    selectedBook.value = item;
+    favoriteID.value = isFavoriteID(item.ID, selectedLists.value) ? item.ID
+      : item.formats?.find(f => isFavoriteID(f.ID, selectedLists.value))?.ID ?? item.ID;
+    showDialog('favorites');
+  }
   function toggleList(name) {
     return task(() => listAction('toggle', name, selectedBook.value), dialogError);
   }
-  function isFavorite(item) { return Object.values(catalog.value.lists).some(ids => ids.includes(item.ID)); }
+  function isFavoriteID(id, lists) { return Object.values(lists).some(ids => ids.includes(id)); }
+  function isFavorite(item) {
+    const lists = item.Kind ? tracks.data.value.lists : catalog.value.lists;
+    return (item.formats || [item]).some(f => isFavoriteID(f.ID, lists));
+  }
 
   watch(dialogMode, mode => { if (!mode) selectedBook.value = null; });
 
-  return { listName, selectedBook, editList, createList, deleteList, chooseLists, toggleList, isFavorite };
+  return { listName, selectedBook, selectedLists, favoriteID, editList, createList, deleteList, chooseLists, toggleList, isFavorite };
 }

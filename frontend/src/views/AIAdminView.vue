@@ -5,7 +5,7 @@ import { useAppContext } from '../context.js';
 
 const { session: { api, busy, notice, task }, routing: { parts } } = useAppContext();
 const tabs = { review: '建议审核', jobs: '分析任务', aliases: '别名规则', history: '变更历史' };
-const types = { publishers: '出版社', authors: '作者', series: '系列' };
+const types = { titles: '书籍显示名称', publishers: '出版社', authors: '作者', series: '系列' };
 const statuses = { queued: '等待中', running: '运行中', completed: '已完成', failed: '失败', paused: '已暂停', canceled: '已取消' };
 const scopes = { selected: '已选', incremental: '增量', all: '全部', search: '搜索结果' };
 const tab = computed(() => Object.hasOwn(tabs, parts.value[1]) ? parts.value[1] : 'review');
@@ -21,6 +21,7 @@ const confirmed = ref(false);
 const keep = ref([]);
 const bySource = computed(() => new Map(rows.value.map(row => [row.source, row])));
 const cycles = computed(() => {
+  if (rows.value[0]?.kind === 'titles') return [];
   const groups = [], seen = new Set();
   for (const row of rows.value) {
     const path = [];
@@ -38,6 +39,7 @@ const cycles = computed(() => {
 const unresolved = computed(() => cycles.value.some((_, i) => !keep.value[i]));
 function destination(row) {
   if (rows.value.length === 1) return target.value.trim();
+  if (row.kind === 'titles') return row.target;
   let next = row;
   for (let i = 0; i < rows.value.length; i++) {
     if (keep.value.includes(next.id)) return next.source;
@@ -214,8 +216,11 @@ function control(row, action) {
         <div class="ai-changes"><p v-for="row in rows" :key="row.id">{{ row.source }} → {{ keep.includes(row.id) ? '保留原名，忽略此建议' : destination(row) }} · {{ row.count }} 本<small v-if="destination(row) !== row.target">原建议 → {{ row.target }}</small><small v-if="row.changed">关联已变化，分析时为 {{ row.previousCount }} 本</small><small>{{ row.reason }}</small></p></div>
         <label v-if="changed" class="checkbox"><input v-model="confirmed" type="checkbox" required>已核对变化，同意将原建议应用到当前关联作品</label>
         <label v-if="rows.length === 1">目标名称<input v-model="target" required maxlength="200"></label>
-        <label class="checkbox"><input v-model="remember" type="checkbox">保存为别名规则（未知分类除外）</label>
-        <p class="admin-hint">将修改所有书库的关联书籍。目标名称已存在时会合并。</p>
+        <p v-if="rows[0]?.kind === 'titles'" class="admin-hint">将更新所有书库中同名书籍的显示名称，保留原文件和书名元数据。同名作品仍各自独立。</p>
+        <template v-else>
+          <label class="checkbox"><input v-model="remember" type="checkbox">保存为别名规则（未知分类除外）</label>
+          <p class="admin-hint">将修改所有书库的关联书籍。目标名称已存在时会合并。</p>
+        </template>
         <p v-if="reviewError" class="error" role="alert">{{ reviewError }}</p>
         <div class="actions"><button type="button" :disabled="busy" @click="dialog.close()">取消</button><button class="primary" :disabled="busy || unresolved || (rows.length === 1 && (!target.trim() || target.trim() === rows[0].source))">确认应用</button></div>
       </form>

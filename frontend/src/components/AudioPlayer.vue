@@ -3,6 +3,7 @@ import { ListMusic, Play, Pause, SkipBack, SkipForward, RotateCcw, RotateCw, X, 
 import { useAppContext } from '../context.js';
 import { clock } from '../composables/useAudio.js';
 import AudioArt from './AudioArt.vue';
+import MediaActions from './MediaActions.vue';
 const { audio } = useAppContext();
 const { element, current, playing, time, duration, rate, mode, sleep, index, total, queue, start, queueOpen, error } = audio;
 function toggleQueue() {
@@ -19,12 +20,13 @@ function toggleQueue() {
         <button :disabled="start+50>=total" @click="audio.showQueue(start+50)" title="下一页">下一页</button>
         <button @click="toggleQueue" title="收起队列"><X /></button>
       </div>
-      <button v-for="(t,i) in queue" :key="t.ID" :class="{ selected:t.ID===current.ID }" @click="audio.jump(start+i)">
-        <span>{{ start+i+1 }}. {{ t.Title }} · {{ t.Artist }}</span>
-      </button>
+      <div v-for="(t,i) in queue" :key="t.ID" class="queue-row" :class="{ selected:t.ID===current.ID }">
+        <button @click="audio.jump(start+i)"><span>{{ start+i+1 }}. {{ t.Title }} · {{ t.Artist }}</span></button>
+        <MediaActions :item="t" compact />
+      </div>
     </section>
     <div v-if="error" class="error" role="alert">{{ error }} <a :href="'/api/audio/file?download&id='+current.ID" download>下载原文件</a></div>
-    <div class="now"><AudioArt :id="current.Cover && current.ID" /><div><strong>{{ current.Title }}</strong><small>{{ current.Artist }} · {{ current.Album }}</small></div></div>
+    <div class="now"><AudioArt :id="current.Cover && current.ID" /><div><strong>{{ current.Title }}</strong><small>{{ current.Artist }} · {{ current.Album }}</small></div><MediaActions :item="current" compact /></div>
     <div class="transport">
       <button title="上一首" aria-label="上一首" :disabled="!index && ['order','one'].includes(mode)" @click="audio.step(-1)"><SkipBack /></button>
       <button title="后退 15 秒" aria-label="后退 15 秒" @click="audio.seek(time-15)"><RotateCcw /></button>
@@ -52,7 +54,7 @@ function toggleQueue() {
 .player svg { width:18px; height:18px; }
 .player .error { grid-column:1/-1; text-align:center; font-size:13px; }
 .error a { text-decoration:underline; }
-.now { display:grid; grid-template-columns:52px minmax(0,1fr); gap:12px; align-items:center; grid-row:span 2; }
+.now { display:grid; grid-template-columns:52px minmax(0,1fr) auto; gap:12px; align-items:center; grid-row:span 2; }
 .now strong,.now small,.queue span { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .now small,.timeline { color:var(--muted); }
 .tools,.transport,.timeline,.tools label { display:flex; align-items:center; justify-content:center; gap:4px; }
@@ -65,30 +67,36 @@ function toggleQueue() {
 .tools select { font-size:13px; padding:4px 0; border:0; }
 .queue { position:absolute; bottom:100%; right:2%; width:min(410px,96%); background:white; box-shadow:var(--shadow-floating); max-height:50dvh; overflow:auto; padding:0 12px 12px; border:1px solid var(--line); border-radius:8px; }
 .queue .tools { position:sticky; top:0; padding:8px 0; background:white; justify-content:space-between; }
-.queue>button { width:100%; justify-content:flex-start; }
+.queue-row { display:flex; align-items:center; }
+.queue-row>button { flex:1; min-width:0; justify-content:flex-start; background:none; }
 .selected { background:var(--active); color:var(--accent-dark); }
 @media(max-width:960px) {
   .player,.player:has(.error) { grid-template-columns:minmax(0,1fr) auto; grid-auto-flow:row; grid-template-rows:auto; gap:4px 8px; padding-inline:10px; }
-  .now { grid-template-columns:36px minmax(0,1fr); gap:6px; grid-row:auto; font-size:13px; }
+  .now { grid-template-columns:36px minmax(0,1fr) auto; gap:6px; grid-row:auto; font-size:13px; }
   .timeline,.player>.tools { grid-column:1/-1; grid-row:auto; }
   .player>.tools { justify-content:space-evenly; flex-wrap:wrap; }
   .tools label svg { display:none; }
   .transport { gap:0; }
   :global(.layout.has-audio) { padding-bottom:210px; }
 }
-@media(max-width:380px) {
-  .now { display:block; }
+@media(max-width:480px) {
+  .now { grid-template-columns:minmax(0,1fr) auto; }
   .now .audio-art { display:none; }
   .player>.tools { gap:0; }
   .tools select { padding-inline:0; }
 }
-@media(min-width:560px) and (max-width:960px) and (max-height:500px) {
+@media(min-width:560px) and (max-width:699px) and (max-height:500px) {
+  .player,.player:has(.error) { grid-template-columns:minmax(0,1fr) auto; padding-block:4px; }
+  .player>.tools { grid-column:2; }
+  .timeline { grid-column:1; }
+}
+@media(min-width:700px) and (max-width:960px) and (max-height:500px) {
   .player,.player:has(.error) { grid-template-columns:minmax(0,1fr) auto auto; padding-block:4px; }
   .player>.tools { grid-column:3; grid-row:1; flex-wrap:nowrap; }
   .player:has(.error)>.tools { grid-row:2; }
   .timeline { grid-row:2; }
   .player:has(.error) .timeline { grid-row:3; }
-  .now { display:block; }
+  .now { grid-template-columns:minmax(0,1fr) auto; }
   .now .audio-art { display:none; }
 }
 </style>

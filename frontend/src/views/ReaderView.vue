@@ -2,9 +2,10 @@
 import { useAppContext } from '../context.js';
 import { durationLabel, bookURL } from '../format.js';
 import CsvTable from '../components/CsvTable.vue';
+import MediaActions from '../components/MediaActions.vue';
 
 const {
-  reader: { txtEncoding, detectedEncoding },
+  reader: { txtEncoding, detectedEncoding, chmReader, chmTitles, chmBody, followCHMLink },
   session: { catalog, catalogLoading, catalogError, loadCatalog },
   routing: { book },
   reader: { position, progress, pageCount, textReader, proseReader, foliateReader, pdfFrame, imageHost, imageSource, videoSource, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll },
@@ -14,6 +15,7 @@ const {
 <template>
   <main class="reader">
     <div v-if="book" class="reader-tools">
+      <MediaActions :item="book" compact />
       <select v-if="book.Format === 'txt'" v-model="txtEncoding" aria-label="文本编码">
         <option value="">自动识别{{ !txtEncoding && detectedEncoding ? ` (${detectedEncoding})` : '' }}</option>
         <option value="UTF-8">UTF-8</option>
@@ -22,7 +24,15 @@ const {
         <option value="UTF-16LE">UTF-16 LE</option>
         <option value="UTF-16BE">UTF-16 BE</option>
       </select>
-      <div v-if="pageCount" class="reader-pagination">
+      <div v-if="chmTitles.length" class="reader-pagination chm-pagination">
+        <button :disabled="previewBusy || position === 0" @click="turnProse(false)">← 上一章</button>
+        <select :value="position" :disabled="previewBusy" aria-label="章节目录"
+          @change="setPage(Number($event.target.value)); $event.target.value = position">
+          <option v-for="(title, index) in chmTitles" :key="index" :value="index">{{ index + 1 }}. {{ title }}</option>
+        </select>
+        <button :disabled="previewBusy || position + 1 >= pageCount" @click="turnProse(true)">下一章 →</button>
+      </div>
+      <div v-else-if="pageCount" class="reader-pagination">
         <button @click="turnProse(false)">← 上一页</button>
         <label>{{ book.Format==='epub' ? '章节' : '页码' }}
           <input type="number" min="1" :max="pageCount" :value="position+1" @change="setPage($event.target.valueAsNumber-1); $event.target.value=position+1">
@@ -49,6 +59,10 @@ const {
     <div v-if="['mobi','azw','azw3','fb2','cbz'].includes(book?.Format) && !previewError" :key="book.ID" ref="foliateReader" class="foliate-reader" aria-label="电子书阅读器"></div>
     <div v-if="['epub','txt'].includes(book?.Format) && !configPreview && !previewError" :key="book.ID" ref="proseReader" class="prose-reader" :aria-label="book.Format.toUpperCase() + ' 阅读器'"></div>
     <article v-if="markdownPreview" class="markdown-reader" v-html="markdownPreview"></article>
+    <article v-if="book?.Format === 'chm'" ref="chmReader" class="markdown-reader chm-reader"
+      aria-label="CHM 阅读器" :inert="previewBusy" @click="followCHMLink">
+      <div v-html="chmBody"></div>
+    </article>
     <div v-if="configPreview" ref="textReader" class="text-reader config-reader" @scroll.passive="textScroll">
       <div v-if="configPreview.html" v-html="configPreview.html"></div>
       <pre v-else>{{ configPreview.text }}</pre>
