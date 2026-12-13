@@ -38,7 +38,8 @@ const {
       <button v-if="imageReady" @click="toggleImageFullscreen">切换全屏</button>
       <div class="reader-status">
         <span v-if="progress!==null && book.Format!=='pdf'">进度 {{ progress }}%</span>
-        <span v-if="catalog.reading[book.ID]">已读 {{ durationLabel(catalog.reading[book.ID].DurationMS) }}</span>
+        <span v-if="['mp4','webm'].includes(book.Format)">已播放 {{ durationLabel(position * 1000) }}</span>
+        <span v-else-if="catalog.reading[book.ID]">已读 {{ durationLabel(catalog.reading[book.ID].DurationMS) }}</span>
         <a :href="bookURL(book,'download')" download>下载原文件</a>
       </div>
     </div>

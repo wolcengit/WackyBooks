@@ -46,6 +46,8 @@ const {
     </div>
     <template v-if="page==='library' && library">
       <nav class="crumbs" aria-label="目录">
+        <a v-if="library.Formats?.some(f => ['mp4','webm'].includes(f))" :href="link('video',library.ID)">视频</a>
+        <template v-if="library.Formats?.includes('mp3')"><a :href="link('music',library.ID)">音乐</a><a :href="link('audiobook',library.ID)">有声书</a></template>
         <a :href="link('library',library.ID)">根目录</a>
         <template v-for="(segment,i) in parts.slice(2)" :key="i"><span>/</span><a :href="link(...parts.slice(0,i+3))">{{ segment }}</a></template>
       </nav>

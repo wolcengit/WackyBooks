@@ -23,6 +23,10 @@ import { useLibraryManager } from './composables/useLibraryManager.js';
 import { useUsers } from './composables/useUsers.js';
 import { useAdmin } from './composables/useAdmin.js';
 import { useReader } from './composables/useReader.js';
+import { useAudio } from './composables/useAudio.js';
+import AudioView from './views/AudioView.vue';
+import VideoView from './views/VideoView.vue';
+import AudioPlayer from './components/AudioPlayer.vue';
 
 const session = useSession();
 const routing = useNavigation(session);
@@ -34,15 +38,16 @@ const tags = useTags(session, routing, dialogs);
 const libraryManager = useLibraryManager(session, dialogs);
 const userManager = useUsers(session, routing, dialogs);
 const system = useAdmin(session, routing);
-const reader = useReader(session, routing);
+const audio = useAudio(session);
+const reader = useReader(session, routing, audio);
 
 provide(appContext, {
   session, routing, searchState, shelves, dialogs, favorites, tags, libraryManager,
-  userManager, system, reader,
+  userManager, system, reader, audio,
 });
 
 const { signed, admin, notice } = session;
-const { page, standalone } = routing;
+const { page, standalone, parts } = routing;
 </script>
 
 <template>
@@ -52,9 +57,11 @@ const { page, standalone } = routing;
   </p>
 
   <SignInView v-if="!signed" />
-  <div v-else class="layout" :class="{ wide: standalone }">
+  <div v-else class="layout" :class="{ wide: standalone, 'has-audio': audio.current.value }">
     <LibrarySidebar v-if="!standalone" />
     <ReaderView v-if="page === 'read'" />
+    <VideoView v-else-if="page === 'video'" />
+    <AudioView v-else-if="page === 'music' || page === 'audiobook'" :key="parts.join('/')" />
     <LibraryAdminView v-else-if="page === 'admin-libraries' && admin" />
     <AIAdminView v-else-if="page === 'admin-ai' && admin" />
     <UserAdminView v-else-if="page === 'admin-users' && admin" />
@@ -62,5 +69,6 @@ const { page, standalone } = routing;
     <ProfileView v-else-if="page === 'profile'" />
     <BookshelfView v-else />
   </div>
+  <AudioPlayer v-if="signed" />
   <AppDialogs />
 </template>

@@ -1,7 +1,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { bookURL } from '../format.js';
 
-export function useReader({ api, catalog, signed, identity, notice }, { page, book }) {
+export function useReader({ api, catalog, signed, identity, notice }, { page, book }, audio) {
   const position = ref(0), progress = ref(null), pageCount = ref(null), textReader = ref(null);
   const proseReader = ref(null), foliateReader = ref(null), pdfFrame = ref(null), imageHost = ref(null), imageSource = ref(null), videoSource = ref(null);
   let readerView;
@@ -206,9 +206,20 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
           const { openVideo } = await loadReaderModule('/vendor/readers/video.js');
           await nextTick();
           if (generation !== readerGeneration) return;
+          progress.value = previous?.Progress ?? null;
           readerView = openVideo(videoSource.value, fileURL, () => {
             if (generation !== readerGeneration) return;
             previewError.value = '视频无法播放，可能是编码不支持或文件已损坏。';
+          }, {
+            format: item.Format,
+            resume: progress.value === 100 ? 0 : position.value,
+            onPlay: () => audio.element.value?.pause(),
+            onPosition(seconds, percent, flush) {
+              if (generation !== readerGeneration) return;
+              position.value = seconds;
+              progress.value = percent;
+              if (flush && activeReading) savePosition(activeReading);
+            },
           });
         } else if (imageFormats.includes(item.Format)) {
           const { default: Viewer } = await loadReaderModule('/vendor/readers/viewer.js');

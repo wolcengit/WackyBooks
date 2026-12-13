@@ -41,7 +41,11 @@ const {
       <label>绝对目录
         <span class="directory-input"><input v-model="libraryForm.Directory" placeholder="/books/library1" required><button type="button" :disabled="directoryBusy" @click="browseDirectory()">浏览</button></span>
       </label>
-      <fieldset class="library-options format-options">
+      <label>书库类型<select v-model="libraryForm.Kind">
+        <option value="mixed">综合库</option><option value="books">图书库</option><option value="music">音乐库</option>
+        <option value="audiobook">有声书库</option><option value="video">视频库</option>
+      </select></label>
+      <fieldset v-if="libraryForm.Kind==='mixed'" class="library-options format-options">
         <legend>支持的文件格式</legend>
         <label v-for="group in formatGroups" :key="group.name" class="format-group checkbox">
           <input v-model="selectedFormatGroups" type="checkbox" :value="group.key">{{ group.name }}
