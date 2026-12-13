@@ -19,7 +19,7 @@ function changeLDAPPort() {
     <div class="page-heading"><h1>后台管理</h1></div>
     <section aria-labelledby="tasks-heading">
       <div class="section-heading"><h2 id="tasks-heading">后台任务</h2><div class="actions"><a class="button" href="#admin-ai/jobs">AI 分析任务</a><button @click="loadTasks()">刷新</button></div></div>
-      <div class="table-wrap"><table><thead><tr><th>任务</th><th>书库</th><th>状态</th><th>提交时间</th><th>详情</th></tr></thead><tbody>
+      <div class="table-wrap"><table class="responsive-list"><thead><tr><th>任务</th><th>书库</th><th>状态</th><th>提交时间</th><th>详情</th></tr></thead><tbody>
         <tr v-for="task in tasks" :key="task.ID">
           <td>{{ task.Type }}</td><td>{{ task.CurrentLibrary || task.Library || '—' }}</td>
           <td>{{ taskStatus(task.Status) }}</td><td>{{ dateLabel(task.Created) }}</td>

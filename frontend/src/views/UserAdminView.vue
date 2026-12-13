@@ -14,7 +14,7 @@ const {
       <button class="primary" @click="editUser()">＋ 新增本地用户</button>
     </div>
     <div class="table-wrap">
-      <table>
+      <table class="responsive-list">
         <thead><tr><th>用户</th><th>来源</th><th>状态</th><th>书库授权</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-if="userPage === 1"><td>Admin</td><td>本地管理员</td><td>启用</td><td>全部书库</td><td></td></tr>

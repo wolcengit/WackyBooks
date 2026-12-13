@@ -16,6 +16,7 @@ export default defineConfig({
     proxy: {
       '/api': backend,
       '/vendor': backend,
+      '/prose-reader.js': backend,
     },
   },
 });

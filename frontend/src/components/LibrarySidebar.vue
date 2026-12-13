@@ -1,7 +1,8 @@
 <script setup>
+import { onUnmounted, ref } from 'vue';
 import { useAppContext } from '../context.js';
 import { link } from '../format.js';
-import { Music, Headphones, Film } from '@lucide/vue';
+import { Music, Headphones, Film, Plus } from '@lucide/vue';
 
 function libraryRoute(lib) {
   return ['music','audiobook','video'].includes(lib.Kind) ? lib.Kind : 'library';
@@ -9,8 +10,16 @@ function libraryRoute(lib) {
 
 const {
   session: { catalog, admin, catalogLoading },
-  routing: { navigation, page, parts, go },
+  routing: { navigation, page, parts, library, go },
 } = useAppContext();
+
+const narrow = window.matchMedia('(max-width: 740px)');
+const compact = ref(narrow.matches);
+function updateLayout() { compact.value = narrow.matches; }
+narrow.addEventListener('change', updateLayout);
+onUnmounted(() => narrow.removeEventListener('change', updateLayout));
+
+function switchLibrary(event) { window.location.hash = event.target.value; }
 </script>
 
 <template>
@@ -22,8 +31,17 @@ const {
       <a href="#video" :class="{ active: page==='video' && !parts[1] }" :aria-current="page==='video' && !parts[1] ? 'page' : null"><span aria-hidden="true"><Film :size="17" /></span>视频</a>
     </nav>
     <nav :aria-busy="catalogLoading" class="libraries" aria-label="书库">
-      <div class="nav-title"><span>书库</span><button v-if="admin" @click="go('admin-libraries')" title="管理书库" aria-label="管理书库">＋</button></div>
-      <a v-for="lib of catalog.libraries" :key="lib.ID" :href="link(libraryRoute(lib),lib.ID)" :class="{ active: page===libraryRoute(lib) && parts[1]===String(lib.ID) }" :aria-current="page===libraryRoute(lib) && parts[1]===String(lib.ID) ? 'page' : null"><span aria-hidden="true">▰</span>{{ lib.Name }}</a>
+      <div class="nav-title">
+        <span>书库</span>
+        <select v-if="compact" aria-label="切换书库" :value="library && page === libraryRoute(library) ? link(page, library.ID) : ''" @change="switchLibrary">
+          <option disabled value="">选择书库（{{ catalog.libraries.length }}）</option>
+          <option v-for="lib in catalog.libraries" :key="lib.ID" :value="link(libraryRoute(lib), lib.ID)">{{ lib.Name }}</option>
+        </select>
+        <button v-if="admin" @click="go('admin-libraries')" title="管理书库" aria-label="管理书库"><Plus :size="18" /></button>
+      </div>
+      <template v-if="!compact">
+        <a v-for="lib of catalog.libraries" :key="lib.ID" :href="link(libraryRoute(lib),lib.ID)" :class="{ active: page===libraryRoute(lib) && parts[1]===String(lib.ID) }" :aria-current="page===libraryRoute(lib) && parts[1]===String(lib.ID) ? 'page' : null"><span aria-hidden="true">▰</span>{{ lib.Name }}</a>
+      </template>
     </nav>
   </aside>
 </template>

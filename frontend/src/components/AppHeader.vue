@@ -26,7 +26,7 @@ const {
     <strong v-if="signed && adminPage">{{ adminPage }}</strong>
     <strong v-if="signed && page==='profile'">个人中心</strong>
     <details v-if="signed && page!=='read'" class="account" ref="account">
-      <summary><span class="avatar" aria-hidden="true">{{ identity?.username?.slice(0,1).toUpperCase() }}</span><span class="account-name">{{ identity?.username }}</span></summary>
+      <summary :aria-label="'账户菜单：' + identity?.username"><span class="avatar" aria-hidden="true">{{ identity?.username?.slice(0,1).toUpperCase() }}</span><span class="account-name">{{ identity?.username }}</span></summary>
       <div class="menu">
         <button @click="go('profile')">个人中心</button>
         <template v-if="admin">

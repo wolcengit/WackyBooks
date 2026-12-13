@@ -45,6 +45,8 @@ function toggleQueue() {
 </template>
 <style scoped>
 :global(.layout.has-audio) { padding-bottom:160px; }
+:global(#app:has(.reader) > .layout.has-audio) { padding-bottom:0; }
+:global(#app:has(.reader) > .player) { position:relative; flex:none; }
 .player { position:fixed; bottom:0; inset-inline:0; z-index:6; background:var(--panel); border-top:1px solid var(--line); box-shadow:0 -4px 22px #18251c0c; padding:10px 3% calc(10px + env(safe-area-inset-bottom)); display:grid; grid-template-columns:minmax(0,1fr) minmax(240px,1.4fr) minmax(355px,1fr); align-items:center; gap:0 20px; }
 .player button, .tools a { display:inline-flex; align-items:center; justify-content:center; padding:5px; min-width:32px; border:none; }
 .player svg { width:18px; height:18px; }
@@ -74,5 +76,19 @@ function toggleQueue() {
   .transport { gap:0; }
   :global(.layout.has-audio) { padding-bottom:210px; }
 }
-@media(max-width:380px) { .now { display:block; } .now .audio-art { display:none; } .tools a {display:none;} }
+@media(max-width:380px) {
+  .now { display:block; }
+  .now .audio-art { display:none; }
+  .player>.tools { gap:0; }
+  .tools select { padding-inline:0; }
+}
+@media(min-width:560px) and (max-width:960px) and (max-height:500px) {
+  .player,.player:has(.error) { grid-template-columns:minmax(0,1fr) auto auto; padding-block:4px; }
+  .player>.tools { grid-column:3; grid-row:1; flex-wrap:nowrap; }
+  .player:has(.error)>.tools { grid-row:2; }
+  .timeline { grid-row:2; }
+  .player:has(.error) .timeline { grid-row:3; }
+  .now { display:block; }
+  .now .audio-art { display:none; }
+}
 </style>
