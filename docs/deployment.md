@@ -1,0 +1,81 @@
+# 部署与运维
+
+[返回项目首页](../README.md) · [书库与阅读](libraries.md) · [账号与授权](authentication.md)
+
+## Docker 与 NAS
+
+[快速开始](../README.md#快速开始)使用预构建镜像 `registry.cn-hangzhou.aliyuncs.com/wolcen/wackybooks`，支持 `linux/amd64` 和 `linux/arm64`。请指定已发布的日期标签或带后缀的日期标签。镜像内置前端、CA 证书和用于读取 PDF 信息及生成封面的 Poppler 工具。
+
+如需从源码构建，在仓库根目录运行 `docker build -t wackybooks:local .`，然后跳过拉取步骤，使用 `wackybooks:local` 启动容器。
+
+在 NAS 的容器管理界面创建容器时，使用以下映射。宿主机路径仅为示例，请按实际目录替换。
+
+| 宿主机目录或卷 | 容器路径 | 权限 | 用途 |
+| --- | --- | --- | --- |
+| 命名卷 `wackybooks-data` | `/data` | 读写 | 持久化应用数据 |
+| `/share/Books` | `/books` | 只读 | 图书库 |
+| `/share/Music` | `/music` | 只读 | 音乐库 |
+| `/share/Spoken` | `/spoken` | 只读 | 有声书库 |
+| `/share/Video` | `/video` | 只读 | 视频库 |
+
+只挂载需要的目录。在网页中填写**容器路径**。容器以 `10001:10001` 运行，需要能遍历媒体目录并读取文件。如用宿主机目录代替命名卷，先为这个专用数据目录设置权限，勿在媒体目录上执行：
+
+```bash
+mkdir -p ./data
+sudo chown 10001:10001 ./data
+sudo chmod 700 ./data
+```
+
+将启动参数中的 `-v wackybooks-data:/data` 换成 `-v "$(pwd)/data:/data"`。已有实例请先迁移原数据，挂载空目录会进入首次初始化页面。
+
+### 端口与反向代理
+
+- 本机访问：`-p 127.0.0.1:8080:8080`。端口冲突时可改为 `-p 127.0.0.1:8090:8080`。
+- 局域网访问：可把映射中的 `127.0.0.1` 换成 NAS 的局域网 IP。先限制为管理员可访问，完成 `Admin` 密码初始化后再开放给读者。
+- 远程访问：建议使用 HTTPS 反向代理，从站点根路径转发整个服务。保留 `Host` 和 `Authorization`，正确设置 `X-Forwarded-Proto`，转发 `/api/`、`/opds` 及其子路径。音视频拖动需要代理支持 `Range` 请求和 `206 Partial Content` 响应。
+
+## 直接运行
+
+在仓库根目录使用 Go 1.25 或更新版本，无需安装 Node.js。直接启动：
+
+```bash
+go run ./cmd/wackybooks
+```
+
+也可以构建独立可执行文件，指定端口和数据目录后启动：
+
+```bash
+CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o wackybooks ./cmd/wackybooks
+WACKY_ADDR=127.0.0.1:8090 WACKY_DATA=./data ./wackybooks
+```
+
+示例访问地址为 `http://127.0.0.1:8090`。如需 PDF 元数据和封面，请在运行主机上安装 Poppler 的 `pdfinfo` 和 `pdftoppm`。
+
+## 环境变量
+
+| 变量 | 直接运行 | Docker | 说明 |
+| --- | --- | --- | --- |
+| `WACKY_ADDR` | `127.0.0.1:8080` | `0.0.0.0:8080` | HTTP 监听地址 |
+| `WACKY_DATA` | `data` | `/data` | 数据目录，相对路径以进程工作目录为准 |
+| `WACKY_LOG_LEVEL` | `INFO` | `INFO` | 日志级别，可选 `DEBUG`、`INFO`、`WARN`、`ERROR` |
+
+## 备份、升级与恢复
+
+1. 停止服务。使用示例容器时执行 `docker stop wackybooks`。备份整个 `WACKY_DATA` 目录或对应的卷，包括 `state.sqlite` 和可能存在的 WAL 文件。原始媒体、封面及同名 JSON 在书库目录中，需要单独备份。
+2. 记录当前版本、端口和挂载路径。直接部署时更新可执行文件；使用 Docker 时拉取新版本标签的镜像并重新创建容器，继续使用原数据卷和相同的容器内书库路径。
+3. 启动时应用会自动[迁移数据库](database-schema.md#结构迁移)。网页会话保存在内存中，重启后需重新登录。检查书库、授权和阅读进度。
+4. 如需回退，先停服，再恢复升级前的完整数据目录和对应程序版本。不要用旧版本直接打开新版数据库。
+
+数据库可能包含 LDAP 绑定密码、OIDC 客户端密钥和 AI 服务密钥。限制数据目录及备份的访问权限，不要将其作为书库挂载。
+
+## 常见问题
+
+日志以键值对写入标准错误。Docker 使用 `docker logs -f wackybooks` 查看。排查时可将 `WACKY_LOG_LEVEL` 临时设为 `DEBUG`，重启服务后复现，完成后恢复默认级别。
+
+| 现象 | 排查方法 |
+| --- | --- |
+| 书库为空 | 检查容器内目录、文件权限、书库类型及已选格式，再重扫该库。普通读者还需检查书库授权。 |
+| 启动慢 | 服务启动时从 SQLite 恢复在线书目索引，不会自动遍历所有媒体目录。检查数据卷读写性能和启动日志。 |
+| 登录后等待时间长 | 在浏览器网络面板分别查看 `/api/session`、`/api/login` 和 `/api/catalog?view=home` 的耗时。用响应头 `X-Request-ID` 对应日志中的 `request_id`，比较 `duration`、`lock_wait` 和 `response_bytes`。 |
+| 扫描异常 | 用 `task_id` 跟踪扫描任务；结合 `stage` 和 `cause` 判断失败阶段。音频扫描统计见 `audio_scan`。 |
+| 换容器后要求重新初始化 | 先停服，核对原数据卷、挂载点和 `WACKY_DATA`，确认指向已有数据库。 |

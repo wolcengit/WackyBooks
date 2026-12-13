@@ -1,29 +1,78 @@
 # 参与贡献
 
-感谢你愿意为 WackyBooks 提交改进。提交贡献即表示你同意这些贡献按项目的 [MIT 许可证](LICENSE) 发布。
+感谢你参与 WackyBooks。提交贡献即表示同意按项目的 [MIT 许可证](LICENSE) 发布该贡献。请遵守[行为准则](CODE_OF_CONDUCT.md)。
 
-## 提交问题
+## 反馈问题
 
-请在 [GitHub Issues](https://github.com/wolcengit/WackyBooks/issues) 提交问题或功能建议。问题报告尽量包含复现步骤、预期行为、实际行为、运行环境和相关日志。提交前请搜索已有问题，避免重复。
+在 [GitHub Issues](https://github.com/wolcengit/WackyBooks/issues) 搜索已有讨论。报告问题时请附上提交号或版本、部署方式、系统和浏览器版本、复现步骤、预期及实际结果。涉及扫描或播放时，请注明文件格式、大小和书库规模。日志请先脱敏。
 
-安全漏洞请勿通过公开 Issue 披露，请按 [安全政策](SECURITY.md) 私下报告。
+安全问题请按[安全政策](SECURITY.md)私下报告。
 
-## 开发流程
+## 本地开发
 
-1. Fork 仓库并从 `main` 创建一个描述清楚的分支。若默认分支名称不同，请以仓库实际默认分支为准。
-2. 在提交前运行格式化和测试。
+从 `main` 创建主题分支。后端需要 Go 1.25 或更新版本；修改前端时另需 Node.js 22.12 或更新版本和 npm。以下各段命令均从仓库根目录执行。
+
+| 目录 | 用途 |
+| --- | --- |
+| [cmd/wackybooks](cmd/wackybooks/) | 服务入口、环境变量和日志初始化 |
+| [internal/server](internal/server/) | HTTP 接口、认证、扫描、SQLite 存储及测试 |
+| [frontend/src](frontend/src/) | Vue 页面、组件和共享逻辑 |
+| [frontend/readers](frontend/readers/) | 独立打包的浏览器阅读器 |
+| [internal/webui](internal/webui/) | 静态资源服务及内嵌生产资源 |
+| [docs](docs/) | 使用指南与[数据库结构](docs/database-schema.md) |
+
+### 后端
 
 ```bash
-gofmt -w cmd internal
-go test ./...
+go run ./cmd/wackybooks
 ```
 
-3. 确认改动范围清晰，更新受影响的文档，并避免提交本地数据库、个人配置或本地二进制文件。修改前端时一并更新内嵌静态资源。
-4. 向上游仓库提交 Pull Request，说明改动目的、主要实现和验证方式。涉及界面变化时，附上截图或操作说明。
+打开 `http://127.0.0.1:8080`。服务使用仓库中的内嵌资源，单独开发后端无需构建前端。请使用测试书库和独立的数据目录，运行配置见[部署指南](docs/deployment.md#环境变量)。
 
-## 代码约定
+### 前端
 
-- 遵循 Go 官方格式，并优先保持现有代码结构和依赖选择。
-- 新增或修改行为时，提供相应测试。
-- 不在日志、测试夹具或文档示例中加入真实凭据、个人数据或生产书库路径。
-- 文档中的运行配置和支持行为应与当前实现一致。设计草案请明确标注为参考材料。
+保持 Go 服务运行，在另一个终端执行：
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+打开 Vite 输出的地址（通常为 `http://127.0.0.1:5173`）。开发服务器将 `/api` 和 `/vendor` 代理到 `http://127.0.0.1:8080`，可通过 `WACKY_FRONTEND_BACKEND` 修改目标。测试 OPDS 时直接使用 Go 服务地址。
+
+### 更新内嵌资源
+
+Vue 应用与阅读器使用独立的依赖锁文件。只需构建有改动的部分：
+
+```bash
+# Vue 应用
+npm --prefix frontend ci
+npm --prefix frontend run build
+```
+
+```bash
+# 浏览器阅读器
+npm --prefix frontend/readers ci
+npm --prefix frontend/readers run build
+```
+
+Go 和 Docker 构建都会直接嵌入 `internal/webui/dist/`。构建后重新启动 Go 服务验证页面。提交源码时一并提交更新后的入口、入口引用的资源或对应阅读器产物。请保留 `vendor/` 中的资源和许可证，避免提交本地构建遗留的无关文件。
+
+## 提交前检查
+
+用 `gofmt` 格式化改动的 Go 文件，为行为变化补充测试。运行与改动相关的检查：
+
+```bash
+go test ./...
+go vet ./...
+git diff --check
+```
+
+本机可执行文件的构建步骤见[直接运行](docs/deployment.md#直接运行)。也可通过 Docker Buildx 导出 Linux 可执行文件 `dist/wackybooks`：
+
+```bash
+docker buildx build --target binary --output type=local,dest=dist .
+```
+
+向 `main` 提交 Pull Request，说明问题、改动和验证方式。界面变更请附截图；涉及配置、数据迁移或用户操作时同步更新文档。不要提交本地数据库、凭据、个人配置、可执行文件或打包归档。
