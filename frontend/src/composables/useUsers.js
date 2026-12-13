@@ -26,7 +26,8 @@ export function useUsers({ api, task, notice, signed, admin }, { page }, { dialo
   }
   function saveUser() {
     return task(async () => {
-      await api('/api/users', 'POST', userForm.value);
+      const user = userForm.value;
+      await api('/api/users', 'POST', user.Source === 'ldap' ? { ID: user.ID, Disabled: user.Disabled } : user);
       await loadUsers();
       dialog.value.close();
       notice.value = '用户已保存';

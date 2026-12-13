@@ -318,6 +318,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "GET /api/users", "POST /api/users", "POST /api/users/access":
 		s.userManagement(w, r)
 	case "POST /api/password":
+		if session.Source == "ldap" {
+			fail(w, 403, "请在 LDAP 目录中管理账户密码")
+			return
+		}
 		if session.Source == "oidc" {
 			fail(w, 403, "请在单点登录服务中管理账户密码")
 			return

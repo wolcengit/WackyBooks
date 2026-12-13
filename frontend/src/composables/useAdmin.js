@@ -41,11 +41,7 @@ export function useAdmin({ api, task, notice, loadCatalog, scanPending, catalogL
 
   async function loadLDAP() {
     const settings = await (await api('/api/ldap')).json();
-    ldapForm.value = {
-      ...settings,
-      UserFilter: settings.UserFilter || '(uid={username})',
-      IDAttribute: settings.IDAttribute || 'entryUUID',
-    };
+    ldapForm.value = settings;
   }
   async function loadOIDC() {
     const settings = await (await api('/api/oidc')).json();
@@ -67,13 +63,23 @@ export function useAdmin({ api, task, notice, loadCatalog, scanPending, catalogL
       ldapMessage.value = '';
       const TestUsername = ldapTestUsername.value.trim(), TestPassword = ldapTestPassword.value;
       const testLogin = test && (TestUsername || TestPassword);
-      await api(test ? '/api/ldap/test' : '/api/ldap', 'POST',
-        testLogin ? { ...ldapForm.value, TestUsername, TestPassword } : ldapForm.value);
+      const config = { ...ldapForm.value };
+      if (config.Mode === 'direct') {
+        config.BindDN = config.BindPassword = '';
+        config.AttributesInBind = false;
+      }
+      try {
+        await api(test ? '/api/ldap/test' : '/api/ldap', 'POST',
+          testLogin ? { ...config, TestUsername, TestPassword } : config);
+      } finally {
+        ldapTestPassword.value = '';
+      }
       if (!test) {
         ldapEnabled.value = ldapForm.value.Enabled;
         await loadLDAP();
       }
-      ldapMessage.value = testLogin ? 'LDAP 用户搜索和密码验证通过' : test ? 'LDAP 连接和搜索范围验证通过' : 'LDAP 配置已保存';
+      ldapMessage.value = !test ? 'LDAP 配置已保存' : testLogin ? 'LDAP 登录验证通过'
+        : config.Mode === 'direct' ? 'LDAP 连接成功，尚未验证用户绑定' : 'LDAP 连接和搜索范围验证通过';
     }, ldapError);
   }
 

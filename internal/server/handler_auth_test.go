@@ -2,19 +2,18 @@ package server
 
 import "testing"
 
-// 登录名中的 @ 决定认证方式，后缀内容不影响路由。
-func TestUsesLDAPLogin(t *testing.T) {
-	for _, test := range []struct {
-		username string
-		wantLDAP bool
-	}{
-		{username: "Admin", wantLDAP: false},
-		{username: "reader", wantLDAP: false},
-		{username: "reader@example.org", wantLDAP: true},
-		{username: "reader@local", wantLDAP: true},
-	} {
-		if got := usesLDAPLogin(test.username); got != test.wantLDAP {
-			t.Errorf("usesLDAPLogin(%q) = %t, want %t", test.username, got, test.wantLDAP)
+func TestLoginSource(t *testing.T) {
+	state := State{LDAP: LDAPConfig{Enabled: true}, Users: map[string]User{
+		"one": {Username: "reader", Source: "local", Disabled: true},
+		"two": {Username: "someone", Source: "ldap"},
+	}}
+	for name, want := range map[string]bool{"ADMIN": false, "reader": false, "READER": false, "reader@example.org": true, "someone": true, "new": true} {
+		if _, _, got := state.loginSource(name); got != want {
+			t.Errorf("%q: LDAP=%v, want %v", name, got, want)
 		}
+	}
+	state.LDAP.Enabled = false
+	if _, _, useLDAP := state.loginSource("someone"); useLDAP {
+		t.Fatal("disabled LDAP selected")
 	}
 }

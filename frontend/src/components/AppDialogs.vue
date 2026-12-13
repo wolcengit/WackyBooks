@@ -15,7 +15,8 @@ const {
   <dialog :ref="setDialogElement" @close="closeDialog">
     <form v-if="dialogMode==='user'" class="form" @submit.prevent="saveUser">
       <h2>{{ userForm.ID ? '编辑用户' : '新增本地用户' }}</h2>
-      <label>用户名<input v-model="userForm.Username" :readonly="!!userForm.ID" required maxlength="128" autocomplete="off"></label>
+      <p v-if="userForm.Source==='ldap'">LDAP 用户名：<strong>{{ userForm.Username }}</strong></p>
+      <label v-else>用户名<input v-model="userForm.Username" :readonly="!!userForm.ID" required maxlength="128" autocomplete="off"></label>
       <p v-if="!userForm.ID" class="admin-hint">本地账户使用不含 <code>@</code> 的用户名登录。</p>
       <label v-if="userForm.Source==='local'">{{ userForm.ID ? '重置密码' : '初始密码' }}
         <input v-model="userForm.Password" type="password" :required="!userForm.ID" minlength="8" maxlength="72" autocomplete="new-password" :placeholder="userForm.ID ? '留空保留当前密码' : ''">

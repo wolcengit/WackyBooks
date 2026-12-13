@@ -252,9 +252,11 @@ func loadSettings(db *sql.DB) (State, error) {
 	if err := db.QueryRow(`SELECT password,ldap,oidc,books_per_page FROM settings WHERE id=1`).Scan(&state.Password, &ldap, &oidc, &state.BooksPerPage); err != nil {
 		return state, err
 	}
-	if err := json.Unmarshal([]byte(ldap), &state.LDAP); err != nil {
+	config, err := loadLDAPConfig([]byte(ldap))
+	if err != nil {
 		return state, err
 	}
+	state.LDAP = config
 	if err := json.Unmarshal([]byte(oidc), &state.OIDC); err != nil {
 		return state, err
 	}
@@ -281,7 +283,7 @@ func loadSettings(db *sql.DB) (State, error) {
 	}); err != nil {
 		return state, err
 	}
-	err := readRows(db, `SELECT r.public_key,g.library_id FROM grants g JOIN readers r ON r.id=g.reader_id ORDER BY g.library_id`, func(rows *sql.Rows) error {
+	err = readRows(db, `SELECT r.public_key,g.library_id FROM grants g JOIN readers r ON r.id=g.reader_id ORDER BY g.library_id`, func(rows *sql.Rows) error {
 		var id string
 		var library int64
 		if err := rows.Scan(&id, &library); err != nil {

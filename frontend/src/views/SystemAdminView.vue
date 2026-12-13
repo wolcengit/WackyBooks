@@ -6,6 +6,11 @@ const {
   session: { busy },
   system: { tasks, taskPage, taskPages, loadTasks, taskStatus, pageSizeInput, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction },
 } = useAppContext();
+
+function changeLDAPPort() {
+  const form = ldapForm.value;
+  if (form.Port === 389 || form.Port === 636) form.Port = form.SecurityProtocol === 'ldaps' ? 636 : 389;
+}
 </script>
 
 <template>
@@ -42,17 +47,44 @@ const {
       <summary id="ldap-heading">LDAP 配置<span v-if="ldapForm" class="config-state" :class="{ enabled: ldapForm.Enabled }">{{ ldapForm.Enabled ? '已启用' : '未启用' }}</span></summary>
       <form v-if="ldapForm" class="ldap-form" @submit.prevent="ldapAction(false)">
         <label class="ldap-toggle ldap-wide"><input v-model="ldapForm.Enabled" type="checkbox">启用 LDAP 登录</label>
-        <label>服务器地址<input v-model="ldapForm.URL" placeholder="ldaps://ldap.example.org:636" :required="ldapForm.Enabled"><small><code>ldaps://</code> 使用 TLS，<code>ldap://</code> 默认使用 StartTLS。</small></label>
-        <label>用户搜索 Base DN<input v-model="ldapForm.BaseDN" placeholder="ou=people,dc=example,dc=org" :required="ldapForm.Enabled"></label>
-        <label class="ldap-toggle ldap-wide"><input v-model="ldapForm.PlainLDAP" type="checkbox">明文 LDAP（仅用于 ldap://）</label>
-        <p v-if="ldapForm.PlainLDAP" class="admin-hint ldap-wide">服务账号和用户的密码会在应用与 LDAP 服务器之间明文传输。</p>
-        <label>绑定账号（DN 或 UPN）<input v-model="ldapForm.BindDN" placeholder="cn=reader,dc=example,dc=org"><small>目录允许匿名搜索时可留空。</small></label>
-        <label>绑定密码<input v-model="ldapForm.BindPassword" type="password" autocomplete="new-password" :placeholder="ldapForm.HasBindPassword ? '留空沿用已保存密码' : ''" :disabled="ldapForm.ClearBindPassword"></label>
-        <label v-if="ldapForm.HasBindPassword" class="ldap-toggle ldap-wide"><input v-model="ldapForm.ClearBindPassword" type="checkbox">清除已保存的绑定密码</label>
-        <label>用户过滤器<input v-model="ldapForm.UserFilter" :required="ldapForm.Enabled"><small>用 <code>{username}</code> 表示登录名。</small></label>
-        <label>用户标识属性<input v-model="ldapForm.IDAttribute" :required="ldapForm.Enabled"><small>OpenLDAP 用 <code>entryUUID</code>，Active Directory 用 <code>objectGUID</code>。目录无法读取这些属性时可填 <code>dn</code>。</small></label>
-        <label v-if="!ldapForm.PlainLDAP" class="ldap-wide">CA 证书（PEM，可选）<textarea v-model="ldapForm.CA" rows="3" placeholder="留空使用系统信任库"></textarea></label>
-        <label>测试账号（可选）<input v-model="ldapTestUsername" maxlength="512"><small>同时填写测试密码可验证实际登录流程。</small></label>
+        <label>认证方式
+          <select v-model="ldapForm.Mode">
+            <option value="bind_dn">LDAP（绑定 DN）</option>
+            <option value="direct">LDAP（直接绑定）</option>
+          </select>
+        </label>
+        <label>安全协议
+          <select v-model="ldapForm.SecurityProtocol" @change="changeLDAPPort">
+            <option value="starttls">StartTLS</option>
+            <option value="ldaps">LDAPS</option>
+            <option value="unencrypted">明文 LDAP</option>
+          </select>
+        </label>
+        <label>主机<input v-model="ldapForm.Host" placeholder="ldap.example.org" :required="ldapForm.Enabled"><small>主机名或 IP，多台主机用逗号分隔。</small></label>
+        <label>端口<input v-model.number="ldapForm.Port" type="number" min="1" max="65535" required></label>
+        <p v-if="ldapForm.SecurityProtocol === 'unencrypted'" class="admin-hint ldap-wide">明文连接会在网络上传输未加密的密码。</p>
+        <label v-else class="ldap-wide">CA 证书（PEM，可选）<textarea v-model="ldapForm.CA" rows="3" placeholder="留空使用系统信任库"></textarea></label>
+        <template v-if="ldapForm.Mode === 'bind_dn'">
+          <label>绑定 DN 或 UPN<input v-model="ldapForm.BindDN" placeholder="cn=service,dc=example,dc=org"><small>匿名搜索时，绑定账号和密码均留空。</small></label>
+          <label>绑定密码<input v-model="ldapForm.BindPassword" type="password" autocomplete="new-password" :placeholder="ldapForm.HasBindPassword ? '连接设置和账号不变时留空沿用' : ''" :disabled="ldapForm.ClearBindPassword"></label>
+          <label v-if="ldapForm.HasBindPassword" class="ldap-toggle ldap-wide"><input v-model="ldapForm.ClearBindPassword" type="checkbox">清除已保存的绑定密码</label>
+          <label class="ldap-toggle ldap-wide"><input v-model="ldapForm.AttributesInBind" type="checkbox">以搜索账号读取用户属性和组信息</label>
+        </template>
+        <label v-else class="ldap-wide">用户 DN 模板<input v-model="ldapForm.UserDN" placeholder="uid=%s,ou=people,dc=example,dc=org" :required="ldapForm.Enabled"><small>%s 代表登录名。保存直接绑定配置会清除服务账号和密码。</small></label>
+        <label>用户搜索基准 DN{{ ldapForm.Mode === 'direct' ? '（可选）' : '' }}<input v-model="ldapForm.UserBase" placeholder="ou=people,dc=example,dc=org" :required="ldapForm.Enabled && ldapForm.Mode === 'bind_dn'"><small v-if="ldapForm.Mode === 'direct'">模板是完整 DN 时可留空，使用 UPN 时必填。</small></label>
+        <label>用户过滤器<input v-model="ldapForm.Filter" placeholder="(uid=%s)" :required="ldapForm.Enabled"><small>%s 为完整登录名，%u 为 @ 前的用户名，%d 为域名。</small></label>
+        <label>用户标识属性<input v-model="ldapForm.IDAttribute" :required="ldapForm.Enabled"><small>可用 dn、entryUUID 或 objectGUID。修改可能生成新的读者身份。</small></label>
+        <label>超时（秒）<input v-model.number="ldapForm.TimeoutSeconds" type="number" min="1" max="60" required></label>
+        <label>允许登录域（可选）<input v-model="ldapForm.Domain" placeholder="example.org"><small>留空时可使用短用户名。</small></label>
+        <label>管理员过滤器（可选）<input v-model="ldapForm.AdminFilter" placeholder="(memberOf=cn=admins,dc=example,dc=org)"><small>匹配的 LDAP 用户将获得系统管理员权限。</small></label>
+        <label class="ldap-toggle ldap-wide"><input v-model="ldapForm.GroupsEnabled" type="checkbox">仅允许指定组的成员登录</label>
+        <template v-if="ldapForm.GroupsEnabled">
+          <label>组搜索基准 DN<input v-model="ldapForm.GroupDN" placeholder="ou=groups,dc=example,dc=org" :required="ldapForm.Enabled"></label>
+          <label>组过滤器<input v-model="ldapForm.GroupFilter" placeholder="(cn=readers)"><small>留空时匹配搜索范围内的任意组。</small></label>
+          <label>组成员属性<input v-model="ldapForm.GroupMemberUID" placeholder="member" :required="ldapForm.Enabled"></label>
+          <label>用户成员标识<input v-model="ldapForm.UserUID" placeholder="dn" :required="ldapForm.Enabled"></label>
+        </template>
+        <label>测试账号（可选）<input v-model="ldapTestUsername" placeholder="reader" maxlength="512" autocomplete="off"></label>
         <label>测试密码<input v-model="ldapTestPassword" type="password" autocomplete="off" maxlength="4096"></label>
         <div class="actions ldap-wide">
           <button type="button" :disabled="busy" @click="ldapAction(true)">{{ ldapTestUsername || ldapTestPassword ? '测试登录' : '测试连接' }}</button>

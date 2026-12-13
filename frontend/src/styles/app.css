@@ -283,6 +283,7 @@ html::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb, *::-webkit-scrollb
 .config-state.enabled { border-color: #c6d9cc; background: #eef5f0; color: #38634b; }
 .ldap-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem 1.2rem; align-items: start; }
 .ldap-form label { display: grid; gap: .35rem; font-size: .92rem; font-weight: 650; }
+.ldap-form select { width: 100%; min-width: 0; min-height: 2.4rem; }
 .ldap-form .ldap-toggle { display: flex; align-items: center; gap: .6rem; min-height: 2rem; }
 .ldap-form small { color: var(--muted); font-size: .83rem; font-weight: 400; overflow-wrap: anywhere; }
 .ldap-wide { grid-column: 1 / -1; }

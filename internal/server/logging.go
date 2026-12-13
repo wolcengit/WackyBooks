@@ -30,6 +30,8 @@ func errorKind(err error) string {
 		return "library_unavailable"
 	case errors.Is(err, errLibraryNotFound):
 		return "library_removed"
+	case errors.Is(err, errLDAPServiceBind):
+		return "ldap_service_bind_49"
 	case errors.As(err, &coded):
 		return fmt.Sprintf("sqlite_%d", coded.Code())
 	case errors.As(err, &errno):

@@ -3,14 +3,21 @@ package server
 // 本文件处理本地账户、LDAP 账户的登录及登录名解析。
 import (
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 )
 
-// usesLDAPLogin 将含 @ 的登录名路由到 LDAP，其余登录名只查本地账户。
-func usesLDAPLogin(username string) bool { return strings.Contains(username, "@") }
+// Never send an existing local account's password to a directory, even
+// when that account is disabled or the password is incorrect.
+func (state *State) loginSource(name string) (string, User, bool) {
+	if strings.EqualFold(name, "Admin") {
+		return "", User{}, false
+	}
+	id, user := state.localUser(name)
+	return id, user, id == "" && state.LDAP.Enabled
+}
 
 // login 验证账户凭据并创建带安全属性的会话 Cookie。
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -22,12 +29,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if in.Username == "" {
 		in.Username = "Admin"
 	}
-	directoryLogin := usesLDAPLogin(in.Username)
-	var localID string
-	var local User
-	if !directoryLogin {
-		localID, local = s.state.localUser(in.Username)
+	localID, local, directoryLogin := s.state.loginSource(in.Username)
+	provider := "local"
+	if directoryLogin {
+		provider = "ldap"
 	}
+	logFields(w, slog.String("provider", provider))
 	session := Session{Username: in.Username, Admin: !directoryLogin && strings.EqualFold(in.Username, "Admin")}
 	if session.Admin {
 		session.Username = "Admin"
@@ -61,7 +68,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.mu.Unlock()
-		readerID, err := config.authenticate(r.Context(), in.Username, in.Password)
+		identity, err := config.authenticate(r.Context(), in.Username, in.Password)
 		s.mu.Lock()
 		if config != s.state.LDAP {
 			fail(w, 503, "LDAP 配置已更新，请重新登录")
@@ -72,14 +79,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			log.Printf("LDAP authentication failed: %v", err)
+			logFailure(w, "ldap_authenticate", err)
 			fail(w, 503, "LDAP 登录暂不可用")
 			return
 		}
-		if !s.registerLDAP(w, readerID, in.Username) {
+		if !s.registerLDAP(w, identity.readerID, in.Username) {
 			return
 		}
-		session.readerID, session.Source = readerID, "ldap"
+		session.readerID, session.Source, session.Admin = identity.readerID, "ldap", identity.admin
 	} else {
 		fail(w, 401, "用户名或密码错误")
 		return

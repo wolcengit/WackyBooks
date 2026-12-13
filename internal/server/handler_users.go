@@ -102,31 +102,38 @@ func (s *Server) userManagement(w http.ResponseWriter, r *http.Request) {
 		reply(w, users)
 	case "POST /api/users":
 		var in struct {
-			ID, Username, Password string
-			Disabled               bool
+			ID, Password string
+			Username     *string
+			Disabled     bool
 		}
 		if !decode(w, r, &in) {
 			return
 		}
 		user, exists := s.state.Users[in.ID]
 		if in.ID == "" {
-			in.Username = strings.TrimSpace(in.Username)
-			if in.Username == "" || strings.TrimSpace(in.Username) != in.Username || strings.Contains(in.Username, "@") ||
-				len(in.Username) > 128 || strings.EqualFold(in.Username, "Admin") ||
-				strings.ContainsFunc(in.Username, unicode.IsControl) {
+			var username string
+			if in.Username != nil {
+				username = strings.TrimSpace(*in.Username)
+			}
+			if username == "" || strings.Contains(username, "@") ||
+				len(username) > 128 || strings.EqualFold(username, "Admin") ||
+				strings.ContainsFunc(username, unicode.IsControl) {
 				fail(w, 400, "用户名无效或已保留")
 				return
 			}
 			for _, existing := range s.state.Users {
-				if existing.Source == "local" && strings.EqualFold(existing.Username, in.Username) {
+				if (existing.Source == "local" || existing.Source == "ldap") && strings.EqualFold(existing.Username, username) {
 					fail(w, 400, "用户名已存在")
 					return
 				}
 			}
 			in.ID = "local:" + token()
-			user = User{Username: in.Username, Source: "local"}
+			user = User{Username: username, Source: "local"}
 		} else if !exists {
 			fail(w, 404, "用户不存在")
+			return
+		} else if user.Source == "ldap" && in.Username != nil && *in.Username != user.Username {
+			fail(w, 400, "LDAP 用户名由目录服务管理，无法在此修改")
 			return
 		}
 		if !exists || in.Password != "" {
