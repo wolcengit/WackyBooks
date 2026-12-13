@@ -217,7 +217,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	session := Session{
 		Username: username, Source: "oidc", readerID: readerID,
-		Admin:   oidcAdminClaim(claims, flow.config.AdminClaim, flow.config.AdminValue),
+		Admin:   user.isAdmin(oidcAdminClaim(claims, flow.config.AdminClaim, flow.config.AdminValue)),
 		Expires: time.Now().Add(24 * time.Hour),
 	}
 	for key, other := range s.sessions {

@@ -28,6 +28,11 @@ watchEffect(cleanup => {
       <label v-if="userForm.Source==='local'">{{ userForm.ID ? '重置密码' : '初始密码' }}
         <input v-model="userForm.Password" type="password" :required="!userForm.ID" minlength="8" maxlength="72" autocomplete="new-password" :placeholder="userForm.ID ? '留空保留当前密码' : ''">
       </label>
+      <label>角色<select v-model="userForm.Role">
+        <option value="user">普通用户</option>
+        <option value="admin">管理员</option>
+        <option v-if="userForm.Source !== 'local'" value="">跟随登录源</option>
+      </select></label>
       <label class="checkbox"><input v-model="userForm.Disabled" type="checkbox">停用账户</label>
       <p v-if="dialogError" class="error" role="alert">{{ dialogError }}</p>
       <div class="actions"><button type="button" @click="dialog.close()">取消</button><button class="primary" :disabled="busy">保存用户</button></div>

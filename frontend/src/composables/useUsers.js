@@ -17,7 +17,7 @@ export function useUsers({ api, task, notice, signed, admin }, { page }, { dialo
     void loadUsers(target).catch(error => { notice.value = error.message; });
   }
   function editUser(user) {
-    userForm.value = user ? { ...user, Password: '' } : { Username: '', Password: '', Disabled: false, Source: 'local' };
+    userForm.value = user ? { ...user, Password: '' } : { Username: '', Password: '', Disabled: false, Source: 'local', Role: 'user' };
     showDialog('user');
   }
   function editAccess(user) {
@@ -27,7 +27,7 @@ export function useUsers({ api, task, notice, signed, admin }, { page }, { dialo
   function saveUser() {
     return task(async () => {
       const user = userForm.value;
-      await api('/api/users', 'POST', user.Source === 'ldap' ? { ID: user.ID, Disabled: user.Disabled } : user);
+      await api('/api/users', 'POST', user.Source === 'ldap' ? { ID: user.ID, Disabled: user.Disabled, Role: user.Role } : user);
       await loadUsers();
       dialog.value.close();
       notice.value = '用户已保存';

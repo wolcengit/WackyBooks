@@ -15,16 +15,17 @@ const {
     </div>
     <div class="table-wrap">
       <table class="responsive-list">
-        <thead><tr><th>用户</th><th>来源</th><th>状态</th><th>书库授权</th><th>操作</th></tr></thead>
+        <thead><tr><th>用户</th><th>来源</th><th>角色</th><th>状态</th><th>书库授权</th><th>操作</th></tr></thead>
         <tbody>
-          <tr v-if="userPage === 1"><td>Admin</td><td>本地管理员</td><td>启用</td><td>全部书库</td><td></td></tr>
+          <tr v-if="userPage === 1"><td>Admin</td><td>本地</td><td>管理员</td><td>启用</td><td>全部书库</td><td></td></tr>
           <tr v-for="user in users" :key="user.ID">
             <td>{{ user.Username }}</td><td>{{ user.Source==='ldap' ? 'LDAP' : user.Source==='oidc' ? 'OIDC' : '本地' }}</td>
+            <td>{{ user.Role === 'admin' ? '管理员' : user.Role === 'user' ? '普通用户' : '跟随登录源' }}</td>
             <td>{{ user.Disabled ? '停用' : '启用' }}</td>
-            <td>{{ user.LibraryIDs?.length ? user.LibraryIDs.length + ' 个书库' : '未授权' }}</td>
+            <td>{{ user.Role === 'admin' ? '全部书库' : user.LibraryIDs?.length ? user.LibraryIDs.length + ' 个书库' : '未授权' }}</td>
             <td><div class="actions">
               <button @click="editUser(user)">编辑</button>
-              <button @click="editAccess(user)">书库授权</button>
+              <button v-if="user.Role !== 'admin'" @click="editAccess(user)">书库授权</button>
             </div></td>
           </tr>
         </tbody>

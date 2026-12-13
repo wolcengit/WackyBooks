@@ -18,7 +18,7 @@ func TestMediaCollections(t *testing.T) {
 	_, err = db.Exec(`DROP TABLE audio_tags; DROP TABLE audio_favorites; PRAGMA user_version=12;
  INSERT INTO libraries(id,public_key,name,directory,sequence) VALUES(1,'one','one','/one',1),(2,'two','two','/two',2);
  INSERT INTO readers(id,public_key) VALUES(1,'owner'),(2,'other');
- INSERT INTO users VALUES(1,'owner','local','',0),(2,'other','local','',0);
+ INSERT INTO users(id,username,source,password_hash,disabled) VALUES(1,'owner','local','',0),(2,'other','local','',0);
  INSERT INTO grants(reader_id,library_id) VALUES(1,1),(2,1);
  INSERT INTO books(id,public_key,library_id,active,format) VALUES(1,'video',1,1,'mp4');
  INSERT INTO audio_tracks(id,library_id,path,stamp,kind,title,artist,album,genre,folder,disc,track,sort_key,search_text,modified,cover,artwork) VALUES

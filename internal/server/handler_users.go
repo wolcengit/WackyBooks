@@ -12,6 +12,7 @@ import (
 
 // User 保存本地或 LDAP 读者账户及授权书库。
 type User struct {
+	Role         string
 	Username     string
 	Source       string
 	PasswordHash string
@@ -20,9 +21,15 @@ type User struct {
 }
 
 type userInfo struct {
+	Role                 string
 	ID, Username, Source string
 	Disabled             bool
 	LibraryIDs           []int64
+}
+
+// Only an unassigned external account follows the identity provider's mapping.
+func (u User) isAdmin(mapped bool) bool {
+	return !u.Disabled && (u.Role == "admin" || u.Role == "" && u.Source != "local" && mapped)
 }
 
 func (state *State) localUser(username string) (string, User) {
@@ -93,7 +100,11 @@ func (s *Server) userManagement(w http.ResponseWriter, r *http.Request) {
 		users := make([]userInfo, 0, len(ids))
 		for _, id := range ids {
 			user := s.state.Users[id]
-			users = append(users, userInfo{id, user.Username, user.Source, user.Disabled, user.LibraryIDs})
+			role := user.Role
+			if role == "" && user.Source == "local" {
+				role = "user"
+			}
+			users = append(users, userInfo{role, id, user.Username, user.Source, user.Disabled, user.LibraryIDs})
 		}
 		if params.Has("page") {
 			reply(w, map[string]any{"items": users, "page": page, "pages": pages})
@@ -104,6 +115,7 @@ func (s *Server) userManagement(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			ID, Password string
 			Username     *string
+			Role         *string
 			Disabled     bool
 		}
 		if !decode(w, r, &in) {
@@ -128,13 +140,23 @@ func (s *Server) userManagement(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			in.ID = "local:" + token()
-			user = User{Username: username, Source: "local"}
+			user = User{Username: username, Source: "local", Role: "user"}
 		} else if !exists {
 			fail(w, 404, "用户不存在")
 			return
 		} else if user.Source == "ldap" && in.Username != nil && *in.Username != user.Username {
 			fail(w, 400, "LDAP 用户名由目录服务管理，无法在此修改")
 			return
+		}
+		roleChanged := false
+		if in.Role != nil {
+			role := *in.Role
+			if role != "admin" && role != "user" && !(role == "" && user.Source != "local") {
+				fail(w, 400, "无效的用户角色")
+				return
+			}
+			roleChanged = role != user.Role
+			user.Role = role
 		}
 		if !exists || in.Password != "" {
 			if user.Source != "local" || len(in.Password) < 8 || len(in.Password) > 72 {
@@ -145,7 +167,7 @@ func (s *Server) userManagement(w http.ResponseWriter, r *http.Request) {
 		}
 		user.Disabled = in.Disabled
 		if s.update(w, func(next *State) error { next.putUser(in.ID, user); return nil }) {
-			if user.Disabled || in.Password != "" {
+			if roleChanged || user.Disabled || in.Password != "" {
 				for id, session := range s.sessions {
 					if session.readerID == in.ID {
 						delete(s.sessions, id)
@@ -166,6 +188,9 @@ func (s *Server) userManagement(w http.ResponseWriter, r *http.Request) {
 			user, exists := next.Users[in.ID]
 			if !exists {
 				return errors.New("用户不存在")
+			}
+			if user.Role == "admin" {
+				return errors.New("管理员自动拥有全部书库权限")
 			}
 			available := make(map[int64]bool, len(next.Libraries))
 			for _, library := range next.Libraries {

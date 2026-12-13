@@ -22,7 +22,7 @@ func TestOPDSCatalog(t *testing.T) {
 	defer db.Close()
 	_, err = db.Exec(`INSERT INTO libraries(id,public_key,name,directory,sequence) VALUES(1,'lib','A','/books',0),(2,'other','B','/private',1);
  INSERT INTO readers VALUES(1,'owner',1);
- INSERT INTO users VALUES(1,'reader','local','',0);
+ INSERT INTO users(id,username,source,password_hash,disabled) VALUES(1,'reader','local','',0);
  INSERT INTO grants(reader_id,library_id) VALUES(1,1);
  INSERT INTO lists VALUES(1,1,'favorites');`)
 	if err != nil {

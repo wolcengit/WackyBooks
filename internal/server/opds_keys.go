@@ -121,5 +121,5 @@ func (s *Server) opdsKeyLogin(r *http.Request, key string) (Session, error) {
 	if u.Source == "ldap" && (!s.state.LDAP.Enabled || s.state.LDAP.checkLoginName(u.Username) != nil) {
 		return Session{}, nil
 	}
-	return Session{readerID: owner, Source: "apikey"}, nil
+	return Session{readerID: owner, Source: "apikey", Admin: u.isAdmin(false)}, nil
 }

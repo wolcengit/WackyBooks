@@ -42,7 +42,7 @@ func TestAudioMigration(t *testing.T) {
 		t.Fatal(state.Libraries)
 	}
 	var v int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 13 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 14 {
 		t.Fatal(v, err)
 	}
 }
@@ -57,7 +57,7 @@ func TestAudioLibrary(t *testing.T) {
 	if _, err = db.Exec(`INSERT INTO libraries(id,public_key,name,directory,formats,sequence) VALUES(1,'mixed','混合',?,'txt,json,mp3,png,m4b',0)`, dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(`INSERT INTO readers(id,public_key) VALUES(1,'reader');INSERT INTO users VALUES(1,'reader','local','',0);INSERT INTO grants(reader_id,library_id) VALUES(1,1);`); err != nil {
+	if _, err = db.Exec(`INSERT INTO readers(id,public_key) VALUES(1,'reader');INSERT INTO users(id,username,source,password_hash,disabled) VALUES(1,'reader','local','',0);INSERT INTO grants(reader_id,library_id) VALUES(1,1);`); err != nil {
 		t.Fatal(err)
 	}
 	state, err := loadSettings(db)

@@ -15,7 +15,7 @@ func TestVideoCatalog(t *testing.T) {
 	defer db.Close()
 	_, err = db.Exec(`INSERT INTO libraries(id,public_key,name,directory,sequence) VALUES(1,'one','one','/one',1),(2,'two','two','/two',2);
  INSERT INTO readers(id,public_key) VALUES(1,'reader'),(2,'other');
- INSERT INTO users VALUES(1,'reader','local','',0);
+ INSERT INTO users(id,username,source,password_hash,disabled) VALUES(1,'reader','local','',0);
  INSERT INTO grants(reader_id,library_id) VALUES(1,1);`)
 	if err != nil {
 		t.Fatal(err)

@@ -23,7 +23,8 @@ CREATE TABLE libraries (id INTEGER PRIMARY KEY, public_key TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL, directory TEXT NOT NULL, formats TEXT NOT NULL DEFAULT '', sequence INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'mixed');
 CREATE TABLE readers (id INTEGER PRIMARY KEY, public_key TEXT NOT NULL UNIQUE, initialized INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE users (id INTEGER PRIMARY KEY REFERENCES readers(id), username TEXT NOT NULL,
-    source TEXT NOT NULL, password_hash TEXT NOT NULL, disabled INTEGER NOT NULL);
+    source TEXT NOT NULL, password_hash TEXT NOT NULL, disabled INTEGER NOT NULL,
+    role TEXT NOT NULL DEFAULT '' CHECK(role IN ('','user','admin')));
 CREATE TABLE books (id INTEGER PRIMARY KEY, public_key TEXT NOT NULL UNIQUE,
     library_id INTEGER REFERENCES libraries(id) ON DELETE SET NULL, metadata TEXT NOT NULL DEFAULT '{}',
     search_text TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', format TEXT NOT NULL DEFAULT '',
@@ -40,7 +41,7 @@ CREATE TABLE favorites (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFEREN
     book_id INTEGER NOT NULL REFERENCES books(id), added_ms INTEGER, sequence INTEGER NOT NULL, UNIQUE(list_id, book_id));
 CREATE INDEX favorites_book ON favorites(book_id, list_id);
 ` + tagSchema + opdsKeySchema + renameSchema + governanceSchema + audioSchema + audioCollectionSchema + `
-PRAGMA user_version=13;
+PRAGMA user_version=14;
 `
 
 const renameSchema = `
@@ -121,7 +122,7 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 13:
+	case 14:
 		return nil
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
@@ -188,6 +189,20 @@ func initializeStorage(db *sql.DB) error {
 		if _, err := tx.Exec(audioCollectionSchema + `PRAGMA user_version=13;`); err != nil {
 			return err
 		}
+		fallthrough
+	case 13:
+		var hasRole bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('users') WHERE name='role')`).Scan(&hasRole); err != nil {
+			return err
+		}
+		if !hasRole {
+			if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT '' CHECK(role IN ('','user','admin'))`); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE users SET role='user' WHERE source='local' AND role=''; PRAGMA user_version=14;`); err != nil {
+			return err
+		}
 		return tx.Commit()
 	case 0:
 		if _, err := tx.Exec(schema); err != nil {
@@ -249,8 +264,8 @@ func writeSettings(tx *sql.Tx, state State) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO users VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,
- source=excluded.source,password_hash=excluded.password_hash,disabled=excluded.disabled`, id, user.Username, user.Source, user.PasswordHash, user.Disabled); err != nil {
+		if _, err := tx.Exec(`INSERT INTO users(id,username,source,password_hash,disabled,role) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,
+ source=excluded.source,password_hash=excluded.password_hash,disabled=excluded.disabled,role=excluded.role`, id, user.Username, user.Source, user.PasswordHash, user.Disabled, user.Role); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO desired_users VALUES (?)`, id); err != nil {
@@ -325,10 +340,10 @@ func loadSettings(db *sql.DB) (State, error) {
 	}); err != nil {
 		return state, err
 	}
-	if err := readRows(db, `SELECT r.public_key,u.username,u.source,u.password_hash,u.disabled FROM users u JOIN readers r ON r.id=u.id`, func(rows *sql.Rows) error {
+	if err := readRows(db, `SELECT r.public_key,u.username,u.source,u.password_hash,u.disabled,u.role FROM users u JOIN readers r ON r.id=u.id`, func(rows *sql.Rows) error {
 		var id string
 		var user User
-		if err := rows.Scan(&id, &user.Username, &user.Source, &user.PasswordHash, &user.Disabled); err != nil {
+		if err := rows.Scan(&id, &user.Username, &user.Source, &user.PasswordHash, &user.Disabled, &user.Role); err != nil {
 			return err
 		}
 		state.Users[id] = user

@@ -364,7 +364,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		credential := s.state.Password
-		if !session.Admin {
+		builtin := session.Admin && session.readerID == ""
+		if !builtin {
 			user := s.state.Users[session.readerID]
 			if user.Source != "local" {
 				fail(w, 403, "请在 LDAP 目录中管理账户密码")
@@ -382,7 +383,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.update(w, func(next *State) error {
 			hash := passwordHash(in.Password, token())
-			if session.Admin {
+			if builtin {
 				next.Password = hash
 			} else {
 				user := next.Users[session.readerID]

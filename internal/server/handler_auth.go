@@ -61,6 +61,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		session.Username, session.Source, session.readerID = local.Username, local.Source, localID
+		session.Admin = local.isAdmin(false)
 	} else if directoryLogin {
 		config := s.state.LDAP
 		if !config.Enabled || len(in.Username) > 512 || len(in.Password) > 4096 {
@@ -86,7 +87,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		if !s.registerLDAP(w, identity.readerID, in.Username) {
 			return
 		}
-		session.readerID, session.Source, session.Admin = identity.readerID, "ldap", identity.admin
+		session.readerID, session.Source = identity.readerID, "ldap"
+		session.Admin = s.state.Users[identity.readerID].isAdmin(identity.admin)
 	} else {
 		fail(w, 401, "用户名或密码错误")
 		return
