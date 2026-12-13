@@ -26,8 +26,6 @@ type OIDCConfig struct {
 	ClientSecret string
 	RedirectURL  string
 	Scopes       string
-	AdminClaim   string
-	AdminValue   string
 }
 
 type oidcSettings struct {
@@ -80,9 +78,6 @@ func (config OIDCConfig) validate() error {
 	}
 	if config.ClientID == "" || config.ClientSecret == "" {
 		return errors.New("请填写 OIDC Client ID 和 Client Secret")
-	}
-	if (config.AdminClaim == "") != (config.AdminValue == "") {
-		return errors.New("管理员 Claim 和值必须同时填写")
 	}
 	return nil
 }
@@ -217,7 +212,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	session := Session{
 		Username: username, Source: "oidc", readerID: readerID,
-		Admin:   user.isAdmin(oidcAdminClaim(claims, flow.config.AdminClaim, flow.config.AdminValue)),
+		Admin:   user.isAdmin(),
 		Expires: time.Now().Add(24 * time.Hour),
 	}
 	for key, other := range s.sessions {
@@ -245,25 +240,6 @@ func oidcUsername(claims map[string]any, subject string) string {
 	return subject
 }
 
-func oidcAdminClaim(claims map[string]any, key, expected string) bool {
-	if key == "" || expected == "" {
-		return false
-	}
-	switch value := claims[key].(type) {
-	case string:
-		return value == expected
-	case []any:
-		for _, item := range value {
-			if text, ok := item.(string); ok && text == expected {
-				return true
-			}
-		}
-	case []string:
-		return slices.Contains(value, expected)
-	}
-	return false
-}
-
 func (s *Server) oidcSettings(w http.ResponseWriter, r *http.Request) {
 	switch r.Method + " " + r.URL.Path {
 	case "GET /api/oidc":
@@ -279,8 +255,6 @@ func (s *Server) oidcSettings(w http.ResponseWriter, r *http.Request) {
 		config.Issuer = strings.TrimSpace(config.Issuer)
 		config.ClientID = strings.TrimSpace(config.ClientID)
 		config.RedirectURL = strings.TrimSpace(config.RedirectURL)
-		config.AdminClaim = strings.TrimSpace(config.AdminClaim)
-		config.AdminValue = strings.TrimSpace(config.AdminValue)
 		if in.ClearClientSecret {
 			config.ClientSecret = ""
 		} else if config.ClientSecret == "" && config.Issuer == s.state.OIDC.Issuer && config.ClientID == s.state.OIDC.ClientID {

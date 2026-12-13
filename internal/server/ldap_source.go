@@ -20,7 +20,6 @@ var errLDAPServiceBind = errors.New("LDAP 服务账号绑定失败（49）：请
 
 type ldapIdentity struct {
 	readerID string
-	admin    bool
 }
 
 func (c LDAPConfig) dial(ctx context.Context) (*ldap.Conn, error) {
@@ -164,13 +163,6 @@ func (c LDAPConfig) readIdentity(conn *ldap.Conn, entry *ldap.Entry) (ldapIdenti
 		if len(groups) == 0 {
 			return id, fmt.Errorf("%w：不在允许登录的组中", errLDAPCredentials)
 		}
-	}
-	if c.AdminFilter != "" {
-		admins, err := c.search(conn, entry.DN, ldap.ScopeBaseObject, c.AdminFilter, 1)
-		if err != nil {
-			return id, fmt.Errorf("管理员过滤器检查失败: %w", err)
-		}
-		id.admin = len(admins) > 0
 	}
 	// Keep the reader key stable across binding modes and directory upgrades.
 	raw := []byte("ldap-dn\x00" + entry.DN)

@@ -31,7 +31,6 @@ watchEffect(cleanup => {
       <label>角色<select v-model="userForm.Role">
         <option value="user">普通用户</option>
         <option value="admin">管理员</option>
-        <option v-if="userForm.Source !== 'local'" value="">跟随登录源</option>
       </select></label>
       <label class="checkbox"><input v-model="userForm.Disabled" type="checkbox">停用账户</label>
       <p v-if="dialogError" class="error" role="alert">{{ dialogError }}</p>

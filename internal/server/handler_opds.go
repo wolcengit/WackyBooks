@@ -49,7 +49,7 @@ func (s *Server) opdsLogin(r *http.Request) (Session, error) {
 		if s.state.LDAP != cfg || u.Source != "ldap" || u.Disabled {
 			return Session{}, nil
 		}
-		return Session{readerID: identity.readerID, Source: "ldap", Admin: u.isAdmin(identity.admin)}, nil
+		return Session{readerID: identity.readerID, Source: "ldap", Admin: u.isAdmin()}, nil
 	}
 	if len(password) > 72 {
 		return Session{}, nil
@@ -73,7 +73,7 @@ func (s *Server) opdsLogin(r *http.Request) (Session, error) {
 	} else if u := s.state.Users[id]; u.Disabled || u.Source != "local" || u.PasswordHash != hash {
 		return Session{}, nil
 	}
-	return Session{Admin: admin || s.state.Users[id].isAdmin(false), readerID: id, Source: "local"}, nil
+	return Session{Admin: admin || s.state.Users[id].isAdmin(), readerID: id, Source: "local"}, nil
 }
 
 func (s *Server) opds(out http.ResponseWriter, r *http.Request) {

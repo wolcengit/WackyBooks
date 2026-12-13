@@ -20,7 +20,7 @@ const {
           <tr v-if="userPage === 1"><td>Admin</td><td>本地</td><td>管理员</td><td>启用</td><td>全部书库</td><td></td></tr>
           <tr v-for="user in users" :key="user.ID">
             <td>{{ user.Username }}</td><td>{{ user.Source==='ldap' ? 'LDAP' : user.Source==='oidc' ? 'OIDC' : '本地' }}</td>
-            <td>{{ user.Role === 'admin' ? '管理员' : user.Role === 'user' ? '普通用户' : '跟随登录源' }}</td>
+            <td>{{ user.Role === 'admin' ? '管理员' : '普通用户' }}</td>
             <td>{{ user.Disabled ? '停用' : '启用' }}</td>
             <td>{{ user.Role === 'admin' ? '全部书库' : user.LibraryIDs?.length ? user.LibraryIDs.length + ' 个书库' : '未授权' }}</td>
             <td><div class="actions">

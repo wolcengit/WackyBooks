@@ -110,7 +110,7 @@ func (s *Server) opdsKeyLogin(r *http.Request, key string) (Session, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Only the built-in Admin has the empty reader ID. External roles are session-only.
+	// Only the built-in Admin has the empty reader ID.
 	if owner == "" && s.state.Password != "" {
 		return Session{Admin: true, Source: "apikey"}, nil
 	}
@@ -121,5 +121,5 @@ func (s *Server) opdsKeyLogin(r *http.Request, key string) (Session, error) {
 	if u.Source == "ldap" && (!s.state.LDAP.Enabled || s.state.LDAP.checkLoginName(u.Username) != nil) {
 		return Session{}, nil
 	}
-	return Session{readerID: owner, Source: "apikey", Admin: u.isAdmin(false)}, nil
+	return Session{readerID: owner, Source: "apikey", Admin: u.isAdmin()}, nil
 }

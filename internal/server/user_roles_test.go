@@ -87,16 +87,36 @@ PRAGMA user_version=13;`); err != nil {
 	}
 	for _, source := range []string{"ldap", "oidc"} {
 		u := state.Users[source]
-		if !u.isAdmin(true) || u.isAdmin(false) {
-			t.Fatal(source)
-		}
-		u.Role = "user"
-		if u.isAdmin(true) {
+		if u.Role != "user" || u.isAdmin() {
 			t.Fatal(source)
 		}
 		u.Role = "admin"
-		if !u.isAdmin(false) {
+		if !u.isAdmin() {
 			t.Fatal(source)
 		}
+	}
+}
+
+func TestManualRolesUpgrade(t *testing.T) {
+	db, err := openStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`ALTER TABLE users DROP COLUMN role;
+ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT '' CHECK(role IN ('','user','admin'));
+INSERT INTO readers(id,public_key) VALUES(1,'ldap'),(2,'oidc');
+INSERT INTO users VALUES(1,'reader','ldap','',0,''),(2,'staff','oidc','',0,'admin');
+INSERT INTO libraries(id,public_key,name,directory,sequence) VALUES(1,'one','one','/one',1);
+INSERT INTO grants(reader_id,library_id) VALUES(1,1);
+PRAGMA user_version=14;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeStorage(db); err != nil {
+		t.Fatal(err)
+	}
+	state, err := loadSettings(db)
+	if err != nil || state.Users["ldap"].Role != "user" || !state.Users["oidc"].isAdmin() || !slices.Equal(state.Users["ldap"].LibraryIDs, []int64{1}) {
+		t.Fatal("role migration lost manual permissions", err)
 	}
 }

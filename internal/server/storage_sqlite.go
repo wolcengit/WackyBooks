@@ -24,7 +24,7 @@ CREATE TABLE libraries (id INTEGER PRIMARY KEY, public_key TEXT NOT NULL UNIQUE,
 CREATE TABLE readers (id INTEGER PRIMARY KEY, public_key TEXT NOT NULL UNIQUE, initialized INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE users (id INTEGER PRIMARY KEY REFERENCES readers(id), username TEXT NOT NULL,
     source TEXT NOT NULL, password_hash TEXT NOT NULL, disabled INTEGER NOT NULL,
-    role TEXT NOT NULL DEFAULT '' CHECK(role IN ('','user','admin')));
+    role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','admin')));
 CREATE TABLE books (id INTEGER PRIMARY KEY, public_key TEXT NOT NULL UNIQUE,
     library_id INTEGER REFERENCES libraries(id) ON DELETE SET NULL, metadata TEXT NOT NULL DEFAULT '{}',
     search_text TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', format TEXT NOT NULL DEFAULT '',
@@ -41,7 +41,7 @@ CREATE TABLE favorites (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFEREN
     book_id INTEGER NOT NULL REFERENCES books(id), added_ms INTEGER, sequence INTEGER NOT NULL, UNIQUE(list_id, book_id));
 CREATE INDEX favorites_book ON favorites(book_id, list_id);
 ` + tagSchema + opdsKeySchema + renameSchema + governanceSchema + audioSchema + audioCollectionSchema + `
-PRAGMA user_version=14;
+PRAGMA user_version=15;
 `
 
 const renameSchema = `
@@ -122,7 +122,7 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 14:
+	case 15:
 		return nil
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
@@ -196,11 +196,13 @@ func initializeStorage(db *sql.DB) error {
 			return err
 		}
 		if !hasRole {
-			if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT '' CHECK(role IN ('','user','admin'))`); err != nil {
+			if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','admin'))`); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`UPDATE users SET role='user' WHERE source='local' AND role=''; PRAGMA user_version=14;`); err != nil {
+		fallthrough
+	case 14:
+		if _, err := tx.Exec(`UPDATE users SET role='user' WHERE role=''; PRAGMA user_version=15;`); err != nil {
 			return err
 		}
 		return tx.Commit()

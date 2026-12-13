@@ -27,9 +27,8 @@ type userInfo struct {
 	LibraryIDs           []int64
 }
 
-// Only an unassigned external account follows the identity provider's mapping.
-func (u User) isAdmin(mapped bool) bool {
-	return !u.Disabled && (u.Role == "admin" || u.Role == "" && u.Source != "local" && mapped)
+func (u User) isAdmin() bool {
+	return !u.Disabled && u.Role == "admin"
 }
 
 func (state *State) localUser(username string) (string, User) {
@@ -75,6 +74,9 @@ func (state *State) putUser(id string, user User) {
 	if state.Users == nil {
 		state.Users = make(map[string]User)
 	}
+	if user.Role == "" {
+		user.Role = "user"
+	}
 	state.Users[id] = user
 }
 
@@ -100,11 +102,7 @@ func (s *Server) userManagement(w http.ResponseWriter, r *http.Request) {
 		users := make([]userInfo, 0, len(ids))
 		for _, id := range ids {
 			user := s.state.Users[id]
-			role := user.Role
-			if role == "" && user.Source == "local" {
-				role = "user"
-			}
-			users = append(users, userInfo{role, id, user.Username, user.Source, user.Disabled, user.LibraryIDs})
+			users = append(users, userInfo{user.Role, id, user.Username, user.Source, user.Disabled, user.LibraryIDs})
 		}
 		if params.Has("page") {
 			reply(w, map[string]any{"items": users, "page": page, "pages": pages})
@@ -151,7 +149,7 @@ func (s *Server) userManagement(w http.ResponseWriter, r *http.Request) {
 		roleChanged := false
 		if in.Role != nil {
 			role := *in.Role
-			if role != "admin" && role != "user" && !(role == "" && user.Source != "local") {
+			if role != "admin" && role != "user" {
 				fail(w, 400, "无效的用户角色")
 				return
 			}

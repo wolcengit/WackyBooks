@@ -19,6 +19,7 @@ func TestLDAPUserEdit(t *testing.T) {
 		status   int
 		disabled bool
 	}{
+		{`{"ID":"directory","Role":""}`, 400, false},
 		{`{"ID":"directory","Source":"local","Username":"other","Disabled":true}`, 400, false},
 		{`{"ID":"directory","Username":"","Disabled":true}`, 400, false},
 		{`{"ID":"directory","Disabled":true}`, 200, true},

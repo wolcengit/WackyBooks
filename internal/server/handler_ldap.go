@@ -18,7 +18,7 @@ type ldapSettings struct {
 
 func (in ldapSettings) config(previous LDAPConfig) LDAPConfig {
 	c := in.LDAPConfig
-	for _, field := range []*string{&c.Host, &c.CA, &c.BindDN, &c.UserBase, &c.UserDN, &c.Filter, &c.IDAttribute, &c.Domain, &c.AdminFilter, &c.GroupDN, &c.GroupFilter, &c.GroupMemberUID, &c.UserUID} {
+	for _, field := range []*string{&c.Host, &c.CA, &c.BindDN, &c.UserBase, &c.UserDN, &c.Filter, &c.IDAttribute, &c.Domain, &c.GroupDN, &c.GroupFilter, &c.GroupMemberUID, &c.UserUID} {
 		*field = strings.TrimSpace(*field)
 	}
 	c.Domain = strings.TrimPrefix(c.Domain, "@")

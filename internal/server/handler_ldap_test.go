@@ -38,7 +38,6 @@ func TestLDAPConfig(t *testing.T) {
 		func(v *LDAPConfig) { v.Filter = "(uid=%s" },
 		func(v *LDAPConfig) { v.Mode = ldapDirect; v.UserDN = "cn=constant,dc=test" },
 		func(v *LDAPConfig) { v.GroupsEnabled = true },
-		func(v *LDAPConfig) { v.AdminFilter = "(bad" },
 	} {
 		v := c
 		bad(&v)
@@ -124,7 +123,7 @@ func TestLDAPBinaryReaderID(t *testing.T) {
 	entry := ldap.NewEntry(testUserDN, map[string][]string{"objectGUID": {string(raw)}})
 	id, err := c.readIdentity(nil, entry)
 	want := sha256.Sum256(raw)
-	if err != nil || id.readerID != hex.EncodeToString(want[:]) || id.admin {
+	if err != nil || id.readerID != hex.EncodeToString(want[:]) {
 		t.Fatal("binary reader ID changed", err)
 	}
 	if _, err := c.readIdentity(nil, ldap.NewEntry(testUserDN, nil)); err == nil {
@@ -161,7 +160,7 @@ func TestLDAPBindStages(t *testing.T) {
 		{"directUPN", "upn find user read", nil},
 		{"directDenied", "user read", errLDAPCredentials},
 		{"groupDenied", "user read group", errLDAPCredentials},
-		{"groupAdmin", "user read group admin", nil},
+		{"groupAllowed", "user read group", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -182,7 +181,7 @@ func TestLDAPBindStages(t *testing.T) {
 				}
 			}
 			if strings.HasPrefix(tc.name, "group") {
-				c.GroupsEnabled, c.GroupDN, c.GroupFilter, c.AdminFilter = true, "ou=groups,dc=test", "(cn=readers)", "(uid=reader)"
+				c.GroupsEnabled, c.GroupDN, c.GroupFilter = true, "ou=groups,dc=test", "(cn=readers)"
 			}
 			type result struct {
 				identity ldapIdentity
@@ -266,8 +265,8 @@ func TestLDAPBindStages(t *testing.T) {
 			}
 			if tc.want == nil {
 				key := sha256.Sum256([]byte("ldap-dn\x00" + testUserDN))
-				if got.identity.readerID != hex.EncodeToString(key[:]) || got.identity.admin != (tc.name == "groupAdmin") {
-					t.Fatal("wrong identity or role")
+				if got.identity.readerID != hex.EncodeToString(key[:]) {
+					t.Fatal("wrong identity")
 				}
 			}
 		})

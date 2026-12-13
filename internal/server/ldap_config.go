@@ -33,7 +33,7 @@ type LDAPConfig struct {
 	CA, BindDN, BindPassword                      string
 	UserBase, UserDN, Filter, IDAttribute         string
 	AttributesInBind                              bool
-	Domain, AdminFilter                           string
+	Domain                                        string
 	GroupsEnabled                                 bool
 	GroupDN, GroupFilter, GroupMemberUID, UserUID string
 }
@@ -198,11 +198,6 @@ func (c LDAPConfig) validate() error {
 	}
 	if _, err := ldap.CompileFilter(filter); err != nil {
 		return errors.New("用户过滤器格式无效")
-	}
-	if c.AdminFilter != "" {
-		if _, err := ldap.CompileFilter(c.AdminFilter); err != nil {
-			return errors.New("管理员过滤器格式无效")
-		}
 	}
 	if c.GroupsEnabled {
 		if !validLDAPDN(c.GroupDN) || !ldapAttribute.MatchString(c.GroupMemberUID) || !ldapAttribute.MatchString(c.UserUID) {

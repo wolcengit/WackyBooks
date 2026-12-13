@@ -88,7 +88,6 @@ function changeLDAPPort() {
         <label>用户标识属性<input v-model="ldapForm.IDAttribute" :required="ldapForm.Enabled"><small>可用 dn、entryUUID 或 objectGUID。修改可能生成新的读者身份。</small></label>
         <label>超时（秒）<input v-model.number="ldapForm.TimeoutSeconds" type="number" min="1" max="60" required></label>
         <label>允许登录域（可选）<input v-model="ldapForm.Domain" placeholder="example.org"><small>留空时可使用短用户名。</small></label>
-        <label>管理员过滤器（可选）<input v-model="ldapForm.AdminFilter" placeholder="(memberOf=cn=admins,dc=example,dc=org)"><small>匹配的 LDAP 用户将获得系统管理员权限。</small></label>
         <label class="ldap-toggle ldap-wide"><input v-model="ldapForm.GroupsEnabled" type="checkbox">仅允许指定组的成员登录</label>
         <template v-if="ldapForm.GroupsEnabled">
           <label>组搜索基准 DN<input v-model="ldapForm.GroupDN" placeholder="ou=groups,dc=example,dc=org" :required="ldapForm.Enabled"></label>
@@ -115,8 +114,6 @@ function changeLDAPPort() {
         <label>Client ID<input v-model="oidcForm.ClientID" autocomplete="off" :required="oidcForm.Enabled"></label>
         <label>Client Secret<input v-model="oidcForm.ClientSecret" type="password" autocomplete="new-password" :placeholder="oidcForm.HasClientSecret ? '留空沿用已保存密钥' : ''" :required="oidcForm.Enabled && !oidcForm.HasClientSecret"></label>
         <label class="ldap-wide">Scopes<input v-model="oidcForm.Scopes" placeholder="openid profile email"><small>以空格分隔；openid 会自动添加。</small></label>
-        <label>管理员 Claim<input v-model="oidcForm.AdminClaim" placeholder="groups"></label>
-        <label>管理员 Claim 值<input v-model="oidcForm.AdminValue" placeholder="wackybooks-admin"><small>两项同时填写后，匹配该 Claim 的用户可管理书库。</small></label>
         <div class="actions ldap-wide">
           <button type="button" :disabled="busy" @click="oidcAction(true)">测试发现文档</button>
           <button class="primary" :disabled="busy">保存 OIDC 配置</button>

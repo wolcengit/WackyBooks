@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func TestOIDCConfigValidationAndAdminClaim(t *testing.T) {
+func TestOIDCConfigValidation(t *testing.T) {
 	config := OIDCConfig{
 		Enabled: true, Issuer: "https://sso.example.org", ClientID: "books",
 		ClientSecret: "secret", RedirectURL: "https://books.example.org/api/oidc/callback",
@@ -26,12 +26,6 @@ func TestOIDCConfigValidationAndAdminClaim(t *testing.T) {
 	config.RedirectURL = "https://books.example.org/callback"
 	if err := config.validate(); err == nil {
 		t.Fatal("expected invalid callback path to be rejected")
-	}
-	if !oidcAdminClaim(map[string]any{"groups": []any{"readers", "admins"}}, "groups", "admins") {
-		t.Fatal("expected matching group claim to grant the configured role")
-	}
-	if oidcAdminClaim(map[string]any{"groups": []any{"readers"}}, "groups", "admins") {
-		t.Fatal("unexpected administrator role")
 	}
 }
 
@@ -102,7 +96,7 @@ func TestOIDCAuthorizationCodeCallback(t *testing.T) {
 
 	config := OIDCConfig{
 		Enabled: true, Issuer: providerServer.URL, ClientID: "books", ClientSecret: "secret",
-		RedirectURL: "http://127.0.0.1:18095/api/oidc/callback", AdminClaim: "groups", AdminValue: "wackybooks-admin",
+		RedirectURL: "http://127.0.0.1:18095/api/oidc/callback",
 	}
 	db, err := openStorage(t.TempDir())
 	if err != nil {
@@ -161,7 +155,7 @@ func TestOIDCAuthorizationCodeCallback(t *testing.T) {
 			session, found = value, true
 		}
 	}
-	if !found || !session.Admin || session.Source != "oidc" {
+	if !found || session.Admin || s.state.Users[session.readerID].Role != "user" || session.Source != "oidc" {
 		t.Fatalf("OIDC session was not assigned expected claims: %+v", session)
 	}
 }
