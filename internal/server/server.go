@@ -466,9 +466,15 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func logStartupStage(stage string, started time.Time, fields ...any) {
+	args := []any{"stage", stage, "duration", time.Since(started).Round(time.Millisecond)}
+	slog.Info("startup_stage", append(args, fields...)...)
+}
+
 // Run initializes storage and serves the API and embedded frontend.
 func Run(addr, dir string) error {
 	started := time.Now()
+	slog.Info("startup_begin")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("create_data_dir: %s", errorKind(err))
 	}
@@ -477,18 +483,23 @@ func Run(addr, dir string) error {
 		return fmt.Errorf("open_storage: %s", errorKind(err))
 	}
 	defer db.Close()
+	logStartupStage("open_storage", started)
 
+	stage := time.Now()
 	state, err := loadSettings(db)
 	if err != nil {
 		return fmt.Errorf("load_settings: %s", errorKind(err))
 	}
+	logStartupStage("load_settings", stage)
 	s := &Server{db: db, state: state, sessions: map[string]Session{}, oidcFlows: map[string]oidcFlow{}}
 	if err := s.restoreBookIndex(); err != nil {
 		return fmt.Errorf("restore_index: %s", errorKind(err))
 	}
+	stage = time.Now()
 	if err := s.startAI(); err != nil {
 		return fmt.Errorf("restore_ai: %s", errorKind(err))
 	}
+	logStartupStage("restore_ai", stage)
 
 	mux := http.NewServeMux()
 	s.registerOPDS(mux)

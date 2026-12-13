@@ -57,41 +57,47 @@ const bookAccess = `b.active=1 AND b.library_id IS NOT NULL AND (? OR EXISTS
   WHERE g.reader_id=(SELECT id FROM readers WHERE public_key=?) AND g.library_id=b.library_id AND u.disabled=0))`
 const selectBooks = `SELECT b.id,b.library_id,b.metadata,(SELECT COUNT(DISTINCT l.reader_id) FROM favorites f JOIN lists l ON l.id=f.list_id WHERE f.book_id=b.id) AS favorite_count`
 
-func (s *Server) listBooks(ctx context.Context, query string, args ...any) ([]Book, error) {
-	books := []Book{}
-	err := readRowsContext(ctx, s.db, query, func(rows *sql.Rows) error {
-		var meta string
+func (s *Server) readBooks(ctx context.Context, query string, visit func(Book), args ...any) error {
+	return readRowsContext(ctx, s.db, query, func(rows *sql.Rows) error {
+		var meta sql.RawBytes
 		var count int
 		var id, libraryID int64
 		var book Book
 		if err := rows.Scan(&id, &libraryID, &meta, &count); err != nil {
 			return err
 		}
-		if err := json.Unmarshal([]byte(meta), &book); err != nil {
+		if err := json.Unmarshal(meta, &book); err != nil {
 			return err
 		}
 		book.ID, book.Library, book.FavoriteCount = id, libraryID, count
-		books = append(books, book)
+		visit(book)
 		return nil
+	}, args...)
+}
+
+func (s *Server) listBooks(ctx context.Context, query string, args ...any) ([]Book, error) {
+	books := []Book{}
+	err := s.readBooks(ctx, query, func(book Book) {
+		books = append(books, book)
 	}, args...)
 	return books, err
 }
 
 // restoreBookIndex 从 SQLite 恢复已扫描的书籍，启动时无需访问书库文件。
 func (s *Server) restoreBookIndex() error {
-	books, err := s.listBooks(context.Background(), `SELECT id,library_id,metadata,0 FROM books WHERE active=1 AND library_id IS NOT NULL`)
-	if err != nil {
-		return err
-	}
+	started := time.Now()
 	roots := make(map[int64]string, len(s.state.Libraries))
 	for _, library := range s.state.Libraries {
 		roots[library.ID] = library.Directory
 	}
-	s.books = make(map[int64]Book, len(books))
+	s.books = make(map[int64]Book)
 	s.directories = make(map[int64][]string)
 	seen := make(map[int64]map[string]bool)
 	var legacy []int64
-	for _, book := range books {
+	// Read in rowid order to avoid random table lookups through the title index.
+	const query = `SELECT id,library_id,CAST(metadata AS BLOB),0 FROM books
+		WHERE active=1 AND library_id IS NOT NULL ORDER BY id`
+	err := s.readBooks(context.Background(), query, func(book Book) {
 		if book.setDefaultName() && book.DisplayName != book.Title {
 			legacy = append(legacy, book.ID)
 		}
@@ -105,20 +111,32 @@ func (s *Server) restoreBookIndex() error {
 			dirs[dir] = true
 			s.directories[book.Library] = append(s.directories[book.Library], dir)
 		}
+	})
+	if err != nil {
+		return err
 	}
 	for _, dirs := range s.directories {
 		slices.Sort(dirs)
 	}
+	logStartupStage("read_books", started, "indexed_books", len(s.books), "legacy_names", len(legacy))
+	started = time.Now()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	// Older indexes sorted by embedded metadata. The original path is already searchable.
-	for _, id := range legacy {
-		name := s.books[id].DisplayName
-		if _, err := tx.Exec(`UPDATE books SET title=?,metadata=json_set(metadata,'$.DisplayName',?) WHERE id=?`, strings.ToLower(name), name, id); err != nil {
+	if len(legacy) > 0 {
+		stmt, err := tx.Prepare(`UPDATE books SET title=?,metadata=json_set(metadata,'$.DisplayName',?) WHERE id=?`)
+		if err != nil {
 			return err
+		}
+		defer stmt.Close()
+		for _, id := range legacy {
+			name := s.books[id].DisplayName
+			if _, err := stmt.Exec(strings.ToLower(name), name, id); err != nil {
+				return err
+			}
 		}
 	}
 	if err := cleanMetadata(tx, s.books); err != nil {
@@ -127,7 +145,10 @@ func (s *Server) restoreBookIndex() error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	logStartupStage("metadata", started)
+	started = time.Now()
 	s.rebuildHome(0)
+	logStartupStage("group_index", started)
 	return nil
 }
 

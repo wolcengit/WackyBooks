@@ -28,8 +28,21 @@ func (s *Server) indexGroups(lib *homeLibrary) {
 	lib.bookCount, lib.videoCount = 0, 0
 	lib.formats = make(map[string]bool)
 	lib.groups = map[string]map[string][]int64{"authors": {}, "publishers": {}, "series": {}, "library": {}}
-	order := s.titleOrder()
+	// Reuse each title's collation key across groups, only while indexing this library.
+	type sortKey struct{ title, path string }
+	keys := make(map[int64]sortKey, len(lib.editions))
+	c := collate.New(language.Chinese)
+	var buf collate.Buffer
+	order := func(a, b int64) int {
+		x, y := keys[a], keys[b]
+		return cmp.Or(strings.Compare(x.title, y.title), strings.Compare(x.path, y.path), cmp.Compare(a, b))
+	}
 	for work, ids := range lib.editions {
+		for _, id := range ids {
+			b := s.books[id]
+			buf.Reset()
+			keys[id] = sortKey{string(c.KeyFromString(&buf, b.displayTitle())), b.Path}
+		}
 		slices.SortFunc(ids, order)
 		add := func(kind, name string, id int64) {
 			group := lib.groups[kind]

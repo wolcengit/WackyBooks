@@ -68,6 +68,21 @@ WACKY_ADDR=127.0.0.1:8090 WACKY_DATA=./data ./wackybooks
 
 数据库可能包含 LDAP 绑定密码、OIDC 客户端密钥和 AI 服务密钥。限制数据目录及备份的访问权限，不要将其作为书库挂载。
 
+## 排查容器启动慢
+
+使用默认的 `INFO` 日志级别，查看这次容器启动后的日志。容器名按实际部署替换。
+
+```bash
+started=$(docker inspect --format '{{.State.StartedAt}}' wackybooks)
+printf '%s\n' "$started"
+docker logs --timestamps --since "$started" wackybooks
+```
+
+1. 将开始部署的时间与 Docker 记录的 `StartedAt` 对照。两者间隔较长时，先检查镜像拉取、容器创建和卷挂载。
+2. `startup_begin` 标记应用开始初始化。将它的 `time` 与 `StartedAt` 对照，并比较 Docker 日志时间戳与应用时间，判断延迟是否发生在初始化之前或日志采集期间。比较时注意时区。
+3. `startup_stage` 的 `duration` 是各阶段独立耗时。`open_storage` 包括数据目录、SQLite 打开和结构迁移，`load_settings` 读取配置，`read_books` 读取并解析在线书目，`metadata` 处理旧版显示名和分类清理，`group_index` 建立首页和分类索引，`restore_ai` 恢复后台 AI 任务。若数据库打开或书目读取较慢，优先检查 `/data` 所在卷的延迟和磁盘负载。
+4. `startup` 的 `duration` 统计从应用开始初始化到准备监听 HTTP 端口的总耗时，已包含上面的各阶段。用 `indexed_books` 核对恢复的书目数量。
+
 ## 常见问题
 
 日志以键值对写入标准错误。Docker 使用 `docker logs -f wackybooks` 查看。排查时可将 `WACKY_LOG_LEVEL` 临时设为 `DEBUG`，重启服务后复现，完成后恢复默认级别。
@@ -75,7 +90,7 @@ WACKY_ADDR=127.0.0.1:8090 WACKY_DATA=./data ./wackybooks
 | 现象 | 排查方法 |
 | --- | --- |
 | 书库为空 | 检查容器内目录、文件权限、书库类型及已选格式，再重扫该库。普通读者还需检查书库授权。 |
-| 启动慢 | 服务启动时从 SQLite 恢复在线书目索引，不会自动遍历所有媒体目录。检查数据卷读写性能和启动日志。 |
+| 启动慢 | 服务启动时从 SQLite 恢复在线书目索引，不会自动遍历所有媒体目录。参见[排查容器启动慢](#排查容器启动慢)。 |
 | 登录后等待时间长 | 在浏览器网络面板分别查看 `/api/session`、`/api/login` 和 `/api/catalog?view=home` 的耗时。用响应头 `X-Request-ID` 对应日志中的 `request_id`，比较 `duration`、`lock_wait` 和 `response_bytes`。 |
 | 扫描异常 | 用 `task_id` 跟踪扫描任务；结合 `stage` 和 `cause` 判断失败阶段。音频扫描统计见 `audio_scan`。 |
 | 换容器后要求重新初始化 | 先停服，核对原数据卷、挂载点和 `WACKY_DATA`，确认指向已有数据库。 |
