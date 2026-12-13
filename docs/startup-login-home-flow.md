@@ -6,10 +6,11 @@
 
 1. `cmd/wackybooks/main.go` 读取 `WACKY_ADDR` 和 `WACKY_DATA`。默认监听 `127.0.0.1:8080`，默认数据目录为启动工作目录下的 `data/`。
 2. `server.Run` 创建数据目录，打开 `state.sqlite`。数据库文件权限设置为 `0600`，SQLite 启用外键和 5 秒 busy timeout，并要求启用 WAL。
-3. `initializeStorage` 读取 `PRAGMA user_version`，按版本创建或迁移表结构。当前数据库版本是 10，完整结构见[数据库表结构](database-schema.md)。
+3. `initializeStorage` 读取 `PRAGMA user_version`，按版本创建或迁移表结构。当前数据库版本是 11，完整结构见[数据库表结构](database-schema.md)。
 4. `loadSettings` 从数据库装入管理员密码哈希、LDAP/OIDC 设置、每页书籍数、书库配置和读者账户/授权。书库的 `formats` 字段也在此读取。
-5. `restoreBookIndex` 从 `books` 表读取所有 `active=1` 且绑定书库的书籍记录，解码书籍 metadata，并在内存建立 `s.books` 索引。它根据书库路径和已索引书籍路径重建目录树 `s.directories`。这个过程只读数据库，不遍历书库磁盘，也不会自动启动扫描。
-6. 启动 HTTP mux，API 请求交给 `s.api`，其他路径由嵌入式静态文件服务提供。
+5. `restoreBookIndex` 从 `books` 表读取所有 `active=1` 且绑定书库的书籍记录，解码书籍 metadata，并在内存建立 `s.books` 索引。它根据书库路径和已索引书籍路径重建目录树 `s.directories`，将命中无效名称规则的字段归入对应未知分类并记录变更。这个过程不遍历书库磁盘，也不会自动启动扫描。
+6. `startAI` 将中断的运行中任务重新排队，后台按检查点继续；已暂停或失败的任务等待管理员操作。AI 默认关闭，登录和书架请求不会创建分析任务，也不等待模型响应。
+7. 启动 HTTP mux，API 请求交给 `s.api`，其他路径由嵌入式静态文件服务提供。
 
 启动阶段读取的是配置和 SQLite 中已有的活动书目索引，不会读取原始书籍正文、封面图片或书库全量目录。PDF、图片等封面在浏览器请求封面接口时单独读取。
 

@@ -1,6 +1,6 @@
 # WackyBooks 数据库表结构
 
-项目使用 SQLite。数据库默认位于 `data/state.sqlite`，设置 `WACKY_DATA` 可指定数据目录。当前工作区定义的结构版本为 `PRAGMA user_version = 10`，包含 13 张业务表。应用打开连接时启用外键检查和 WAL，并设置 5000 毫秒的繁忙等待时间。建表定义与迁移入口见 [storage_sqlite.go](../internal/server/storage_sqlite.go)。
+项目使用 SQLite。数据库默认位于 `data/state.sqlite`，设置 `WACKY_DATA` 可指定数据目录。当前结构版本为 `PRAGMA user_version = 11`，包含 19 张业务表。应用打开连接时启用外键检查和 WAL，并设置 5000 毫秒的繁忙等待时间。建表定义与迁移入口见 [storage_sqlite.go](../internal/server/storage_sqlite.go) 和 [metadata_changes.go](../internal/server/metadata_changes.go)。
 
 ## 表关系
 
@@ -12,6 +12,10 @@ erDiagram
     libraries o|--o{ books : "收录"
     readers ||--o{ reading : "记录阅读"
     books ||--o{ book_renames : "保留书目修正"
+    ai_jobs ||--o{ ai_suggestions : "生成建议"
+    books ||--o{ metadata_change_items : "关联变更快照"
+    metadata_changes ||--|{ metadata_change_items : "记录变更明细"
+    metadata_changes ||--o{ metadata_aliases : "创建别名"
     books ||--o{ reading : "关联阅读记录"
     readers ||--o{ lists : "拥有收藏列表"
     lists ||--o{ favorites : "包含收藏条目"
@@ -95,6 +99,17 @@ erDiagram
 | `original` | TEXT | 是 | — | 原始名称，与书籍 ID、分类组成联合主键 |
 | `name` | TEXT | 是 | — | 编辑后的名称，扫描时按原始值逐一应用 |
 
+### AI 分析与书目变更
+
+| 表 | 关键字段与用途 |
+| --- | --- |
+| `ai_config` | 单行 `id=1`，`config` 为配置 JSON。未配置时无记录。模型密钥可由服务读取，数据库和备份需限制访问。 |
+| `ai_jobs` | `kind`、`scope`、`selection`、`model` 保存任务范围和模型；`status`、`cursor`、`total`、`done`、`calls`、`tokens`、`error` 和 `created` 保存状态、进度、用量和创建时间。 |
+| `ai_suggestions` | 每个 `(kind,source)` 至多一条最新结果，`job_id` 关联任务。`target`、`reason`、`confidence`、`count` 为建议和作品数；`evidence` 核验关联版本和字段，`fingerprint` 用于增量缓存，`status` 区分待审、忽略、无需变更和已接受。 |
+| `metadata_changes` | `kind`、`names`（原名到目标名的 JSON 映射）、`actor`、`origin`、`count`、`created` 和 `undone`，按整笔操作记录。时间为 Unix 毫秒，未撤销时 `undone=0`。 |
+| `metadata_change_items` | 联合主键 `(change_id,book_id)`，关联变更与书籍。`before_value`、`after_value` 记录单个分类字段，作者按 JSON 数组存储；`mappings` 记录操作前该分类的书目修正。 |
+| `metadata_aliases` | `(kind,source)` 唯一，`target` 为已确认的目标，`change_id` 指向首次建立规则的变更。仅用于生成建议，不等同于按文件生效的 `book_renames`。 |
+
 ### `grants` 书库授权
 
 | 字段 | 类型 | 必填 | 默认值 | 约束与用途 |
@@ -166,6 +181,9 @@ erDiagram
 | --- | --- | --- | --- |
 | `books_library` | `books` | `(library_id, active)` | 按书库和上线状态筛选书目 |
 | `favorites_book` | `favorites` | `(book_id, list_id)` | 从书籍查找收藏条目 |
+| `ai_queue` | `ai_jobs` | `(status, id)` | 按入队顺序取任务 |
+| `ai_review` | `ai_suggestions` | `(status, kind, id)` | 按状态和分类查询建议 |
+| `changes_by_book` | `metadata_change_items` | `(book_id, change_id)` | 撤销时检查后续变更 |
 
 SQLite 为各 `UNIQUE` 约束及 `book_tags` 的联合主键建立隐式唯一索引。所有业务外键的更新动作默认为 `NO ACTION`，上述字段表中未标注删除动作的外键，其删除动作也为 `NO ACTION`。删除用户会删除其授权，关联的读者身份及以读者为主体的记录仍保留。
 
@@ -175,7 +193,7 @@ SQLite 为各 `UNIQUE` 约束及 `book_tags` 的联合主键建立隐式唯一�
 | --- | --- | --- |
 | `desired_users` | `id INTEGER PRIMARY KEY` | 保存设置时暂存目标用户 ID |
 | `desired_grants` | `reader_id INTEGER`、`library_id INTEGER`，两列允许为 `NULL`，`UNIQUE(reader_id, library_id)` | 保存设置时暂存目标书库授权，通过实际书库 ID 填充 |
-| `sqlite_sequence` | `name`、`seq`，均未声明列类型 | SQLite 自动维护的内部表，记录 `tags` 的自增序列 |
+| `sqlite_sequence` | `name`、`seq`，均未声明列类型 | SQLite 自动维护的内部表，记录 `tags`、`opds_keys`、`ai_suggestions` 和 `metadata_aliases` 的自增序列 |
 
 两个临时表由 `writeSettings` 创建，用于同步用户和授权，并在同一事务内显式删除。
 
@@ -183,14 +201,15 @@ SQLite 为各 `UNIQUE` 约束及 `book_tags` 的联合主键建立隐式唯一�
 
 | 启动时版本 | 处理方式 |
 | --- | --- |
-| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `10` |
+| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `11` |
 | `4` | 为 `settings` 增加 `books_per_page`，默认值为 `10`，随后执行版本 `5` 的步骤 |
 | `5` | 将当时允许格式列表以外的在线书目置为离线，所用列表排除 `md`，随后执行版本 `6` 的步骤 |
 | `6` | 若 `libraries.formats` 尚不存在，则添加该列，随后执行版本 `7` 的步骤 |
 | `7` | 创建 `tags`、`book_tags`，随后执行版本 `8` 的步骤 |
 | `8` | 创建 `opds_keys`，随后执行版本 `9` 的步骤 |
-| `9` | 创建 `book_renames`，将版本设为 `10` |
-| `10` | 使用现有结构 |
+| `9` | 创建 `book_renames`，随后执行版本 `10` 的步骤 |
+| `10` | 新增 AI 分析与书目变更的六张表及索引，将版本设为 `11`，不回填旧变更 |
+| `11` | 使用现有结构 |
 | 其他 | 启动时返回不支持的数据库版本错误 |
 
-版本 `4` 到 `9` 的升级步骤在启动时按顺序于同一事务内执行。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。
+版本 `4` 到 `10` 的升级步骤在启动时按顺序于同一事务内执行。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。
