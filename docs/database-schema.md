@@ -1,6 +1,6 @@
 # WackyBooks 数据库表结构
 
-项目使用 SQLite。数据库默认位于 `data/state.sqlite`，设置 `WACKY_DATA` 可指定数据目录。当前结构版本为 `PRAGMA user_version = 11`，包含 19 张业务表。应用打开连接时启用外键检查和 WAL，并设置 5000 毫秒的繁忙等待时间。建表定义与迁移入口见 [storage_sqlite.go](../internal/server/storage_sqlite.go) 和 [metadata_changes.go](../internal/server/metadata_changes.go)。
+项目使用 SQLite。数据库默认位于 `data/state.sqlite`，设置 `WACKY_DATA` 可指定数据目录。当前结构版本为 `PRAGMA user_version = 12`，包含 22 张业务表。应用打开连接时启用外键检查和 WAL，并设置 5000 毫秒的繁忙等待时间。建表定义与迁移入口见 [storage_sqlite.go](../internal/server/storage_sqlite.go)、[audio_scan.go](../internal/server/audio_scan.go) 和 [metadata_changes.go](../internal/server/metadata_changes.go)。
 
 ## 表关系
 
@@ -10,6 +10,9 @@ erDiagram
     users ||--o{ grants : "拥有授权"
     libraries ||--o{ grants : "授予访问权限"
     libraries o|--o{ books : "收录"
+    libraries ||--o{ audio_tracks : "收录音频"
+    audio_tracks ||--o{ audio_playback : "播放进度"
+    readers ||--o{ audio_playback : "续听"
     readers ||--o{ reading : "记录阅读"
     books ||--o{ book_renames : "保留书目修正"
     ai_jobs ||--o{ ai_suggestions : "生成建议"
@@ -50,8 +53,15 @@ erDiagram
 | `public_key` | TEXT | 是 | — | 唯一，由应用生成的书库标识 |
 | `name` | TEXT | 是 | — | 书库显示名称 |
 | `directory` | TEXT | 是 | — | 扫描目录的绝对路径 |
-| `formats` | TEXT | 是 | `''` | 逗号分隔的书籍格式，空字符串表示使用应用支持的全部格式 |
+| `formats` | TEXT | 是 | `''` | 逗号分隔的格式，空值沿用旧格式范围，不含音频 |
+| `kind` | TEXT | 是 | `mixed` | 综合库、图书库、音乐库、有声书库、视频库分别为 mixed、books、music、audiobook、video |
 | `sequence` | INTEGER | 是 | — | 书库排序值，应用按升序加载 |
+
+### 音频索引与播放
+
+- `audio_tracks`：自增主键 `id`，`(library_id,path)` 唯一。`stamp` 判断变动，`active` 标识在线状态，`modified` 为源文件修改时间（毫秒）。分类、标题、曲号、分卷、自然排序键与搜索文本随扫描更新。`cover` 是相对路径，`artwork` 是缩略图缓存键。删除书库级联删除曲目。
+- `audio_playback`：主键 `(reader_id,track_id)`，`position` 和 `duration` 以秒保存小数，`updated` 为 Unix 毫秒。曲目离线保留进度，删除曲目级联删除进度。
+- `audio_covers`：文本主键 `hash` 和 JPEG 二进制 `jpeg`；独立缓存，共享封面可复用。服务关闭后可清空表内缓存，后续按请求重建。
 
 ### `readers` 读者身份
 
@@ -201,7 +211,7 @@ SQLite 为各 `UNIQUE` 约束及 `book_tags` 的联合主键建立隐式唯一�
 
 | 启动时版本 | 处理方式 |
 | --- | --- |
-| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `11` |
+| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `12` |
 | `4` | 为 `settings` 增加 `books_per_page`，默认值为 `10`，随后执行版本 `5` 的步骤 |
 | `5` | 将当时允许格式列表以外的在线书目置为离线，所用列表排除 `md`，随后执行版本 `6` 的步骤 |
 | `6` | 若 `libraries.formats` 尚不存在，则添加该列，随后执行版本 `7` 的步骤 |
@@ -209,7 +219,8 @@ SQLite 为各 `UNIQUE` 约束及 `book_tags` 的联合主键建立隐式唯一�
 | `8` | 创建 `opds_keys`，随后执行版本 `9` 的步骤 |
 | `9` | 创建 `book_renames`，随后执行版本 `10` 的步骤 |
 | `10` | 新增 AI 分析与书目变更的六张表及索引，将版本设为 `11`，不回填旧变更 |
-| `11` | 使用现有结构 |
+| `11` | 新增书库类型、音频索引、播放进度、封面缓存及相关索引，保留旧格式配置，升级为 `12` |
+| `12` | 使用现有结构 |
 | 其他 | 启动时返回不支持的数据库版本错误 |
 
-版本 `4` 到 `10` 的升级步骤在启动时按顺序于同一事务内执行。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。
+版本 `4` 到 `11` 的升级步骤在启动时按顺序于同一事务内执行。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。
