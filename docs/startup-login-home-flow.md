@@ -6,7 +6,7 @@
 
 1. `cmd/wackybooks/main.go` 读取 `WACKY_ADDR` 和 `WACKY_DATA`。默认监听 `127.0.0.1:8080`，默认数据目录为启动工作目录下的 `data/`。
 2. `server.Run` 创建数据目录，打开 `state.sqlite`。数据库文件权限设置为 `0600`，SQLite 启用外键和 5 秒 busy timeout，并要求启用 WAL。
-3. `initializeStorage` 读取 `PRAGMA user_version`，按版本创建或迁移表结构。正常当前数据库版本是 7。新库创建 settings、libraries、readers、users、books、grants、reading、lists 和 favorites 表及索引。
+3. `initializeStorage` 读取 `PRAGMA user_version`，按版本创建或迁移表结构。当前数据库版本是 10，完整结构见[数据库表结构](database-schema.md)。
 4. `loadSettings` 从数据库装入管理员密码哈希、LDAP/OIDC 设置、每页书籍数、书库配置和读者账户/授权。书库的 `formats` 字段也在此读取。
 5. `restoreBookIndex` 从 `books` 表读取所有 `active=1` 且绑定书库的书籍记录，解码书籍 metadata，并在内存建立 `s.books` 索引。它根据书库路径和已索引书籍路径重建目录树 `s.directories`。这个过程只读数据库，不遍历书库磁盘，也不会自动启动扫描。
 6. 启动 HTTP mux，API 请求交给 `s.api`，其他路径由嵌入式静态文件服务提供。
@@ -28,7 +28,7 @@
 前端 `login()` 使用 `task()` 设置 `busy=true`，并向 `/api/login` POST `{username,password}`。服务端处理顺序如下。
 
 1. API middleware 读取请求体，在登录请求上取得写锁和服务状态锁，并记录请求 ID、锁等待和总耗时日志。
-2. 本地登录按用户名查找 Admin 或本地读者。含 `@` 的名称会走 LDAP 流程。本地密码使用 PBKDF2-HMAC-SHA256、600,000 次迭代进行校验。
+2. Admin 和本地读者优先使用本地密码，验证失败不再尝试 LDAP。其余登录名在 LDAP 开启时走绑定 DN 搜索或直接绑定流程，支持短名和完整登录名。本地密码使用 PBKDF2-HMAC-SHA256、600,000 次迭代进行校验。
 3. 首次设置管理员密码时，服务端校验密码长度、生成随机 salt、计算哈希并将新设置写入 SQLite。
 4. 验证成功后，服务端创建一个有效期 24 小时的内存 Session，设置 `wacky_session` Cookie，返回 username、admin 和 source。密码不会返回给浏览器。
 5. 前端收到成功响应后清空密码，建立 `identity` 状态并将 `signed` 设为 true。Vue 随后渲染主页布局，`busy` 在登录函数返回后恢复 false。
@@ -72,7 +72,7 @@
 - 收藏和标签操作分别使用写入接口返回的数据更新本地状态。搜索页上的收藏变更还会刷新搜索结果，以更新收藏人数和排序。
 - 每次 catalog 响应都会递增 `imageVersion`。封面 `<img>` 同时把它作为 Vue `key` 和 URL 查询参数，因此目录完成刷新时现有封面节点会重建并重新请求。即使浏览器缓存命中，仍会有 DOM 更新和资源请求检查成本。
 - 封面与 catalog 分开按图片请求。首页浏览器通常只立即加载视口附近封面，但滚动时会继续发出封面请求。
-- 后端每个 API 请求会记录 `duration` 和 `lock_wait`。可以按同一请求日志查看 `/api/login` 与 `/api/catalog` 的耗时。登录慢但 catalog 快，优先看认证与 PBKDF2/LDAP。登录快但主页填充慢，优先看 catalog 查询、响应体大小和浏览器解码。
+- 开启 `WACKY_LOG_LEVEL=DEBUG` 后，每个 API 请求会记录 `duration` 和初始 `lock_wait`。分别按登录和目录请求的响应头 `X-Request-ID` 查找日志。登录慢但 catalog 快，优先看认证与 PBKDF2/LDAP。登录快但主页填充慢，优先看 catalog 的 `view`、响应体大小和浏览器解码。
 
 ## 六、建议的逐段诊断方法
 

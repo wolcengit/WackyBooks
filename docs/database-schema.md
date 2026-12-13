@@ -1,6 +1,6 @@
 # WackyBooks 数据库表结构
 
-项目使用 SQLite。数据库默认位于 `data/state.sqlite`，设置 `WACKY_DATA` 可指定数据目录。当前工作区定义的结构版本为 `PRAGMA user_version = 8`，包含 11 张业务表。应用打开连接时启用外键检查和 WAL，并设置 5000 毫秒的繁忙等待时间。建表定义与迁移入口见 [storage_sqlite.go](../internal/server/storage_sqlite.go)。
+项目使用 SQLite。数据库默认位于 `data/state.sqlite`，设置 `WACKY_DATA` 可指定数据目录。当前工作区定义的结构版本为 `PRAGMA user_version = 10`，包含 13 张业务表。应用打开连接时启用外键检查和 WAL，并设置 5000 毫秒的繁忙等待时间。建表定义与迁移入口见 [storage_sqlite.go](../internal/server/storage_sqlite.go)。
 
 ## 表关系
 
@@ -11,11 +11,13 @@ erDiagram
     libraries ||--o{ grants : "授予访问权限"
     libraries o|--o{ books : "收录"
     readers ||--o{ reading : "记录阅读"
+    books ||--o{ book_renames : "保留书目修正"
     books ||--o{ reading : "关联阅读记录"
     readers ||--o{ lists : "拥有收藏列表"
     lists ||--o{ favorites : "包含收藏条目"
     books ||--o{ favorites : "被收藏"
     readers ||--o{ tags : "拥有标签"
+    readers ||--o{ opds_keys : "拥有设备密钥"
     tags ||--o{ book_tags : "包含标记条目"
     books ||--o{ book_tags : "被标记"
 ```
@@ -34,7 +36,7 @@ erDiagram
 | `oidc` | TEXT | 是 | — | OIDC 配置 JSON，包含签发方、客户端、回调地址、作用域和管理员声明映射等 |
 | `books_per_page` | INTEGER | 是 | `10` | 每页展示的书籍数量配置，应用读取非正值时回退到 10 |
 
-首次建库时应用写入 `id=1` 的初始配置。LDAP 和 OIDC 字段分别序列化自 [LDAPConfig](../internal/server/handler_ldap.go) 和 [OIDCConfig](../internal/server/handler_oidc.go)。
+首次建库时应用写入 `id=1` 的初始配置。LDAP 和 OIDC 字段分别序列化自 [LDAPConfig](../internal/server/ldap_config.go) 和 [OIDCConfig](../internal/server/handler_oidc.go)。旧版 LDAP 地址与过滤器在读取时转换，下一次保存设置时写入新格式。
 
 ### `libraries` 书库配置
 
@@ -54,6 +56,10 @@ erDiagram
 | `id` | INTEGER | 是 | — | 主键，供用户、阅读记录、收藏列表和标签引用 |
 | `public_key` | TEXT | 是 | — | 唯一，应用通过此标识查找读者 |
 | `initialized` | INTEGER | 是 | `0` | 读者数据初始化标记，应用以 `1` 表示已完成 |
+
+### `opds_keys` OPDS 设备密钥
+
+`id` 为自增主键，`reader_id` 关联读者。`name` 为同一读者下唯一的设备名称，`created_ms` 记录创建时间。`digest` 仅存储随机密钥的 SHA-256 摘要并设唯一索引。撤销时按读者和密钥 ID 删除记录。
 
 ### `users` 用户账号
 
@@ -79,6 +85,15 @@ erDiagram
 | `active` | INTEGER | 是 | `0` | 扫描状态，`1` 表示本次扫描命中，`0` 表示离线 |
 
 扫描在事务中先将处理范围内的书目标为离线，再用扫描结果更新或插入书目。未命中的书目保留原有 ID，阅读、收藏和标签记录可继续引用。写入和查询见 [handler_catalog.go](../internal/server/handler_catalog.go)。
+
+### `book_renames` 书目名称修正
+
+| 字段 | 类型 | 必填 | 默认值 | 约束与用途 |
+| --- | --- | --- | --- | --- |
+| `book_id` | INTEGER | 是 | — | 引用 `books.id`，删除书籍记录时级联删除 |
+| `kind` | TEXT | 是 | — | `publishers`、`authors` 或 `series` |
+| `original` | TEXT | 是 | — | 原始名称，与书籍 ID、分类组成联合主键 |
+| `name` | TEXT | 是 | — | 编辑后的名称，扫描时按原始值逐一应用 |
 
 ### `grants` 书库授权
 
@@ -168,12 +183,14 @@ SQLite 为各 `UNIQUE` 约束及 `book_tags` 的联合主键建立隐式唯一�
 
 | 启动时版本 | 处理方式 |
 | --- | --- |
-| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `8` |
+| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `10` |
 | `4` | 为 `settings` 增加 `books_per_page`，默认值为 `10`，随后执行版本 `5` 的步骤 |
 | `5` | 将当时允许格式列表以外的在线书目置为离线，所用列表排除 `md`，随后执行版本 `6` 的步骤 |
 | `6` | 若 `libraries.formats` 尚不存在，则添加该列，随后执行版本 `7` 的步骤 |
-| `7` | 创建 `tags`、`book_tags`，将版本设为 `8` |
-| `8` | 使用现有结构 |
+| `7` | 创建 `tags`、`book_tags`，随后执行版本 `8` 的步骤 |
+| `8` | 创建 `opds_keys`，随后执行版本 `9` 的步骤 |
+| `9` | 创建 `book_renames`，将版本设为 `10` |
+| `10` | 使用现有结构 |
 | 其他 | 启动时返回不支持的数据库版本错误 |
 
-版本 `4` 到 `7` 的升级步骤在启动时按顺序于同一事务内执行。实现见 [initializeStorage](../internal/server/storage_sqlite.go#L93)。
+版本 `4` 到 `9` 的升级步骤在启动时按顺序于同一事务内执行。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。
