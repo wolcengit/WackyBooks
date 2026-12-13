@@ -80,9 +80,8 @@ type personalPage struct {
 	Pages int     `json:"pages"`
 }
 
-// Input IDs have already passed the reader's visibility checks.
-func (s *Server) personalBooks(ids []int64, requested string) personalPage {
-	ids = slices.Clone(ids)
+// Sort in place, keeping the first matching edition of each work per library.
+func (s *Server) sortedWorks(ids []int64) []int64 {
 	slices.SortFunc(ids, s.titleOrder())
 	seen := map[int64]bool{}
 	works := ids[:0]
@@ -94,6 +93,12 @@ func (s *Server) personalBooks(ids []int64, requested string) personalPage {
 			works = append(works, id)
 		}
 	}
+	return works
+}
+
+// Input IDs have already passed the reader's visibility checks.
+func (s *Server) personalBooks(ids []int64, requested string) personalPage {
+	works := s.sortedWorks(slices.Clone(ids))
 	size := s.state.pageSize()
 	pages := max(1, (len(works)-1)/size+1)
 	n, _ := strconv.Atoi(requested)

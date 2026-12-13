@@ -84,6 +84,7 @@ type Server struct {
 	oidcFlows                    map[string]oidcFlow
 	books                        map[int64]Book
 	home                         map[int64]*homeLibrary
+	adminGroups                  map[string][]groupSummary
 	directories                  map[int64][]string
 	tasks                        []BackgroundTask
 	taskRevision, completedScans uint64
@@ -230,7 +231,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/session", "/api/login", "/api/logout", "/api/password", "/api/opds/keys",
 		"/api/oidc/login", "/api/oidc/callback", "/api/oidc", "/api/oidc/test",
 		"/api/ldap", "/api/ldap/test", "/api/users", "/api/users/access",
-		"/api/library", "/api/library/scan", "/api/directories", "/api/scan", "/api/scan/status",
+		"/api/library", "/api/library/scan", "/api/library/groups", "/api/directories", "/api/scan", "/api/scan/status",
 		"/api/catalog", "/api/search", "/api/tasks", "/api/list", "/api/tags", "/api/reading", "/api/settings":
 		operation = r.URL.Path
 	default:
@@ -256,7 +257,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "POST /api/login", "GET /api/oidc/callback",
 		"POST /api/password", "POST /api/opds/keys", "DELETE /api/opds/keys", "POST /api/ldap", "POST /api/oidc",
 		"POST /api/users", "POST /api/users/access", "POST /api/settings",
-		"POST /api/library", "DELETE /api/library", "POST /api/list", "POST /api/tags", "POST /api/reading":
+		"POST /api/library", "DELETE /api/library", "POST /api/library/groups", "DELETE /api/library/groups",
+		"POST /api/list", "POST /api/tags", "POST /api/reading":
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
 	}
@@ -298,7 +300,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/api/library", "/api/library/scan", "/api/directories", "/api/scan", "/api/tasks", "/api/ldap", "/api/ldap/test", "/api/oidc", "/api/oidc/test", "/api/users", "/api/users/access", "/api/settings":
+	case "/api/library", "/api/library/scan", "/api/library/groups", "/api/directories", "/api/scan", "/api/tasks", "/api/ldap", "/api/ldap/test", "/api/oidc", "/api/oidc/test", "/api/users", "/api/users/access", "/api/settings":
 		if !session.Admin {
 			fail(w, 403, "此操作需要管理员权限")
 			return
@@ -383,6 +385,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.library(w, r)
 	case "POST /api/library/scan":
 		s.rescanLibrary(w, r)
+	case "GET /api/library/groups":
+		s.libraryGroups(w, r, session)
+	case "POST /api/library/groups", "DELETE /api/library/groups":
+		s.renameGroup(w, r)
 	case "GET /api/tasks":
 		s.backgroundTasks(w, r)
 	case "POST /api/settings":

@@ -39,8 +39,15 @@ CREATE TABLE lists (id INTEGER PRIMARY KEY, reader_id INTEGER NOT NULL REFERENCE
 CREATE TABLE favorites (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
     book_id INTEGER NOT NULL REFERENCES books(id), added_ms INTEGER, sequence INTEGER NOT NULL, UNIQUE(list_id, book_id));
 CREATE INDEX favorites_book ON favorites(book_id, list_id);
-` + tagSchema + opdsKeySchema + `
-PRAGMA user_version=9;
+` + tagSchema + opdsKeySchema + renameSchema + `
+PRAGMA user_version=10;
+`
+
+const renameSchema = `
+CREATE TABLE IF NOT EXISTS book_renames (
+    book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, original TEXT NOT NULL, name TEXT NOT NULL,
+    PRIMARY KEY(book_id,kind,original));
 `
 
 const opdsKeySchema = `
@@ -113,7 +120,7 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 9:
+	case 10:
 		return nil
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
@@ -148,7 +155,12 @@ func initializeStorage(db *sql.DB) error {
 		}
 		fallthrough
 	case 8:
-		if _, err := tx.Exec(opdsKeySchema + `PRAGMA user_version=9;`); err != nil {
+		if _, err := tx.Exec(opdsKeySchema); err != nil {
+			return err
+		}
+		fallthrough
+	case 9:
+		if _, err := tx.Exec(renameSchema + `PRAGMA user_version=10;`); err != nil {
 			return err
 		}
 		return tx.Commit()

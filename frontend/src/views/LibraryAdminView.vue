@@ -1,20 +1,53 @@
 <script setup>
+import { computed, ref, watch } from 'vue';
 import { useAppContext } from '../context.js';
+import LibraryGroupTable from '../components/LibraryGroupTable.vue';
 
 const {
-  session: { busy, catalog },
+  session: { busy, catalog, catalogLoaded, scanPending },
   libraryManager: { scan, scanLibrary, editLibrary, deleteLibrary },
 } = useAppContext();
+
+const sections = [['publishers', '出版社'], ['authors', '作者'], ['series', '系列'], ['tags', '标签']];
+const page = ref(1);
+const size = 10;
+const pages = computed(() => Math.max(1, Math.ceil(catalog.value.libraries.length / size)));
+const libraries = computed(() => catalog.value.libraries.slice((page.value - 1) * size, page.value * size));
+watch(pages, total => { page.value = Math.min(page.value, total); });
 </script>
 
 <template>
-  <main class="content">
-    <div class="page-heading"><h1>书库管理</h1><div class="actions"><button @click="scan" :disabled="busy">重新扫描</button><button class="primary" @click="editLibrary()">＋ 新增书库</button></div></div>
-    <div class="table-wrap">
-      <table><thead><tr><th>书库</th><th>目录</th><th>操作</th></tr></thead><tbody>
-        <tr v-for="lib in catalog.libraries" :key="lib.ID"><td>{{ lib.Name }}</td><td class="path">{{ lib.Directory }}</td><td><div class="actions"><button :disabled="busy" @click="scanLibrary(lib)">重扫</button><button @click="editLibrary(lib)">编辑</button><button class="danger" @click="deleteLibrary(lib)">删除</button></div></td></tr>
-        <tr v-if="!catalog.libraries.length"><td colspan="3">暂无书库</td></tr>
-      </tbody></table>
+  <main class="content library-admin">
+    <div class="page-heading">
+      <h1>书库管理</h1>
+      <div class="actions">
+        <button @click="scan" :disabled="busy || scanPending">{{ scanPending ? '扫描中…' : '重新扫描' }}</button>
+        <button class="primary" @click="editLibrary()">＋ 新增书库</button>
+      </div>
     </div>
+    <div class="table-wrap">
+      <table class="library-list" aria-label="书库">
+        <thead><tr><th>书库</th><th>目录</th><th class="quantity">书籍数量</th><th class="operations">操作</th></tr></thead>
+        <tbody>
+          <tr v-for="lib in libraries" :key="lib.ID">
+            <td>{{ lib.Name }}</td>
+            <td class="path">{{ lib.Directory }}</td>
+            <td class="quantity">{{ catalog.libraryCounts?.[lib.ID] ?? (catalogLoaded ? 0 : '…') }}</td>
+            <td><div class="actions">
+              <button :disabled="busy || scanPending" @click="scanLibrary(lib)">重扫</button>
+              <button @click="editLibrary(lib)">编辑</button>
+              <button class="danger" :disabled="busy" @click="deleteLibrary(lib)">删除</button>
+            </div></td>
+          </tr>
+          <tr v-if="!libraries.length"><td colspan="4">{{ catalogLoaded ? '暂无书库' : '加载中…' }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <nav v-if="pages > 1" class="shelf-pagination" aria-label="书库分页">
+      <button :disabled="page <= 1" @click="page--">上一页</button>
+      <span>{{ page }} / {{ pages }}</span>
+      <button :disabled="page >= pages" @click="page++">下一页</button>
+    </nav>
+    <LibraryGroupTable v-for="[kind, label] in sections" :key="kind" :kind="kind" :label="label" />
   </main>
 </template>

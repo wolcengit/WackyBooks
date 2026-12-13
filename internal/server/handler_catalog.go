@@ -34,6 +34,9 @@ func (s *Server) indexBookSet(books map[string]Book, libraryID int64) error {
 	if err != nil {
 		return err
 	}
+	if err := applyBookRenames(tx, books, libraryID); err != nil {
+		return err
+	}
 	stmt, err := tx.Prepare(`INSERT INTO books (public_key,library_id,metadata,search_text,title,format,active)
  VALUES (?,?,?,?,?,?,1)
  ON CONFLICT(public_key) DO UPDATE SET library_id=excluded.library_id,metadata=excluded.metadata,search_text=excluded.search_text,
@@ -43,24 +46,29 @@ func (s *Server) indexBookSet(books map[string]Book, libraryID int64) error {
 	}
 	defer stmt.Close()
 	for key, book := range books {
-		metadata, err := json.Marshal(struct {
-			Metadata
-			Path, Format string
-			Added        time.Time
-			Pages        int
-		}{book.Metadata, book.Path, book.Format, book.Added, book.Pages})
+		metadata, terms, err := book.indexFields()
 		if err != nil {
 			return err
 		}
-		terms := []string{book.Title, book.Path, book.Publisher, book.Series, book.Format, book.Description, book.Language, book.Identifier, book.Date}
-		terms = append(terms, book.Authors...)
-		terms = append(terms, book.Subjects...)
-		if err = stmt.QueryRow(key, book.Library, string(metadata), strings.ToLower(strings.Join(terms, "\n")), strings.ToLower(book.Title), book.Format).Scan(&book.ID); err != nil {
+		if err = stmt.QueryRow(key, book.Library, metadata, terms, strings.ToLower(book.Title), book.Format).Scan(&book.ID); err != nil {
 			return err
 		}
 		books[key] = book
 	}
 	return tx.Commit()
+}
+
+func (book Book) indexFields() (string, string, error) {
+	metadata, err := json.Marshal(struct {
+		Metadata
+		Path, Format string
+		Added        time.Time
+		Pages        int
+	}{book.Metadata, book.Path, book.Format, book.Added, book.Pages})
+	terms := []string{book.Title, book.Path, book.Publisher, book.Series, book.Format, book.Description, book.Language, book.Identifier, book.Date}
+	terms = append(terms, book.Authors...)
+	terms = append(terms, book.Subjects...)
+	return string(metadata), strings.ToLower(strings.Join(terms, "\n")), err
 }
 
 // 管理员可看全部书籍，普通读者仅能看获授权书库中的书籍。
@@ -303,6 +311,15 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 	result := map[string]any{"libraries": libraries, "books": books, "directories": directories,
 		"reading": reader.Reading, "lists": reader.Lists, "favoriteDates": reader.FavoriteDates, "scanning": scanning,
 		"booksPerPage": s.state.pageSize(), "tags": tags}
+	if view == "meta" && session.Admin {
+		counts := make(map[int64]int, len(libraries))
+		for _, lib := range libraries {
+			if index := s.home[lib.ID]; index != nil {
+				counts[lib.ID] = len(index.editions)
+			}
+		}
+		result["libraryCounts"] = counts
+	}
 	if view == "home" {
 		result["workCount"] = count
 	}

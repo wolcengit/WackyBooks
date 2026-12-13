@@ -122,6 +122,7 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 				}
 				delete(s.directories, previousLibraryID)
 				delete(s.home, previousLibraryID)
+				s.adminGroups = nil
 			}
 			s.enqueueScan(libraryID, "扫描书库", w.Header().Get("X-Request-ID"))
 		}

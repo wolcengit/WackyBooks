@@ -65,6 +65,7 @@ func topWorks(top []homeEntry, item homeEntry) []homeEntry {
 }
 
 func (s *Server) rebuildHome(libraryID int64) {
+	s.adminGroups = nil
 	if libraryID == 0 || s.home == nil {
 		s.home = make(map[int64]*homeLibrary)
 		libraryID = 0
