@@ -4,8 +4,10 @@ go 1.25.0
 
 require (
 	github.com/coreos/go-oidc/v3 v3.16.0
+	github.com/dhowden/tag v0.0.0-20240417053706-3d75831295e8
 	github.com/go-asn1-ber/asn1-ber v1.5.8
 	github.com/go-ldap/ldap/v3 v3.4.14
+	golang.org/x/image v0.37.0
 	golang.org/x/oauth2 v0.30.0
 	golang.org/x/text v0.40.0
 	modernc.org/sqlite v1.39.1
@@ -22,9 +24,7 @@ require (
 	github.com/stretchr/testify v1.11.1 // indirect
 	golang.org/x/crypto v0.54.0 // indirect
 	golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b // indirect
-	golang.org/x/sync v0.22.0 // indirect
 	golang.org/x/sys v0.47.0 // indirect
-	golang.org/x/tools v0.47.0 // indirect
 	modernc.org/libc v1.66.10 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect

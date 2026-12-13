@@ -16,11 +16,11 @@ import (
 
 // indexBooks 在一个事务内更新扫描结果，并保留离线书籍的历史记录。
 func (s *Server) indexBooks(books map[string]Book) error {
-	return s.indexBookSet(books, 0)
+	return s.indexBookSet(books, 0, nil)
 }
 
 // indexBookSet 按范围更新扫描结果，libraryID 为零时更新全部书库。
-func (s *Server) indexBookSet(books map[string]Book, libraryID int64) error {
+func (s *Server) indexBookSet(books map[string]Book, libraryID int64, audio map[int64]*audioScan) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -58,6 +58,11 @@ func (s *Server) indexBookSet(books map[string]Book, libraryID int64) error {
 	if err := cleanMetadata(tx, books); err != nil {
 		return err
 	}
+	for id, scan := range audio {
+		if err := scan.commit(tx, id); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -75,7 +80,8 @@ func (book Book) indexFields() (string, string, error) {
 }
 
 // 管理员可看全部书籍，普通读者仅能看获授权书库中的书籍。
-const visibleBooks = ` FROM books b WHERE b.active=1 AND b.library_id IS NOT NULL AND (? OR EXISTS
+const visibleBooks = " FROM books b WHERE " + bookAccess
+const bookAccess = `b.active=1 AND b.library_id IS NOT NULL AND (? OR EXISTS
  (SELECT 1 FROM grants g JOIN users u ON u.id=g.reader_id
   WHERE g.reader_id=(SELECT id FROM readers WHERE public_key=?) AND g.library_id=b.library_id AND u.disabled=0))`
 const selectBooks = `SELECT b.id,b.library_id,b.metadata,(SELECT COUNT(DISTINCT l.reader_id) FROM favorites f JOIN lists l ON l.id=f.list_id WHERE f.book_id=b.id) AS favorite_count`
@@ -167,7 +173,7 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 	params := r.URL.Query()
 	view := params.Get("view")
 	paged := view == "authors" || view == "publishers" || view == "series" || view == "library"
-	light := view == "meta" || view == "read" || view == "search" || view == "favorites" || view == "tags" || paged
+	light := view == "meta" || view == "read" || view == "search" || view == "video" || view == "favorites" || view == "tags" || paged
 	compact := view == "shelf" || view == "home" || light
 	if compact {
 		logFields(w, slog.String("view", view))
@@ -206,6 +212,20 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 		switch {
 		case paged:
 			items, page = s.browse(params, visible)
+		case view == "video":
+			if len(params.Get("q")) > 1024 {
+				fail(w, 400, "搜索关键词过长")
+				return
+			}
+			var more bool
+			items, more, err = s.videoPage(r, session)
+			if err != nil {
+				if r.Context().Err() == nil {
+					storageError(w, err)
+				}
+				return
+			}
+			extra["more"] = more
 		case view == "read":
 			id, _ := strconv.ParseInt(params.Get("name"), 10, 64)
 			if b, ok := s.accessibleBook(session, id); ok {
@@ -269,7 +289,7 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 			items, count = s.homeBooks(visible, reader.Reading)
 		}
 		books = items
-		if view != "meta" && view != "read" && view != "search" {
+		if view != "meta" && view != "read" && view != "search" && view != "video" {
 			if view != "favorites" {
 				data, e := s.listsFor(session, items)
 				if e != nil {
@@ -334,6 +354,22 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 		}
 		result["libraryCounts"] = counts
 	}
+	if view == "meta" && session.Admin && params.Has("audioCounts") {
+		audioCounts := map[int64]int{}
+		if err := readRowsContext(r.Context(), s.db, `SELECT library_id, count(*) FROM audio_tracks WHERE active=1 GROUP BY library_id`, func(rows *sql.Rows) error {
+			var id int64
+			var n int
+			if err := rows.Scan(&id, &n); err != nil {
+				return err
+			}
+			audioCounts[id] = n
+			return nil
+		}); err != nil {
+			storageError(w, err)
+			return
+		}
+		result["audioCounts"] = audioCounts
+	}
 	if view == "home" {
 		result["workCount"] = count
 	}
@@ -345,6 +381,46 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 	}
 	logFields(w, slog.Int("libraries", len(libraries)), slog.Bool("scanning", scanning))
 	reply(w, result)
+}
+
+func (s *Server) videoPage(r *http.Request, session Session) ([]shelfBook, bool, error) {
+	const size = 24
+	params := r.URL.Query()
+	page, _ := strconv.ParseInt(params.Get("page"), 10, 32)
+	query := "SELECT b.id" + visibleBooks
+	args := []any{session.Admin, session.readerID}
+	order := "b.title,b.id"
+	if params.Get("tab") == "recent" {
+		query = `SELECT b.id FROM reading v JOIN books b ON b.id=v.book_id WHERE ` + bookAccess +
+			` AND v.reader_id=(SELECT id FROM readers WHERE public_key=?) AND v.position>0 AND coalesce(v.progress,0)<100`
+		order = "v.opened_ms DESC,b.id"
+		args = append(args, session.readerID)
+	}
+	query += " AND b.format IN ('mp4','webm')"
+	if library := params.Get("library"); library != "" {
+		query += " AND b.library_id=?"
+		args = append(args, library)
+	}
+	if format := params.Get("format"); format != "" {
+		query += " AND b.format=?"
+		args = append(args, format)
+	}
+	if term := strings.TrimSpace(params.Get("q")); term != "" {
+		query += " AND instr(b.search_text,?)>0"
+		args = append(args, strings.ToLower(term))
+	}
+	items := make([]shelfBook, 0, size+1)
+	err := readRowsContext(r.Context(), s.db, query+" ORDER BY "+order+" LIMIT ? OFFSET ?", func(rows *sql.Rows) error {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if book, ok := s.accessibleBook(session, id); ok {
+			items = append(items, compactBook(book))
+		}
+		return nil
+	}, append(args, size+1, max(0, page-1)*size)...)
+	return items[:min(size, len(items))], len(items) > size, err
 }
 
 func limitAssociations(reader ReaderData, tags []tag, items []shelfBook) {

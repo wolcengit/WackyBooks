@@ -50,6 +50,19 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "POST" {
+		switch lib.Kind {
+		case "music", "audiobook":
+			lib.Formats = slices.Clone(audioFormats)
+		case "video":
+			lib.Formats = []string{"mp4", "webm"}
+		case "books":
+			lib.Formats = []string{"azw", "azw3", "cbz", "epub", "fb2", "md", "mobi", "pdf", "txt"}
+		case "", "mixed":
+			lib.Kind = "mixed"
+		default:
+			fail(w, 400, "书库类型无效")
+			return
+		}
 		lib.Formats = normalizeLibraryFormats(lib.Formats)
 		lib.Name = strings.TrimSpace(lib.Name)
 		lib.Directory = strings.TrimSpace(lib.Directory)
@@ -92,10 +105,13 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 			if r.Method == "DELETE" {
 				next.Libraries = append(next.Libraries[:i], next.Libraries[i+1:]...)
 			} else {
-				if item.Directory != lib.Directory || !sameStrings(item.Formats, lib.Formats) {
+				if item.Directory != lib.Directory {
 					scanNeeded = true
 					libraryIndex = i
 					lib.ID = 0
+				} else if item.Kind != lib.Kind || !sameStrings(item.Formats, lib.Formats) {
+					scanNeeded = true
+					libraryIndex = i
 				}
 				lib.key = item.key
 				next.Libraries[i] = lib
@@ -139,7 +155,7 @@ func normalizeLibraryFormats(formats []string) []string {
 	result := []string{}
 	for _, format := range formats {
 		format = strings.ToLower(strings.TrimSpace(format))
-		if allowed[format] && !seen[format] {
+		if (allowed[format] || audioMIME[format] != "") && !seen[format] {
 			seen[format] = true
 			result = append(result, format)
 		}
@@ -321,6 +337,7 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 		return errLibraryNotFound
 	}
 	books := map[string]Book{}
+	audio := map[int64]*audioScan{}
 	sidecars := map[string]bool{}
 	directories := map[int64][]string{}
 	for _, lib := range libraries {
@@ -340,6 +357,13 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 		walkErrors := 0
 		rootUnavailable := false
 		candidatesBefore := len(books)
+		if slices.ContainsFunc(lib.Formats, func(f string) bool { return audioMIME[f] != "" }) {
+			scan, err := s.startAudioScan(lib)
+			if err != nil {
+				return err
+			}
+			audio[lib.ID] = scan
+		}
 		filepath.WalkDir(lib.Directory, func(file string, d os.DirEntry, err error) error {
 			if err != nil {
 				walkErrors++
@@ -347,7 +371,7 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 				return nil
 			}
 			if d.IsDir() {
-				if rel, err := filepath.Rel(lib.Directory, file); err == nil && rel != "." {
+				if rel, err := filepath.Rel(lib.Directory, file); err == nil && rel != "." && lib.Kind != "music" && lib.Kind != "audiobook" {
 					directories[lib.ID] = append(directories[lib.ID], filepath.ToSlash(rel))
 				}
 				return nil
@@ -356,7 +380,8 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 				return nil
 			}
 			format := fileFormat(file)
-			if !slices.Contains(supportedFormats, format) {
+			isAudio := audioMIME[format] != "" && audio[lib.ID] != nil
+			if !isAudio && !slices.Contains(supportedFormats, format) {
 				return nil
 			}
 			if len(lib.Formats) > 0 && !slices.Contains(lib.Formats, format) {
@@ -376,6 +401,10 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 				return nil
 			}
 			base := strings.TrimSuffix(rel, filepath.Ext(rel))
+			if isAudio {
+				audio[lib.ID].add(lib, rel, info, sidecars)
+				return nil
+			}
 			b := Book{Library: lib.ID, Path: filepath.ToSlash(rel), Format: format, Added: info.ModTime(), root: lib.Directory}
 			b.Title = filepath.Base(base)
 			if format == "epub" {
@@ -438,6 +467,13 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 			books[bookKey(lib.key, rel)] = b
 			return nil
 		})
+		if a := audio[lib.ID]; a != nil {
+			a.root.Close()
+			if walkErrors > 0 {
+				a.remaining = nil
+			}
+			stats.logger.Info("audio_scan", "library_id", lib.ID, "tracks", a.count, "changed", len(a.changed), "removed", len(a.remaining))
+		}
 		stats.walkErrors += walkErrors
 		level := slog.LevelDebug
 		if walkErrors > 0 {
@@ -458,19 +494,20 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 	defer s.writeMu.Unlock()
 	s.mu.Lock()
 	// A library can be removed or replaced while its files are being read.
-	current := make(map[int64]string, len(s.state.Libraries))
+	current := make(map[int64]Library, len(s.state.Libraries))
 	for _, lib := range s.state.Libraries {
-		current[lib.ID] = lib.key
+		current[lib.ID] = lib
 	}
 	s.mu.Unlock()
 	for _, lib := range libraries {
-		if key, exists := current[lib.ID]; exists && key == lib.key {
+		if now, exists := current[lib.ID]; exists && now.key == lib.key && now.Kind == lib.Kind && slices.Equal(now.Formats, lib.Formats) {
 			continue
 		}
 		if lib.ID == libraryID {
 			return errLibraryNotFound
 		}
 		delete(directories, lib.ID)
+		delete(audio, lib.ID)
 		delete(current, lib.ID)
 	}
 	for key, book := range books {
@@ -479,7 +516,7 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 		}
 	}
 	indexStart := time.Now()
-	if err := s.indexBookSet(books, libraryID); err != nil {
+	if err := s.indexBookSet(books, libraryID, audio); err != nil {
 		return err
 	}
 	stats.indexDuration = time.Since(indexStart).Round(time.Millisecond)
@@ -785,6 +822,10 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 				}
 			}
 		}
+	}
+	if action == "cover" && (b.Format == "mp4" || b.Format == "webm") {
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 	f, err := b.open()
 	if err != nil {

@@ -27,6 +27,7 @@ import (
 type Library struct {
 	ID              int64
 	Name, Directory string
+	Kind            string
 	Formats         []string
 	key             string
 }
@@ -140,6 +141,21 @@ func (s *Server) update(w http.ResponseWriter, change func(*State) error) bool {
 	if err == nil {
 		defer tx.Rollback()
 		err = writeSettings(tx, next)
+		if err == nil && len(next.Libraries) == len(s.state.Libraries) {
+			// Hide old formats immediately but retain IDs and progress across the rescan.
+			for i, lib := range next.Libraries {
+				old := s.state.Libraries[i]
+				if lib.ID != old.ID || (old.Kind == lib.Kind && slices.Equal(old.Formats, lib.Formats)) {
+					continue
+				}
+				if _, err = tx.Exec(`UPDATE books SET active=0 WHERE library_id=? AND active=1`, lib.ID); err != nil {
+					break
+				}
+				if _, err = tx.Exec(`UPDATE audio_tracks SET active=0 WHERE library_id=? AND active=1`, lib.ID); err != nil {
+					break
+				}
+			}
+		}
 		if err == nil {
 			err = tx.Commit()
 		}
@@ -235,7 +251,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		"/api/oidc/login", "/api/oidc/callback", "/api/oidc", "/api/oidc/test",
 		"/api/ldap", "/api/ldap/test", "/api/users", "/api/users/access",
 		"/api/library", "/api/library/scan", "/api/library/groups", "/api/directories", "/api/scan", "/api/scan/status",
-		"/api/catalog", "/api/search", "/api/tasks", "/api/list", "/api/tags", "/api/reading", "/api/settings":
+		"/api/catalog", "/api/search", "/api/tasks", "/api/list", "/api/tags", "/api/reading", "/api/settings",
+		"/api/audio", "/api/audio/file", "/api/audio/cover", "/api/audio/progress":
 		operation = r.URL.Path
 	default:
 		if strings.HasPrefix(r.URL.Path, "/api/book/") {
@@ -264,7 +281,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		"POST /api/password", "POST /api/opds/keys", "DELETE /api/opds/keys", "POST /api/ldap", "POST /api/oidc",
 		"POST /api/users", "POST /api/users/access", "POST /api/settings",
 		"POST /api/library", "DELETE /api/library", "POST /api/library/groups", "DELETE /api/library/groups",
-		"POST /api/list", "POST /api/tags", "POST /api/reading":
+		"POST /api/list", "POST /api/tags", "POST /api/reading", "POST /api/audio/progress":
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
 	}
@@ -383,6 +400,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 			reply(w, true)
 		}
+	case "GET /api/audio", "GET /api/audio/file", "HEAD /api/audio/file", "GET /api/audio/cover", "HEAD /api/audio/cover", "POST /api/audio/progress":
+		s.mu.Unlock()
+		defer s.mu.Lock()
+		s.audio(w, r, session)
 	case "GET /api/catalog":
 		s.catalog(w, r, session)
 	case "GET /api/scan/status":

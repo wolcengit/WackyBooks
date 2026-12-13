@@ -20,7 +20,7 @@ import (
 const schema = `
 CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), password TEXT NOT NULL, ldap TEXT NOT NULL, oidc TEXT NOT NULL, books_per_page INTEGER NOT NULL DEFAULT 10);
 CREATE TABLE libraries (id INTEGER PRIMARY KEY, public_key TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL, directory TEXT NOT NULL, formats TEXT NOT NULL DEFAULT '', sequence INTEGER NOT NULL);
+    name TEXT NOT NULL, directory TEXT NOT NULL, formats TEXT NOT NULL DEFAULT '', sequence INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'mixed');
 CREATE TABLE readers (id INTEGER PRIMARY KEY, public_key TEXT NOT NULL UNIQUE, initialized INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE users (id INTEGER PRIMARY KEY REFERENCES readers(id), username TEXT NOT NULL,
     source TEXT NOT NULL, password_hash TEXT NOT NULL, disabled INTEGER NOT NULL);
@@ -39,8 +39,8 @@ CREATE TABLE lists (id INTEGER PRIMARY KEY, reader_id INTEGER NOT NULL REFERENCE
 CREATE TABLE favorites (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
     book_id INTEGER NOT NULL REFERENCES books(id), added_ms INTEGER, sequence INTEGER NOT NULL, UNIQUE(list_id, book_id));
 CREATE INDEX favorites_book ON favorites(book_id, list_id);
-` + tagSchema + opdsKeySchema + renameSchema + governanceSchema + `
-PRAGMA user_version=11;
+` + tagSchema + opdsKeySchema + renameSchema + governanceSchema + audioSchema + `
+PRAGMA user_version=12;
 `
 
 const renameSchema = `
@@ -101,6 +101,7 @@ func openStorage(dir string) (*sql.DB, error) {
 	}
 	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS reading_recent ON reading(reader_id,opened_ms DESC,book_id);
 CREATE INDEX IF NOT EXISTS books_active_title ON books(title,id) WHERE active=1;
+CREATE INDEX IF NOT EXISTS videos_title ON books(title,id,library_id) WHERE active=1 AND format IN ('mp4','webm');
 CREATE INDEX IF NOT EXISTS books_library_title ON books(library_id,title,id) WHERE active=1;`); err != nil {
 		db.Close()
 		return nil, err
@@ -120,7 +121,7 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 11:
+	case 12:
 		return nil
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
@@ -168,6 +169,20 @@ func initializeStorage(db *sql.DB) error {
 		if _, err := tx.Exec(governanceSchema + `PRAGMA user_version=11;`); err != nil {
 			return err
 		}
+		fallthrough
+	case 11:
+		var hasKind bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('libraries') WHERE name='kind')`).Scan(&hasKind); err != nil {
+			return err
+		}
+		if !hasKind {
+			if _, err := tx.Exec(`ALTER TABLE libraries ADD COLUMN kind TEXT NOT NULL DEFAULT 'mixed'`); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(audioSchema + `PRAGMA user_version=12;`); err != nil {
+			return err
+		}
 		return tx.Commit()
 	case 0:
 		if _, err := tx.Exec(schema); err != nil {
@@ -213,11 +228,11 @@ func writeSettings(tx *sql.Tx, state State) error {
 		if lib.ID == 0 {
 			lib.key = token()
 			formats := strings.Join(normalizeLibraryFormats(lib.Formats), ",")
-			if err := tx.QueryRow(`INSERT INTO libraries (public_key,name,directory,formats,sequence) VALUES (?,?,?,?,?) RETURNING id`,
-				lib.key, lib.Name, lib.Directory, formats, i).Scan(&lib.ID); err != nil {
+			if err := tx.QueryRow(`INSERT INTO libraries (public_key,name,directory,formats,sequence,kind) VALUES (?,?,?,?,?,?) RETURNING id`,
+				lib.key, lib.Name, lib.Directory, formats, i, lib.Kind).Scan(&lib.ID); err != nil {
 				return err
 			}
-		} else if _, err := tx.Exec(`UPDATE libraries SET name=?,directory=?,formats=?,sequence=? WHERE id=?`, lib.Name, lib.Directory, strings.Join(normalizeLibraryFormats(lib.Formats), ","), i, lib.ID); err != nil {
+		} else if _, err := tx.Exec(`UPDATE libraries SET name=?,directory=?,formats=?,sequence=?,kind=? WHERE id=?`, lib.Name, lib.Directory, strings.Join(normalizeLibraryFormats(lib.Formats), ","), i, lib.Kind, lib.ID); err != nil {
 			return err
 		}
 	}
@@ -290,10 +305,10 @@ func loadSettings(db *sql.DB) (State, error) {
 	if err := json.Unmarshal([]byte(oidc), &state.OIDC); err != nil {
 		return state, err
 	}
-	if err := readRows(db, `SELECT id,name,directory,formats,public_key FROM libraries ORDER BY sequence`, func(rows *sql.Rows) error {
+	if err := readRows(db, `SELECT id,name,directory,formats,public_key,kind FROM libraries ORDER BY sequence`, func(rows *sql.Rows) error {
 		var lib Library
 		var formats string
-		if err := rows.Scan(&lib.ID, &lib.Name, &lib.Directory, &formats, &lib.key); err != nil {
+		if err := rows.Scan(&lib.ID, &lib.Name, &lib.Directory, &formats, &lib.key, &lib.Kind); err != nil {
 			return err
 		}
 		lib.Formats = normalizeLibraryFormats(strings.Split(formats, ","))
