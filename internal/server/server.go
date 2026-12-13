@@ -227,7 +227,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	w = response
 	w.Header().Set("X-Request-ID", requestID)
 	switch r.URL.Path {
-	case "/api/session", "/api/login", "/api/logout", "/api/password",
+	case "/api/session", "/api/login", "/api/logout", "/api/password", "/api/opds/keys",
 		"/api/oidc/login", "/api/oidc/callback", "/api/oidc", "/api/oidc/test",
 		"/api/ldap", "/api/ldap/test", "/api/users", "/api/users/access",
 		"/api/library", "/api/library/scan", "/api/directories", "/api/scan", "/api/scan/status",
@@ -254,7 +254,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	waitStarted := time.Now()
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/login", "GET /api/oidc/callback",
-		"POST /api/password", "POST /api/ldap", "POST /api/oidc",
+		"POST /api/password", "POST /api/opds/keys", "DELETE /api/opds/keys", "POST /api/ldap", "POST /api/oidc",
 		"POST /api/users", "POST /api/users/access", "POST /api/settings",
 		"POST /api/library", "DELETE /api/library", "POST /api/list", "POST /api/tags", "POST /api/reading":
 		s.writeMu.Lock()
@@ -305,6 +305,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch r.Method + " " + r.URL.Path {
+	case "GET /api/opds/keys", "POST /api/opds/keys", "DELETE /api/opds/keys":
+		s.opdsKeys(w, r, session)
 	case "POST /api/logout":
 		delete(s.sessions, c.Value)
 		cookie(w, r, "", -1, false)
@@ -444,6 +446,7 @@ func Run(addr, dir string) error {
 	}
 
 	mux := http.NewServeMux()
+	s.registerOPDS(mux)
 	mux.HandleFunc("/api/book/{id}/{action}", s.api)
 	mux.HandleFunc("/api/", s.api)
 	mux.Handle("/", webui.Handler())

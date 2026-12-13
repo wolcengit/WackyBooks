@@ -1,5 +1,6 @@
 <script setup>
 import { useAppContext } from '../context.js';
+import OpdsKeys from '../components/OpdsKeys.vue';
 
 const {
   session: { identity, admin, currentPassword, newPassword, changePassword, busy },
@@ -18,5 +19,6 @@ const {
       <label>新密码<input v-model="newPassword" type="password" required minlength="8" autocomplete="new-password"></label>
       <button class="primary" :disabled="busy">保存密码</button>
     </form>
+    <OpdsKeys :key="identity?.source + ':' + identity?.username" />
   </main>
 </template>

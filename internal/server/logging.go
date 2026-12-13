@@ -65,7 +65,7 @@ func (w *statusResponseWriter) logRequest(r *http.Request, operation, role strin
 	}
 	level := slog.LevelDebug
 	canceled := errors.Is(r.Context().Err(), context.Canceled)
-	streaming := operation == "/api/book/download" || operation == "/api/book/file"
+	streaming := operation == "/api/book/download" || operation == "/api/book/file" || operation == "/opds/download"
 	switch {
 	case canceled:
 		w.fields = append(w.fields, slog.Bool("canceled", true))
@@ -73,7 +73,7 @@ func (w *statusResponseWriter) logRequest(r *http.Request, operation, role strin
 		level = slog.LevelError
 	case w.writeErr != nil:
 		level = slog.LevelWarn
-	case status == 404 && operation == "/api/book/cover" && !w.failure:
+	case status == 404 && (operation == "/api/book/cover" || operation == "/opds/cover") && !w.failure:
 		// Missing optional artwork is normal.
 	case status >= 400 || wait >= 250*time.Millisecond || !streaming && duration >= time.Second:
 		level = slog.LevelWarn

@@ -39,8 +39,14 @@ CREATE TABLE lists (id INTEGER PRIMARY KEY, reader_id INTEGER NOT NULL REFERENCE
 CREATE TABLE favorites (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
     book_id INTEGER NOT NULL REFERENCES books(id), added_ms INTEGER, sequence INTEGER NOT NULL, UNIQUE(list_id, book_id));
 CREATE INDEX favorites_book ON favorites(book_id, list_id);
-` + tagSchema + `
-PRAGMA user_version=8;
+` + tagSchema + opdsKeySchema + `
+PRAGMA user_version=9;
+`
+
+const opdsKeySchema = `
+CREATE TABLE IF NOT EXISTS opds_keys (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, reader_id INTEGER NOT NULL REFERENCES readers(id) ON DELETE CASCADE,
+ name TEXT NOT NULL, digest BLOB NOT NULL UNIQUE, created_ms INTEGER NOT NULL, UNIQUE(reader_id,name));
 `
 
 const tagSchema = `
@@ -86,7 +92,9 @@ func openStorage(dir string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
-	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS reading_recent ON reading(reader_id,opened_ms DESC,book_id)`); err != nil {
+	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS reading_recent ON reading(reader_id,opened_ms DESC,book_id);
+CREATE INDEX IF NOT EXISTS books_active_title ON books(title,id) WHERE active=1;
+CREATE INDEX IF NOT EXISTS books_library_title ON books(library_id,title,id) WHERE active=1;`); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -105,7 +113,7 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 8:
+	case 9:
 		return nil
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
@@ -135,7 +143,12 @@ func initializeStorage(db *sql.DB) error {
 		}
 		fallthrough
 	case 7:
-		if _, err := tx.Exec(tagSchema + `PRAGMA user_version=8;`); err != nil {
+		if _, err := tx.Exec(tagSchema); err != nil {
+			return err
+		}
+		fallthrough
+	case 8:
+		if _, err := tx.Exec(opdsKeySchema + `PRAGMA user_version=9;`); err != nil {
 			return err
 		}
 		return tx.Commit()
