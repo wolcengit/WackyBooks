@@ -4,7 +4,7 @@
 
 ## Docker 与 NAS
 
-[快速开始](../README.md#快速开始)使用预构建镜像 `registry.cn-hangzhou.aliyuncs.com/wolcen/wackybooks`，支持 `linux/amd64` 和 `linux/arm64`。请指定已发布的日期标签或带后缀的日期标签。镜像内置前端、CA 证书和用于读取 PDF 信息及生成封面的 Poppler 工具。
+[快速开始](../README.md#快速开始)使用预构建镜像 `registry.cn-hangzhou.aliyuncs.com/wolcen/wackybooks`，支持 `linux/amd64` 和 `linux/arm64`。请指定已发布的日期标签或带后缀的日期标签。镜像内置前端、CA 证书和用于读取 PDF 信息及生成封面的 Poppler 工具。构建新版镜像时会安装 7-Zip，供 CHM 阅读使用。
 
 如需从源码构建，在仓库根目录运行 `docker build -t wackybooks:local .`，然后跳过拉取步骤，使用 `wackybooks:local` 启动容器。
 
@@ -49,7 +49,7 @@ CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o wackybooks ./
 WACKY_ADDR=127.0.0.1:8090 WACKY_DATA=./data ./wackybooks
 ```
 
-示例访问地址为 `http://127.0.0.1:8090`。如需 PDF 元数据和封面，请在运行主机上安装 Poppler 的 `pdfinfo` 和 `pdftoppm`。
+示例访问地址为 `http://127.0.0.1:8090`。如需 PDF 元数据和封面，请在运行主机上安装 Poppler 的 `pdfinfo` 和 `pdftoppm`。在线阅读 CHM 需要 Linux 的 `/proc` 文件系统和支持 CHM 的 7-Zip，确保运行服务的账号能通过 `PATH` 调用 `7zz` 或 `7z`。缺少该工具时仍可扫描和下载 CHM。
 
 ## 环境变量
 

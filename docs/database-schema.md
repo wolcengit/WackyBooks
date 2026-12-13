@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md) · [备份与恢复](deployment.md#备份升级与恢复) · [贡献指南](../CONTRIBUTING.md)
 
-SQLite 文件位于 `WACKY_DATA` 目录下的 `state.sqlite`。当前结构版本为 `PRAGMA user_version = 12`，共 22 张业务表。服务启用外键检查和 WAL，繁忙等待时间为 5 秒。原始媒体文件不存入数据库。
+SQLite 文件位于 `WACKY_DATA` 目录下的 `state.sqlite`。当前结构版本为 `PRAGMA user_version = 13`，共 24 张业务表。服务启用外键检查和 WAL，繁忙等待时间为 5 秒。原始媒体文件不存入数据库。
 
 ## 表关系
 
@@ -15,6 +15,10 @@ erDiagram
     libraries ||--o{ audio_tracks : "收录音频"
     audio_tracks ||--o{ audio_playback : "播放进度"
     readers ||--o{ audio_playback : "续听"
+    lists ||--o{ audio_favorites : "收藏音轨"
+    audio_tracks ||--o{ audio_favorites : "被收藏"
+    tags ||--o{ audio_tags : "标记音轨"
+    audio_tracks ||--o{ audio_tags : "被标记"
     readers ||--o{ reading : "记录阅读"
     books ||--o{ book_renames : "保留书目修正"
     ai_jobs ||--o{ ai_suggestions : "生成建议"
@@ -46,6 +50,7 @@ erDiagram
 | 书目与视频 | `books` | 每个文件对应一条索引，含元数据、检索文本、格式和在线状态。移除书库时 `library_id` 置空，离线记录可保留关联数据。 |
 | 阅读与观看 | `reading` | 每位读者对每个文件有一条记录。`position` 随阅读器表示页、章节、滚动位置或视频秒数；`opened_ms` 和 `duration_ms` 分别为最近打开时间和累计时长，单位均为毫秒。 |
 | 收藏与标签 | `lists`、`favorites`、`tags`、`book_tags` | 清单与标签归属读者。清单内和标签内分别按书籍去重；收藏人数按读者去重。 |
+| 音频收藏与标签 | `audio_favorites`、`audio_tags` | 与书籍共用个人清单和标签，按音轨去重。音轨下架时保留关联，删除音轨、清单或标签时级联清理对应关联。见[音频关联表定义](../internal/server/audio_collections.go)。 |
 | 音频 | `audio_tracks`、`audio_playback`、`audio_covers` | 音轨按书库和相对路径唯一。进度按读者和音轨保存，位置与时长以秒计，更新时间以毫秒计。离线时保留进度，删除音轨时级联删除进度。JPEG 缩略图按哈希缓存。 |
 | 分类修正 | `book_renames` | 按文件、分类和原名保存目标名称，重扫时对匹配的原值重新应用。 |
 | 模型分析 | `ai_config`、`ai_jobs`、`ai_suggestions` | 保存服务配置、任务检查点、用量和建议。每个分类的每个原名最多保留一条最新结果；指纹用于增量分析。 |
@@ -61,7 +66,7 @@ erDiagram
 
 | 启动时版本 | 处理方式 |
 | --- | --- |
-| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `12` |
+| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `13` |
 | `4` | 为 `settings` 增加 `books_per_page`，默认值为 `10`，随后执行版本 `5` 的步骤 |
 | `5` | 将当时允许格式列表以外的在线书目置为离线，所用列表排除 `md`，随后执行版本 `6` 的步骤 |
 | `6` | 若 `libraries.formats` 尚不存在，则添加该列，随后执行版本 `7` 的步骤 |
@@ -70,7 +75,8 @@ erDiagram
 | `9` | 创建 `book_renames`，随后执行版本 `10` 的步骤 |
 | `10` | 新增 AI 分析与书目变更的六张表及索引，将版本设为 `11`，不回填旧变更 |
 | `11` | 新增书库类型、音频索引、播放进度、封面缓存及相关索引，保留旧格式配置，升级为 `12` |
-| `12` | 使用现有结构 |
+| `12` | 创建 `audio_favorites`、`audio_tags` 及音轨索引，升级为 `13` |
+| `13` | 使用现有结构 |
 | 其他 | 启动时返回不支持的数据库版本错误 |
 
-从版本 `4` 至 `11` 启动时，后续迁移按顺序在同一事务内完成，直至版本 `12`。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。
+从版本 `4` 至 `12` 启动时，后续迁移按顺序在同一事务内完成，直至版本 `13`。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。
