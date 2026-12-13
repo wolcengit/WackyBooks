@@ -14,7 +14,7 @@ COPY --from=build /out/wackybooks /wackybooks
 
 #FROM alpine:3.23 AS runtime
 FROM registry.cn-hangzhou.aliyuncs.com/wolcen/library-alpine:3.23 AS runtime
-RUN apk add --no-cache ca-certificates-bundle poppler-utils 7zip \
+RUN apk add --no-cache ca-certificates-bundle poppler-utils 7zip ffmpeg \
     && mkdir -m 0700 /data \
     && chown 10001:10001 /data
 

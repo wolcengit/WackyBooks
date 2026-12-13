@@ -968,6 +968,10 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 		http.ServeContent(w, r, filepath.Base(b.Path), info.ModTime(), f)
 	case "file":
 		logFields(w, slog.Int64("file_bytes", info.Size()))
+		if b.Format == "mp4" && r.URL.Query().Get("compat") == "1" {
+			serveCompatibleMP4(w, r, f)
+			return
+		}
 		if r.URL.Query().Has("preview") && previewFile(w, r, f, b.Format, info.Size()) {
 			return
 		}

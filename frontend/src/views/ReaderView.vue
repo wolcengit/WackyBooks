@@ -5,7 +5,7 @@ import CsvTable from '../components/CsvTable.vue';
 import MediaActions from '../components/MediaActions.vue';
 
 const {
-  reader: { txtEncoding, detectedEncoding, chmReader, chmTitles, chmBody, followCHMLink },
+  reader: { txtEncoding, detectedEncoding, chmReader, chmTitles, chmBody, followCHMLink, compatibleVideo, videoWarning },
   session: { catalog, catalogLoading, catalogError, loadCatalog },
   routing: { book },
   reader: { position, progress, pageCount, textReader, proseReader, foliateReader, pdfFrame, imageHost, imageSource, videoSource, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll },
@@ -16,6 +16,7 @@ const {
   <main class="reader">
     <div v-if="book" class="reader-tools">
       <MediaActions :item="book" compact />
+      <label v-if="book.Format === 'mp4'"><input v-model="compatibleVideo" type="checkbox"> 兼容播放</label>
       <select v-if="book.Format === 'txt'" v-model="txtEncoding" aria-label="文本编码">
         <option value="">自动识别{{ !txtEncoding && detectedEncoding ? ` (${detectedEncoding})` : '' }}</option>
         <option value="UTF-8">UTF-8</option>
@@ -55,6 +56,7 @@ const {
     </div>
     <p v-if="previewBusy" class="reader-message" role="status">正在读取文件…</p>
     <p v-if="previewError" class="reader-message preview-placeholder" role="alert">{{ previewError }}</p>
+    <p v-else-if="videoWarning" class="reader-message" role="status">{{ videoWarning }}</p>
     <iframe v-if="book?.Format==='pdf' && !previewError" ref="pdfFrame" title="PDF 阅读器" :src="'/vendor/pdfjs/web/viewer.html?file=' + encodeURIComponent(bookURL(book,'file'))"></iframe>
     <div v-if="['mobi','azw','azw3','fb2','cbz'].includes(book?.Format) && !previewError" :key="book.ID" ref="foliateReader" class="foliate-reader" aria-label="电子书阅读器"></div>
     <div v-if="['epub','txt'].includes(book?.Format) && !configPreview && !previewError" :key="book.ID" ref="proseReader" class="prose-reader" :aria-label="book.Format.toUpperCase() + ' 阅读器'"></div>

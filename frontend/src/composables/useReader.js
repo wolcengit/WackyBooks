@@ -16,6 +16,8 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
   const imageFormats = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'];
   const foliateFormats = ['mobi', 'azw', 'azw3', 'fb2', 'cbz'];
   const videoFormats = ['mp4', 'webm'];
+  const compatibleVideo = ref(false), videoWarning = ref('');
+
   const previewBusy = ref(false), previewError = ref('');
   let previewController;
   let scrollTimer, readerGeneration = 0, activeReading = null;
@@ -103,8 +105,10 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
   }
   const txtEncoding = ref(''), detectedEncoding = ref('');
   const readingID = computed(() => signed.value && page.value === 'read' ? book.value?.ID : null);
-  watch(readingID, () => { txtEncoding.value = ''; });
-  watch([readingID, txtEncoding], async ([id, encoding]) => {
+  watch(readingID, () => { txtEncoding.value = ''; compatibleVideo.value = false; });
+  watch([readingID, txtEncoding, compatibleVideo], async ([id, encoding, compatible]) => {
+    videoWarning.value = '';
+    const originalDuration = compatible ? videoSource.value?.querySelector('video')?.duration : undefined;
     detectedEncoding.value = '';
     clearTimeout(scrollTimer);
     flushReading();
@@ -254,12 +258,21 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
           await nextTick();
           if (generation !== readerGeneration) return;
           progress.value = previous?.Progress ?? null;
-          readerView = openVideo(videoSource.value, fileURL, () => {
+          const resume = progress.value === 100 ? 0 : position.value;
+          const source = compatible ? fileURL + '&compat=1&start=' + resume : fileURL;
+          readerView = openVideo(videoSource.value, source, code => {
             if (generation !== readerGeneration) return;
-            previewError.value = '视频无法播放，可能是编码不支持或文件已损坏。';
+            previewError.value = compatible ? '兼容播放失败，请检查服务器 FFmpeg 是否可用或正在忙碌。'
+              : code === 2 ? '视频传输中断，请检查网络和代理的分段请求设置。'
+              : item.Format === 'mp4' ? '无法解码此 MP4，请尝试兼容播放。' : '视频无法播放，可能是编码不支持或文件已损坏。';
           }, {
             format: item.Format,
-            resume: progress.value === 100 ? 0 : position.value,
+            resume, compatible, originalDuration,
+            onNoVideo() {
+              if (generation === readerGeneration && item.Format === 'mp4' && !compatible) {
+                videoWarning.value = '未检测到画面，请尝试兼容播放。';
+              }
+            },
             onPlay: () => audio.element.value?.pause(),
             onPosition(seconds, percent, flush) {
               if (generation !== readerGeneration) return;
@@ -351,5 +364,5 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     if (activeReading) clearInterval(activeReading.timer);
   });
 
-  return { chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, pdfFrame, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
+  return { compatibleVideo, videoWarning, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, pdfFrame, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
 }
