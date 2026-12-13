@@ -8,6 +8,15 @@ const {
   system: { tasks, taskPage, taskPages, loadTasks, taskStatus, cancelScan, pageSizeInput, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction },
 } = useAppContext();
 
+function scanDetail(task) {
+  if (task.Error) return task.Error;
+  if (task.Status === 'committing') return '正在提交扫描结果';
+  if (task.Status !== 'running') return '';
+  if (!task.FilesCounted) return '正在统计文件';
+  if (task.CurrentBook) return '正在处理《' + task.CurrentBook + '》';
+  return task.FileIndex < task.FileTotal ? '正在准备扫描' : '正在更新索引';
+}
+
 function changeLDAPPort() {
   const form = ldapForm.value;
   if (form.Port === 389 || form.Port === 636) form.Port = form.SecurityProtocol === 'ldaps' ? 636 : 389;
@@ -23,7 +32,7 @@ function changeLDAPPort() {
         <tr v-for="task in tasks" :key="task.ID">
           <td>{{ task.Type }}</td><td>{{ task.CurrentLibrary || task.Library || '—' }}</td>
           <td>{{ taskStatus(task.Status) }}</td><td>{{ dateLabel(task.Created) }}</td>
-          <td>{{ task.Error || (task.CurrentBook ? '正在处理《' + task.CurrentBook + '》' : '') }}</td>
+          <td><span v-if="task.FilesCounted" class="scan-count">({{ task.FileIndex }}/{{ task.FileTotal }})</span> {{ scanDetail(task) }}</td>
           <td><button v-if="task.Status === 'queued' || task.Status === 'running'" class="danger" :disabled="busy" @click="cancelScan(task)">取消</button></td>
         </tr>
         <tr v-if="!tasks.length"><td colspan="6">暂无后台任务</td></tr>

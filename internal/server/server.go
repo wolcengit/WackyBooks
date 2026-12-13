@@ -103,6 +103,9 @@ type BackgroundTask struct {
 	Library        string
 	CurrentLibrary string
 	CurrentBook    string
+	FileIndex      int
+	FileTotal      int
+	FilesCounted   bool
 	Status         string
 	Error          string
 	Created        time.Time

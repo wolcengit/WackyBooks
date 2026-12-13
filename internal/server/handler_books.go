@@ -293,6 +293,9 @@ func (s *Server) runScanTask(ctx context.Context, index int, task BackgroundTask
 		s.taskMu.Lock()
 		s.tasks[index].CurrentLibrary = library
 		s.tasks[index].CurrentBook = book
+		s.tasks[index].FileIndex = stats.fileIndex
+		s.tasks[index].FileTotal = stats.fileTotal
+		s.tasks[index].FilesCounted = stats.filesCounted
 		s.taskRevision++
 		s.taskMu.Unlock()
 	})
@@ -330,6 +333,8 @@ type scanStats struct {
 	ctx                        context.Context
 	beforeCommit               func() error
 	logger                     *slog.Logger
+	fileIndex, fileTotal       int
+	filesCounted               bool
 	indexed, total, walkErrors int
 	indexDuration              time.Duration
 }
@@ -423,7 +428,7 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 	lib := s.state.Libraries[i]
 	s.mu.Unlock()
 	books := map[string]Book{}
-	audio := map[int64]*audioScan{}
+	var audio *audioScan
 	sidecars := map[string]bool{}
 	var directories []string
 	if progress != nil {
@@ -434,23 +439,16 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 		return errLibraryUnavailable
 	}
 	started := time.Now()
-	walkErrors := 0
-	rootUnavailable := false
-	if slices.ContainsFunc(lib.Formats, func(f string) bool { return audioMIME[f] != "" }) {
-		scan, err := s.startAudioScan(ctx, lib)
-		if err != nil {
+	hasAudio := slices.ContainsFunc(lib.Formats, func(f string) bool { return audioMIME[f] != "" })
+	// Keep only relative paths so counting and processing use the same files
+	// without a second directory walk on network storage.
+	var files []string
+	err = filepath.WalkDir(lib.Directory, func(file string, d os.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		audio[lib.ID] = scan
-	}
-	filepath.WalkDir(lib.Directory, func(file string, d os.DirEntry, err error) error {
-		if ctx.Err() != nil {
-			return filepath.SkipAll
-		}
 		if err != nil {
-			walkErrors++
-			rootUnavailable = rootUnavailable || file == lib.Directory
-			return nil
+			return err
 		}
 		if d.IsDir() {
 			if rel, err := filepath.Rel(lib.Directory, file); err == nil && rel != "." && lib.Kind != "music" && lib.Kind != "audiobook" {
@@ -462,30 +460,65 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 			return nil
 		}
 		format := fileFormat(file)
-		isAudio := audioMIME[format] != "" && audio[lib.ID] != nil
+		isAudio := audioMIME[format] != "" && hasAudio
 		if !isAudio && !slices.Contains(supportedFormats, format) {
 			return nil
 		}
 		if len(lib.Formats) > 0 && !slices.Contains(lib.Formats, format) {
 			return nil
 		}
-		if progress != nil {
-			progress(lib.Name, strings.TrimSuffix(d.Name(), filepath.Ext(d.Name())))
-		}
-		info, err := d.Info()
-		if err != nil {
-			walkErrors++
-			return nil
-		}
 		rel, err := filepath.Rel(lib.Directory, file)
 		if err != nil {
-			walkErrors++
-			return nil
+			return err
+		}
+		files = append(files, rel)
+		return nil
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		stats.walkErrors++
+		stats.logger.Warn("scan_walk", "library_id", lib.ID, "cause", errorKind(err))
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) && pathErr.Path == lib.Directory {
+			return errLibraryUnavailable
+		}
+		return errors.New("部分目录或文件无法读取，已保留上次扫描结果")
+	}
+	stats.fileTotal, stats.filesCounted = len(files), true
+	if progress != nil {
+		progress(lib.Name, "")
+	}
+	root, err := os.OpenRoot(lib.Directory)
+	if err != nil {
+		return errLibraryUnavailable
+	}
+	defer root.Close()
+	if hasAudio {
+		audio, err = s.startAudioScan(ctx, lib, root)
+		if err != nil {
+			return err
+		}
+	}
+	for index, rel := range files {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		base := strings.TrimSuffix(rel, filepath.Ext(rel))
-		if isAudio {
-			audio[lib.ID].add(lib, rel, info, sidecars)
-			return nil
+		stats.fileIndex = index + 1
+		if progress != nil {
+			progress(lib.Name, filepath.Base(base))
+		}
+		info, err := root.Lstat(rel)
+		if err != nil || !info.Mode().IsRegular() {
+			stats.walkErrors++
+			return errors.New("部分目录或文件无法读取，已保留上次扫描结果")
+		}
+		format := fileFormat(rel)
+		if audio != nil && audioMIME[format] != "" {
+			audio.add(lib, rel, info, sidecars)
+			continue
 		}
 		b := Book{Library: lib.ID, Path: filepath.ToSlash(rel), Format: format, Added: info.ModTime(), root: lib.Directory}
 		b.Title = filepath.Base(base)
@@ -498,82 +531,63 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 		if format == "pdf" {
 			b.loadPDF()
 		}
-		if root, err := os.OpenRoot(lib.Directory); err == nil {
-			if format != "json" {
-				if f, err := root.Open(base + ".json"); err == nil {
-					var override Metadata
-					if json.NewDecoder(io.LimitReader(f, 65536)).Decode(&override) == nil {
-						if override.Title != "" || override.Authors != nil || override.Publisher != "" || override.Series != "" || override.Subjects != nil ||
-							override.Description != "" || override.Language != "" || override.Identifier != "" || override.Date != "" {
-							sidecars[bookKey(lib.key, base+".json")] = true
-						}
-						if override.Title != "" {
-							b.Title = override.Title
-						}
-						if override.Authors != nil {
-							b.Authors = override.Authors
-						}
-						if override.Publisher != "" {
-							b.Publisher = override.Publisher
-						}
-						if override.Series != "" {
-							b.Series = override.Series
-						}
-						if override.Subjects != nil {
-							b.Subjects = override.Subjects
-						}
-						if override.Description != "" {
-							b.Description = override.Description
-						}
-						if override.Language != "" {
-							b.Language = override.Language
-						}
-						if override.Identifier != "" {
-							b.Identifier = override.Identifier
-						}
-						if override.Date != "" {
-							b.Date = override.Date
-						}
+		if format != "json" {
+			if f, err := root.Open(base + ".json"); err == nil {
+				var override Metadata
+				if json.NewDecoder(io.LimitReader(f, 65536)).Decode(&override) == nil {
+					if override.Title != "" || override.Authors != nil || override.Publisher != "" || override.Series != "" || override.Subjects != nil ||
+						override.Description != "" || override.Language != "" || override.Identifier != "" || override.Date != "" {
+						sidecars[bookKey(lib.key, base+".json")] = true
 					}
-					f.Close()
-				}
-			}
-			if !imageFormats[format] {
-				for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp"} {
-					if info, err := root.Stat(base + ext); err == nil && info.Mode().IsRegular() {
-						b.cover = base + ext
-						sidecars[bookKey(lib.key, b.cover)] = true
-						break
+					if override.Title != "" {
+						b.Title = override.Title
+					}
+					if override.Authors != nil {
+						b.Authors = override.Authors
+					}
+					if override.Publisher != "" {
+						b.Publisher = override.Publisher
+					}
+					if override.Series != "" {
+						b.Series = override.Series
+					}
+					if override.Subjects != nil {
+						b.Subjects = override.Subjects
+					}
+					if override.Description != "" {
+						b.Description = override.Description
+					}
+					if override.Language != "" {
+						b.Language = override.Language
+					}
+					if override.Identifier != "" {
+						b.Identifier = override.Identifier
+					}
+					if override.Date != "" {
+						b.Date = override.Date
 					}
 				}
+				f.Close()
 			}
-			root.Close()
+		}
+		if !imageFormats[format] {
+			for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp"} {
+				if info, err := root.Stat(base + ext); err == nil && info.Mode().IsRegular() {
+					b.cover = base + ext
+					sidecars[bookKey(lib.key, b.cover)] = true
+					break
+				}
+			}
 		}
 		books[bookKey(lib.key, rel)] = b
-		return nil
-	})
-	if a := audio[lib.ID]; a != nil {
-		a.root.Close()
-		if walkErrors > 0 {
-			a.remaining = nil
-		}
-		stats.logger.Info("audio_scan", "library_id", lib.ID, "tracks", a.count, "changed", len(a.changed), "removed", len(a.remaining))
+	}
+	if audio != nil {
+		stats.logger.Info("audio_scan", "library_id", lib.ID, "tracks", audio.count, "changed", len(audio.changed), "removed", len(audio.remaining))
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	stats.walkErrors += walkErrors
-	level := slog.LevelDebug
-	if walkErrors > 0 {
-		level = slog.LevelWarn
-	}
-	stats.logger.Log(ctx, level, "scan_walk", "library_id", lib.ID, "root_unavailable", rootUnavailable, "entries_with_errors", walkErrors, "candidate_books", len(books), "directories", len(directories), "duration", time.Since(started).Round(time.Microsecond))
-	if rootUnavailable {
-		return errLibraryUnavailable
-	}
-	if walkErrors != 0 {
-		return errors.New("部分目录或文件无法读取，已保留上次扫描结果")
-	}
+	stats.logger.DebugContext(ctx, "scan_walk", "library_id", lib.ID, "files", stats.fileTotal, "candidate_books", len(books), "directories", len(directories), "duration", time.Since(started).Round(time.Microsecond))
 	if progress != nil {
 		progress("", "")
 	}
@@ -600,7 +614,7 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 		return err
 	}
 	plan.directories = directories
-	if err := s.commitScan(ctx, plan, books, libraryID, audio[libraryID], stats.beforeCommit); err != nil {
+	if err := s.commitScan(ctx, plan, books, libraryID, audio, stats.beforeCommit); err != nil {
 		return err
 	}
 	stats.indexDuration = time.Since(indexStart).Round(time.Millisecond)

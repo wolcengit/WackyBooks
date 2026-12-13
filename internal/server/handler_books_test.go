@@ -147,7 +147,8 @@ func TestScanLibraryOnlyUpdatesSelectedLibrary(t *testing.T) {
 		task := s.tasks[0]
 		s.taskMu.Unlock()
 		if task.Status == "completed" {
-			if task.Library != first.Name || task.CurrentBook != "" || task.CurrentLibrary != "" {
+			if task.Library != first.Name || task.CurrentBook != "" || task.CurrentLibrary != "" ||
+				!task.FilesCounted || task.FileIndex != 2 || task.FileTotal != 2 {
 				t.Fatalf("unexpected completed task details: %+v", task)
 			}
 			break

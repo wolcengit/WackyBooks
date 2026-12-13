@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -47,6 +48,75 @@ func TestLibraryMediaCountsAndSingleScanOnly(t *testing.T) {
 	aiRequest(t, s, "admin", "DELETE", "library", map[string]int{"ID": 1}, 200)
 	if len(s.tasks) != 0 {
 		t.Fatal("deleting a library enqueued a scan")
+	}
+}
+
+func TestScanCountsBeforeProcessing(t *testing.T) {
+	s := aiFixture(t)
+	root := t.TempDir()
+	s.state.Libraries[0].Directory = root
+	s.state.Libraries[0].Formats = []string{"txt", "mp4", "mp3"}
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte("test"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("ignore.pdf")
+	write("ignore.xyz")
+	empty := &scanStats{logger: slog.Default()}
+	if err := s.scanScope(1, empty, nil); err != nil || !empty.filesCounted || empty.fileTotal != 0 || empty.fileIndex != 0 {
+		t.Fatal(err, empty)
+	}
+	write("a.TXT")
+	write("sub/b.mp3")
+	write("sub/c.mp4")
+	stats := &scanStats{logger: slog.Default()}
+	var seen []string
+	err := s.scanScope(1, stats, func(library, name string) {
+		if !stats.filesCounted {
+			if name != "" {
+				t.Fatal("processing before count")
+			}
+			return
+		}
+		if stats.fileTotal != 3 {
+			t.Fatalf("unexpected file count %d", stats.fileTotal)
+		}
+		if stats.fileIndex == 0 {
+			write("later.txt")
+		}
+		if name != "" {
+			seen = append(seen, name)
+			if stats.fileIndex != len(seen) {
+				t.Fatalf("wrong index for %q: %d", name, stats.fileIndex)
+			}
+		}
+	})
+	if err != nil || !slices.Equal(seen, []string{"a", "b", "c"}) || len(s.books) != 2 {
+		t.Fatal(err, seen, len(s.books))
+	}
+	// A disappeared file must not cause a partial index to replace the published one.
+	stats = &scanStats{logger: slog.Default()}
+	err = s.scanScope(1, stats, func(library, name string) {
+		if stats.filesCounted && stats.fileIndex == 0 {
+			if err := os.Remove(filepath.Join(root, "a.TXT")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if err == nil || stats.fileTotal != 4 || stats.fileIndex != 1 || len(s.home[1].editions["a"]) != 1 {
+		t.Fatal(err, stats)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stats = &scanStats{logger: slog.Default(), ctx: ctx}
+	err = s.scanScope(1, stats, func(library, name string) { cancel() })
+	if err != context.Canceled || stats.filesCounted || stats.fileIndex != 0 {
+		t.Fatal(err, stats)
 	}
 }
 

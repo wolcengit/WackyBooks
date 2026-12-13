@@ -60,8 +60,8 @@ type audioScan struct {
 	names     map[string]bool
 }
 
-func (s *Server) startAudioScan(ctx context.Context, lib Library) (*audioScan, error) {
-	a := &audioScan{remaining: map[string]string{}}
+func (s *Server) startAudioScan(ctx context.Context, lib Library, root *os.Root) (*audioScan, error) {
+	a := &audioScan{root: root, remaining: map[string]string{}}
 	err := readRowsContext(ctx, s.db, `SELECT path,stamp FROM audio_tracks WHERE library_id=? AND active=1`, func(rows *sql.Rows) error {
 		var path, stamp string
 		if err := rows.Scan(&path, &stamp); err != nil {
@@ -73,8 +73,7 @@ func (s *Server) startAudioScan(ctx context.Context, lib Library) (*audioScan, e
 	if err != nil {
 		return nil, err
 	}
-	a.root, err = os.OpenRoot(lib.Directory)
-	return a, err
+	return a, nil
 }
 
 // Allow seeks over large media payloads, but cap cumulative metadata reads.
