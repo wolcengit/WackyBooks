@@ -232,6 +232,7 @@ func (s *Server) runScanTask(index int, task BackgroundTask, libraryID int64, lo
 		return
 	}
 	logger.Info("scan", "library_id", libraryID, "status", "completed", "duration", duration, "indexed_books", stats.indexed, "total_indexed_books", stats.total, "entries_with_errors", stats.walkErrors, "index_duration", stats.indexDuration)
+	s.afterScanAI()
 }
 
 type scanStats struct {

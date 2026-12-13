@@ -2,6 +2,7 @@ package server
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
 	"net/http"
 	"slices"
@@ -110,12 +111,12 @@ func (s *Server) adminTagPage(w http.ResponseWriter, r *http.Request, session Se
 }
 
 type groupUpdate struct {
-	book     Book
-	sources  []string
-	coauthor bool
+	before  Book
+	book    Book
+	sources []string
 }
 
-func (s *Server) renameGroup(w http.ResponseWriter, r *http.Request) {
+func (s *Server) renameGroup(w http.ResponseWriter, r *http.Request, actor string) {
 	var in struct {
 		Kind, Old, Name string
 		Names           []string
@@ -181,14 +182,41 @@ func (s *Server) renameGroup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "合并目标已不存在，请刷新后重试")
 		return
 	}
+	s.applyGroups(w, r, groupChange{Kind: in.Kind, Names: names, Actor: actor})
+}
+
+// Manual edits and reviewed suggestions share a single atomic write path.
+func (s *Server) applyGroups(w http.ResponseWriter, r *http.Request, change groupChange) {
+	updates, publish := s.prepareGroups(&change)
+	if len(updates) == 0 {
+		fail(w, 404, "分类不存在，请刷新后重试")
+		return
+	}
+	s.mu.Unlock()
+	err := s.saveGroupRename(r.Context(), updates, change)
+	s.mu.Lock()
+	if err == errStaleChange || err == errAliasConflict {
+		fail(w, 409, err.Error())
+		return
+	}
+	if err != nil {
+		storageError(w, err)
+		return
+	}
+	publish()
+	reply(w, true)
+}
+
+// Hold writeMu throughout. Prepare and publish under mu, with SQL in between.
+func (s *Server) prepareGroups(change *groupChange) (map[int64]groupUpdate, func()) {
 	updates := map[int64]groupUpdate{}
-	merged := make(map[*homeLibrary][]int64)
+	merged := make(map[*homeLibrary]map[string][]int64)
 	for _, lib := range s.home {
-		group := lib.groups[in.Kind]
-		var lists [][]int64
-		for old := range names {
+		group := lib.groups[change.Kind]
+		lists := map[string][][]int64{}
+		for old, target := range change.Names {
 			if ids := group[old]; len(ids) > 0 {
-				lists = append(lists, ids)
+				lists[target] = append(lists[target], ids)
 			}
 		}
 		if len(lists) == 0 {
@@ -196,56 +224,48 @@ func (s *Server) renameGroup(w http.ResponseWriter, r *http.Request) {
 		}
 		// Several selected authors or formats can refer to the same work.
 		seen := make(map[string]bool)
-		for _, ids := range lists {
-			for _, first := range ids {
-				work := workPath(s.books[first])
-				if seen[work] {
-					continue
-				}
-				seen[work] = true
-				for _, id := range lib.editions[work] {
-					book := s.books[id]
-					coauthor := target && in.Kind == "authors" && slices.ContainsFunc(book.Authors, func(a string) bool {
-						return strings.TrimSpace(a) == in.Name
-					})
-					if sources := book.renameMetadata(in.Kind, names); len(sources) != 0 {
-						updates[id] = groupUpdate{book, sources, coauthor}
+		merged[lib] = make(map[string][]int64)
+		for target, parts := range lists {
+			for _, ids := range parts {
+				for _, first := range ids {
+					work := workPath(s.books[first])
+					if seen[work] {
+						continue
+					}
+					seen[work] = true
+					for _, id := range lib.editions[work] {
+						book := s.books[id]
+						if sources := book.renameMetadata(change.Kind, change.Names); len(sources) != 0 {
+							updates[id] = groupUpdate{s.books[id], book, sources}
+						}
 					}
 				}
 			}
+			if existing := group[target]; len(existing) > 0 {
+				parts = append(parts, existing)
+			}
+			merged[lib][target] = parts[0]
+			if len(parts) > 1 {
+				merged[lib][target] = s.sortedWorks(slices.Concat(parts...))
+			}
 		}
-		if existing := group[in.Name]; len(existing) > 0 {
-			lists = append(lists, existing)
+		change.Count += len(seen)
+	}
+	return updates, func() {
+		for id, update := range updates {
+			s.books[id] = update.book
 		}
-		merged[lib] = lists[0]
-		if len(lists) > 1 {
-			merged[lib] = s.sortedWorks(slices.Concat(lists...))
+		for lib, targets := range merged {
+			group := lib.groups[change.Kind]
+			for target, ids := range targets {
+				group[target] = ids
+			}
+			for old := range change.Names {
+				delete(group, old)
+			}
 		}
+		delete(s.adminGroups, change.Kind)
 	}
-	if len(updates) == 0 {
-		fail(w, 404, "分类不存在，请刷新后重试")
-		return
-	}
-	// writeMu serializes scans and edits. Readers can still use the old index during the transaction.
-	s.mu.Unlock()
-	err := s.saveGroupRename(r, updates, in.Kind, in.Name)
-	s.mu.Lock()
-	if err != nil {
-		storageError(w, err)
-		return
-	}
-	for id, update := range updates {
-		s.books[id] = update.book
-	}
-	for lib, ids := range merged {
-		group := lib.groups[in.Kind]
-		group[in.Name] = ids
-		for old := range names {
-			delete(group, old)
-		}
-	}
-	delete(s.adminGroups, in.Kind)
-	reply(w, true)
 }
 
 // Return only source names actually present on this edition for scan corrections.
@@ -300,13 +320,30 @@ func (b *Book) renameMetadata(kind string, names map[string]string) []string {
 	return sources
 }
 
-func (s *Server) saveGroupRename(r *http.Request, updates map[int64]groupUpdate, kind, name string) error {
-	ctx := r.Context()
+func (s *Server) saveGroupRename(ctx context.Context, updates map[int64]groupUpdate, change groupChange) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := writeGroupRename(ctx, tx, updates, change); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeGroupRename(ctx context.Context, tx *sql.Tx, updates map[int64]groupUpdate, change groupChange) error {
+	kind := change.Kind
+	changeID, err := change.record(ctx, tx)
+	if err != nil {
+		return err
+	}
+	snapshot, err := tx.PrepareContext(ctx, `INSERT INTO metadata_change_items(change_id,book_id,before_value,after_value,mappings)
+ SELECT ?,?,?,?,json_group_object(original,name) FROM book_renames WHERE book_id=? AND kind=?`)
+	if err != nil {
+		return err
+	}
+	defer snapshot.Close()
 	save, err := tx.PrepareContext(ctx, `UPDATE books SET metadata=?,search_text=? WHERE id=?`)
 	if err != nil {
 		return err
@@ -331,13 +368,19 @@ func (s *Server) saveGroupRename(r *http.Request, updates map[int64]groupUpdate,
 		if err != nil {
 			return err
 		}
-		// Preserve an existing coauthor's own mapping before the two names coincide.
-		if update.coauthor {
-			if _, err := remember.ExecContext(ctx, id, kind, name); err != nil {
-				return err
+		if _, err := snapshot.ExecContext(ctx, changeID, id, fieldValue(update.before, kind), fieldValue(update.book, kind), id, kind); err != nil {
+			return err
+		}
+		for _, old := range update.sources {
+			name := change.Names[old]
+			if kind == "authors" && slices.ContainsFunc(update.before.Authors, func(a string) bool { return strings.TrimSpace(a) == name }) {
+				if _, err := remember.ExecContext(ctx, id, kind, name); err != nil {
+					return err
+				}
 			}
 		}
 		for _, old := range update.sources {
+			name := change.Names[old]
 			if _, err := remember.ExecContext(ctx, id, kind, old); err != nil {
 				return err
 			}
@@ -349,7 +392,7 @@ func (s *Server) saveGroupRename(r *http.Request, updates map[int64]groupUpdate,
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // Reapply only corrections to the same file and source value, never to new books.

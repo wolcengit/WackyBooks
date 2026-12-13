@@ -74,6 +74,7 @@ func (s State) pageSize() int {
 
 // Server 汇总 API 处理所需的状态、存储连接、会话和扫描索引。
 type Server struct {
+	aiWorker                     aiWorker
 	mu                           sync.Mutex
 	scanMu                       sync.Mutex
 	writeMu                      sync.Mutex // 数据库写入者先获取此锁，再获取 mu。
@@ -228,6 +229,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	w = response
 	w.Header().Set("X-Request-ID", requestID)
 	switch r.URL.Path {
+	case "/api/ai/config", "/api/ai/test", "/api/ai/jobs", "/api/ai/review", "/api/ai/aliases", "/api/ai/history":
+		operation = r.URL.Path
 	case "/api/session", "/api/login", "/api/logout", "/api/password", "/api/opds/keys",
 		"/api/oidc/login", "/api/oidc/callback", "/api/oidc", "/api/oidc/test",
 		"/api/ldap", "/api/ldap/test", "/api/users", "/api/users/access",
@@ -254,6 +257,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	waitStarted := time.Now()
 	switch r.Method + " " + r.URL.Path {
+	case "POST /api/ai/review", "POST /api/ai/history", "DELETE /api/ai/aliases":
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
 	case "POST /api/login", "GET /api/oidc/callback",
 		"POST /api/password", "POST /api/opds/keys", "DELETE /api/opds/keys", "POST /api/ldap", "POST /api/oidc",
 		"POST /api/users", "POST /api/users/access", "POST /api/settings",
@@ -297,6 +303,14 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if !authenticated {
 		fail(w, 401, "请先登录")
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/ai/") {
+		if !session.Admin {
+			fail(w, 403, "此操作需要管理员权限")
+			return
+		}
+		s.governance(w, r, session.Username)
 		return
 	}
 	switch r.URL.Path {
@@ -388,7 +402,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "GET /api/library/groups":
 		s.libraryGroups(w, r, session)
 	case "POST /api/library/groups", "DELETE /api/library/groups":
-		s.renameGroup(w, r)
+		s.renameGroup(w, r, session.Username)
 	case "GET /api/tasks":
 		s.backgroundTasks(w, r)
 	case "POST /api/settings":
@@ -449,6 +463,9 @@ func Run(addr, dir string) error {
 	s := &Server{db: db, state: state, sessions: map[string]Session{}, oidcFlows: map[string]oidcFlow{}}
 	if err := s.restoreBookIndex(); err != nil {
 		return fmt.Errorf("restore_index: %s", errorKind(err))
+	}
+	if err := s.startAI(); err != nil {
+		return fmt.Errorf("restore_ai: %s", errorKind(err))
 	}
 
 	mux := http.NewServeMux()

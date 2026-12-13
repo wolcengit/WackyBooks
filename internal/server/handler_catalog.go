@@ -55,6 +55,9 @@ func (s *Server) indexBookSet(books map[string]Book, libraryID int64) error {
 		}
 		books[key] = book
 	}
+	if err := cleanMetadata(tx, books); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -124,6 +127,17 @@ func (s *Server) restoreBookIndex() error {
 	}
 	for _, dirs := range s.directories {
 		slices.Sort(dirs)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := cleanMetadata(tx, s.books); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	s.rebuildHome(0)
 	return nil
