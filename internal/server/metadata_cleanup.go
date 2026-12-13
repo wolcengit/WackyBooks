@@ -34,8 +34,14 @@ func placeholderName(kind, value string) bool {
 	return false
 }
 
-// The caller owns the scan transaction or is restoring the index before serving requests.
 func cleanMetadata[K comparable](tx *sql.Tx, books map[K]Book) error {
+	return planCleanup(context.Background(), tx, books, func(updates map[int64]groupUpdate, change groupChange) error {
+		return writeGroupRename(context.Background(), tx, updates, change)
+	})
+}
+
+// Scans can prepare corrections in a read transaction and save their history at publication.
+func planCleanup[K comparable](ctx context.Context, tx *sql.Tx, books map[K]Book, save func(map[int64]groupUpdate, groupChange) error) error {
 	type work struct {
 		library int64
 		path    string
@@ -55,7 +61,7 @@ func cleanMetadata[K comparable](tx *sql.Tx, books map[K]Book) error {
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(`SELECT i.book_id,c.kind,i.before_value FROM metadata_change_items i
+		rows, err := tx.QueryContext(ctx, `SELECT i.book_id,c.kind,i.before_value FROM metadata_change_items i
  JOIN metadata_changes c ON c.id=i.change_id WHERE i.book_id IN (SELECT value FROM json_each(?))
  AND c.origin='cleanup' AND c.undone!=0`, string(raw))
 		if err != nil {
@@ -115,7 +121,7 @@ func cleanMetadata[K comparable](tx *sql.Tx, books map[K]Book) error {
 		for _, kind := range []string{"publishers", "authors", "series"} {
 			if b := batches[kind]; b != nil {
 				change := groupChange{Kind: kind, Actor: "系统", Cleanup: true, Names: b.names, Count: len(b.works)}
-				if err := writeGroupRename(context.Background(), tx, b.updates, change); err != nil {
+				if err := save(b.updates, change); err != nil {
 					return err
 				}
 			}
@@ -124,6 +130,9 @@ func cleanMetadata[K comparable](tx *sql.Tx, books map[K]Book) error {
 		return nil
 	}
 	for key, book := range books {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		match := placeholderName("publishers", book.Publisher) || placeholderName("series", book.Series)
 		for _, name := range book.Authors {
 			if match || placeholderName("authors", name) {

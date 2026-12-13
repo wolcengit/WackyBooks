@@ -41,7 +41,7 @@ func previewFile(w http.ResponseWriter, r *http.Request, f *os.File, format stri
 			fail(w, 422, "文本读取失败，请检查文件或切换编码。")
 		}
 		return true
-	case "pdf", "mp4", "webm":
+	case "pdf", "mp4", "webm", "chm":
 		return false
 	case "epub", "cbz":
 		if size <= 128<<20 {
@@ -127,7 +127,7 @@ func fitsImage(reader io.Reader, kind string, limit int64) bool {
 }
 
 var supportedFormats = strings.Fields(`
-	pdf mp4 webm epub txt mobi azw azw3 fb2 cbz md csv json jsonl yaml toml ini properties png jpg jpeg gif bmp webp
+	pdf mp4 webm epub txt mobi azw azw3 fb2 cbz chm md csv json jsonl yaml toml ini properties png jpg jpeg gif bmp webp
 	java c h cc cpp cxx hpp hh hxx cs go py pyi js mjs cjs jsx ts mts cts tsx rs
 	sh bash zsh sql html htm css
 `)

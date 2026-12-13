@@ -22,6 +22,30 @@ type groupSummary struct {
 
 var unknownGroup = map[string]string{"authors": "未知作者", "publishers": "未知出版社", "series": "未知系列"}
 
+func metadataKind(kind string) bool {
+	return kind == "titles" || unknownGroup[kind] != ""
+}
+
+// Build the high-cardinality name index only when an administrator requests it.
+func (s *Server) metadataGroup(lib *homeLibrary, kind string) map[string][]int64 {
+	if kind == "titles" && lib.groups[kind] == nil {
+		names := make(map[string][]int64)
+		for _, ids := range lib.editions {
+			for _, id := range ids {
+				book := s.books[id]
+				if name := strings.TrimSpace(book.DisplayName); name != "" && opdsMedia[book.Format] != "" {
+					list := names[name]
+					if len(list) == 0 || workPath(s.books[list[len(list)-1]]) != workPath(book) {
+						names[name] = append(list, id)
+					}
+				}
+			}
+		}
+		lib.groups[kind] = names
+	}
+	return lib.groups[kind]
+}
+
 // Aggregate the existing per-work browse index once per kind and scan.
 func (s *Server) groupSummaries(kind string) []groupSummary {
 	if items, ok := s.adminGroups[kind]; ok {
@@ -29,7 +53,7 @@ func (s *Server) groupSummaries(kind string) []groupSummary {
 	}
 	counts := make(map[string]int)
 	for _, lib := range s.home {
-		for name, ids := range lib.groups[kind] {
+		for name, ids := range s.metadataGroup(lib, kind) {
 			counts[name] += len(ids)
 		}
 	}
@@ -55,8 +79,22 @@ func (s *Server) libraryGroups(w http.ResponseWriter, r *http.Request, session S
 		s.adminTagPage(w, r, session, query)
 		return
 	}
-	if unknownGroup[kind] == "" {
+	if !metadataKind(kind) {
 		fail(w, 400, "无效的书目分类")
+		return
+	}
+	if kind == "titles" && p.Has("source") {
+		var ids []int64
+		for _, lib := range s.home {
+			ids = append(ids, s.metadataGroup(lib, kind)[p.Get("source")]...)
+		}
+		slices.Sort(ids)
+		page, pages, start, end := adminPage(p.Get("page"), len(ids))
+		works := make([]shelfBook, 0, end-start)
+		for _, id := range ids[start:end] {
+			works = append(works, compactBook(s.books[id]))
+		}
+		reply(w, map[string]any{"items": works, "page": page, "pages": pages, "total": len(ids)})
 		return
 	}
 	items := s.groupSummaries(kind)
@@ -83,11 +121,12 @@ func (s *Server) adminTagPage(w http.ResponseWriter, r *http.Request, session Se
 	page, pages, start, end := adminPage(r.URL.Query().Get("page"), total)
 	items := []groupSummary{}
 	var seen map[int64]bool
-	err := readRowsContext(r.Context(), s.db, `SELECT t.id,t.name,bt.book_id FROM (SELECT id,name`+from+`
+	err := readRowsContext(r.Context(), s.db, `SELECT t.id,t.name,bt.book_id,t.tracks FROM (SELECT id,name,
+ (SELECT count(*) FROM audio_tags x JOIN audio_tracks a ON a.id=x.track_id WHERE x.tag_id=tags.id AND a.active=1) AS tracks`+from+`
  ORDER BY name,id LIMIT ? OFFSET ?) t LEFT JOIN book_tags bt ON bt.tag_id=t.id ORDER BY t.name,t.id`, func(rows *sql.Rows) error {
 		var item groupSummary
 		var id sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.Name, &id); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &id, &item.Count); err != nil {
 			return err
 		}
 		if len(items) == 0 || items[len(items)-1].ID != item.ID {
@@ -119,6 +158,7 @@ type groupUpdate struct {
 func (s *Server) renameGroup(w http.ResponseWriter, r *http.Request, actor string) {
 	var in struct {
 		Kind, Old, Name string
+		BookID          int64
 		Names           []string
 		Merge           bool
 	}
@@ -130,8 +170,25 @@ func (s *Server) renameGroup(w http.ResponseWriter, r *http.Request, actor strin
 	if deleting {
 		in.Name = unknownGroup[in.Kind]
 	}
-	if unknownGroup[in.Kind] == "" || in.Name == "" || utf8.RuneCountInString(in.Name) > 200 || strings.ContainsFunc(in.Name, unicode.IsControl) {
+	if in.Kind == "titles" && (deleting || in.Merge || in.Names != nil) {
+		fail(w, 400, "书籍显示名称不支持合并或删除")
+		return
+	}
+	if !metadataKind(in.Kind) || in.Name == "" || utf8.RuneCountInString(in.Name) > 200 || strings.ContainsFunc(in.Name, unicode.IsControl) {
 		fail(w, 400, "请填写 1 到 200 个字符的有效名称")
+		return
+	}
+	if in.Kind == "titles" {
+		b, ok := s.books[in.BookID]
+		if !ok || opdsMedia[b.Format] == "" || in.Old == "" || strings.TrimSpace(b.DisplayName) != in.Old {
+			fail(w, 409, "书籍或显示名称已变化，请刷新后重试")
+			return
+		}
+		if in.Name == in.Old {
+			reply(w, true)
+			return
+		}
+		s.applyGroups(w, r, groupChange{Kind: in.Kind, Names: map[string]string{in.Old: in.Name}, Actor: actor, BookID: in.BookID})
 		return
 	}
 	batch := in.Names != nil
@@ -209,6 +266,9 @@ func (s *Server) applyGroups(w http.ResponseWriter, r *http.Request, change grou
 
 // Hold writeMu throughout. Prepare and publish under mu, with SQL in between.
 func (s *Server) prepareGroups(change *groupChange) (map[int64]groupUpdate, func()) {
+	if change.Kind == "titles" {
+		return s.prepareTitles(change)
+	}
 	updates := map[int64]groupUpdate{}
 	merged := make(map[*homeLibrary]map[string][]int64)
 	for _, lib := range s.home {
@@ -268,6 +328,36 @@ func (s *Server) prepareGroups(change *groupChange) (map[int64]groupUpdate, func
 	}
 }
 
+// Manual edits target one work. AI review applies each source independently.
+func (s *Server) prepareTitles(change *groupChange) (map[int64]groupUpdate, func()) {
+	updates := map[int64]groupUpdate{}
+	books := map[int64]Book{}
+	apply := func(first int64) {
+		b := s.books[first]
+		change.Count++
+		for _, id := range s.home[b.Library].editions[workPath(b)] {
+			book := s.books[id]
+			if sources := book.renameMetadata("titles", change.Names); len(sources) != 0 {
+				updates[id] = groupUpdate{s.books[id], book, sources}
+				books[id] = book
+			}
+		}
+	}
+	if change.BookID != 0 {
+		apply(change.BookID)
+	} else {
+		for _, lib := range s.home {
+			group := s.metadataGroup(lib, "titles")
+			for name := range change.Names {
+				for _, id := range group[name] {
+					apply(id)
+				}
+			}
+		}
+	}
+	return updates, func() { s.publishMetadata("titles", books) }
+}
+
 // Return only source names actually present on this edition for scan corrections.
 func (b *Book) renameMetadata(kind string, names map[string]string) []string {
 	var sources []string
@@ -279,6 +369,13 @@ func (b *Book) renameMetadata(kind string, names map[string]string) []string {
 		return names[key]
 	}
 	switch kind {
+	case "titles":
+		b.setDefaultName()
+		if opdsMedia[b.Format] != "" {
+			if name := lookup(b.DisplayName); name != "" {
+				b.DisplayName = name
+			}
+		}
 	case "publishers":
 		if name := lookup(b.Publisher); name != "" {
 			b.Publisher = name
@@ -344,7 +441,7 @@ func writeGroupRename(ctx context.Context, tx *sql.Tx, updates map[int64]groupUp
 		return err
 	}
 	defer snapshot.Close()
-	save, err := tx.PrepareContext(ctx, `UPDATE books SET metadata=?,search_text=? WHERE id=?`)
+	save, err := tx.PrepareContext(ctx, `UPDATE books SET metadata=?,search_text=?,title=? WHERE id=?`)
 	if err != nil {
 		return err
 	}
@@ -388,7 +485,7 @@ func writeGroupRename(ctx context.Context, tx *sql.Tx, updates map[int64]groupUp
 				return err
 			}
 		}
-		if _, err := save.ExecContext(ctx, metadata, terms, id); err != nil {
+		if _, err := save.ExecContext(ctx, metadata, terms, strings.ToLower(update.book.displayTitle()), id); err != nil {
 			return err
 		}
 	}
@@ -396,9 +493,14 @@ func writeGroupRename(ctx context.Context, tx *sql.Tx, updates map[int64]groupUp
 }
 
 // Reapply only corrections to the same file and source value, never to new books.
-func applyBookRenames(tx *sql.Tx, books map[string]Book, libraryID int64) error {
-	rows, err := tx.Query(`SELECT b.public_key,r.kind,r.original,r.name FROM book_renames r
- JOIN books b ON b.id=r.book_id WHERE ?=0 OR b.library_id=? ORDER BY r.book_id,r.kind`, libraryID, libraryID)
+func applyBookRenames(ctx context.Context, tx *sql.Tx, books map[string]Book, libraryID int64) error {
+	query := `SELECT b.public_key,r.kind,r.original,r.name FROM books b JOIN book_renames r ON b.id=r.book_id`
+	var args []any
+	if libraryID != 0 {
+		query += " WHERE b.library_id=?"
+		args = append(args, libraryID)
+	}
+	rows, err := tx.QueryContext(ctx, query+" ORDER BY b.id,r.kind", args...)
 	if err != nil {
 		return err
 	}

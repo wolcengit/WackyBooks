@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -59,9 +60,9 @@ type audioScan struct {
 	names     map[string]bool
 }
 
-func (s *Server) startAudioScan(lib Library) (*audioScan, error) {
+func (s *Server) startAudioScan(ctx context.Context, lib Library) (*audioScan, error) {
 	a := &audioScan{remaining: map[string]string{}}
-	err := readRows(s.db, `SELECT path,stamp FROM audio_tracks WHERE library_id=? AND active=1`, func(rows *sql.Rows) error {
+	err := readRowsContext(ctx, s.db, `SELECT path,stamp FROM audio_tracks WHERE library_id=? AND active=1`, func(rows *sql.Rows) error {
 		var path, stamp string
 		if err := rows.Scan(&path, &stamp); err != nil {
 			return err
@@ -298,28 +299,42 @@ func (a *audioScan) add(lib Library, rel string, info os.FileInfo, sidecars map[
 	a.changed = append(a.changed, e)
 }
 
-func (a *audioScan) commit(tx *sql.Tx, id int64) error {
-	if len(a.remaining)+len(a.changed) == 0 {
-		return nil
+const audioColumns = "library_id,path,stamp,kind,title,artist,album,genre,folder,disc,track,sort_key,search_text,modified,cover,artwork"
+
+func (a *audioScan) stage(ctx context.Context, tx *sql.Tx, id int64) error {
+	if _, err := tx.ExecContext(ctx, "CREATE TEMP TABLE scan_audio("+audioColumns+")"); err != nil {
+		return err
 	}
-	for path := range a.remaining {
-		if _, err := tx.Exec(`UPDATE audio_tracks SET active=0 WHERE library_id=? AND path=?`, id, path); err != nil {
-			return err
-		}
-	}
-	stmt, err := tx.Prepare(`INSERT INTO audio_tracks(library_id,path,stamp,kind,title,artist,album,genre,folder,disc,track,sort_key,search_text,modified,cover,artwork)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(library_id,path) DO UPDATE SET stamp=excluded.stamp,kind=excluded.kind,title=excluded.title,
- artist=excluded.artist,album=excluded.album,genre=excluded.genre,folder=excluded.folder,disc=excluded.disc,track=excluded.track,
- sort_key=excluded.sort_key,search_text=excluded.search_text,modified=excluded.modified,cover=excluded.cover,artwork=excluded.artwork,active=1`)
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO scan_audio VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, e := range a.changed {
 		terms := strings.ToLower(strings.Join([]string{e.Title, e.Album, e.Artist, e.Genre, e.path}, "\n"))
-		if _, err := stmt.Exec(id, e.path, e.stamp, e.kind, e.Title, e.Artist, e.Album, e.Genre, e.folder, e.Disc, e.Track, audioSortKey(e.path), terms, e.modified, e.cover, e.artwork); err != nil {
+		if _, err := stmt.ExecContext(ctx, id, e.path, e.stamp, e.kind, e.Title, e.Artist, e.Album, e.Genre, e.folder, e.Disc, e.Track, audioSortKey(e.path), terms, e.modified, e.cover, e.artwork); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (a *audioScan) commit(ctx context.Context, tx *sql.Tx, id int64) error {
+	if len(a.remaining) > 0 {
+		paths, err := json.Marshal(a.remaining)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE audio_tracks SET active=0 WHERE library_id=? AND path IN (SELECT key FROM json_each(?))`, id, string(paths)); err != nil {
+			return err
+		}
+	}
+	if len(a.changed) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO audio_tracks(`+audioColumns+`)
+ SELECT * FROM temp.scan_audio WHERE true ON CONFLICT(library_id,path) DO UPDATE SET stamp=excluded.stamp,kind=excluded.kind,title=excluded.title,
+ artist=excluded.artist,album=excluded.album,genre=excluded.genre,folder=excluded.folder,disc=excluded.disc,track=excluded.track,
+ sort_key=excluded.sort_key,search_text=excluded.search_text,modified=excluded.modified,cover=excluded.cover,artwork=excluded.artwork,active=1`)
+	return err
 }

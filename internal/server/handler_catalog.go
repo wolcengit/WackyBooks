@@ -14,69 +14,40 @@ import (
 	"time"
 )
 
-// indexBooks 在一个事务内更新扫描结果，并保留离线书籍的历史记录。
-func (s *Server) indexBooks(books map[string]Book) error {
-	return s.indexBookSet(books, 0, nil)
+func (book *Book) setDefaultName() bool {
+	if book.DisplayName != "" || opdsMedia[book.Format] == "" || book.Path == "" {
+		return false
+	}
+	book.DisplayName = path.Base(workPath(*book))
+	return true
 }
 
-// indexBookSet 按范围更新扫描结果，libraryID 为零时更新全部书库。
-func (s *Server) indexBookSet(books map[string]Book, libraryID int64, audio map[int64]*audioScan) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
+func (book Book) displayTitle() string {
+	if book.DisplayName != "" {
+		return book.DisplayName
 	}
-	defer tx.Rollback()
-	if libraryID == 0 {
-		_, err = tx.Exec(`UPDATE books SET active=0 WHERE active=1`)
-	} else {
-		_, err = tx.Exec(`UPDATE books SET active=0 WHERE active=1 AND library_id=?`, libraryID)
-	}
-	if err != nil {
-		return err
-	}
-	if err := applyBookRenames(tx, books, libraryID); err != nil {
-		return err
-	}
-	stmt, err := tx.Prepare(`INSERT INTO books (public_key,library_id,metadata,search_text,title,format,active)
- VALUES (?,?,?,?,?,?,1)
- ON CONFLICT(public_key) DO UPDATE SET library_id=excluded.library_id,metadata=excluded.metadata,search_text=excluded.search_text,
- title=excluded.title,format=excluded.format,active=1 RETURNING id`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-	for key, book := range books {
-		metadata, terms, err := book.indexFields()
-		if err != nil {
-			return err
-		}
-		if err = stmt.QueryRow(key, book.Library, metadata, terms, strings.ToLower(book.Title), book.Format).Scan(&book.ID); err != nil {
-			return err
-		}
-		books[key] = book
-	}
-	if err := cleanMetadata(tx, books); err != nil {
-		return err
-	}
-	for id, scan := range audio {
-		if err := scan.commit(tx, id); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return book.Title
+}
+
+func (book Book) indexMetadata() (string, error) {
+	metadata, err := json.Marshal(struct {
+		Metadata
+		DisplayName, Path, Format string
+		Added                     time.Time
+		Pages                     int
+	}{book.Metadata, book.DisplayName, book.Path, book.Format, book.Added, book.Pages})
+	return string(metadata), err
 }
 
 func (book Book) indexFields() (string, string, error) {
-	metadata, err := json.Marshal(struct {
-		Metadata
-		Path, Format string
-		Added        time.Time
-		Pages        int
-	}{book.Metadata, book.Path, book.Format, book.Added, book.Pages})
+	metadata, err := book.indexMetadata()
 	terms := []string{book.Title, book.Path, book.Publisher, book.Series, book.Format, book.Description, book.Language, book.Identifier, book.Date}
+	if book.DisplayName != "" && book.DisplayName != book.Title && !strings.Contains(book.Path, book.DisplayName) {
+		terms = append(terms, book.DisplayName)
+	}
 	terms = append(terms, book.Authors...)
 	terms = append(terms, book.Subjects...)
-	return string(metadata), strings.ToLower(strings.Join(terms, "\n")), err
+	return metadata, strings.ToLower(strings.Join(terms, "\n")), err
 }
 
 // 管理员可看全部书籍，普通读者仅能看获授权书库中的书籍。
@@ -119,7 +90,11 @@ func (s *Server) restoreBookIndex() error {
 	s.books = make(map[int64]Book, len(books))
 	s.directories = make(map[int64][]string)
 	seen := make(map[int64]map[string]bool)
+	var legacy []int64
 	for _, book := range books {
+		if book.setDefaultName() && book.DisplayName != book.Title {
+			legacy = append(legacy, book.ID)
+		}
 		book.root = roots[book.Library]
 		s.books[book.ID] = book
 		if seen[book.Library] == nil {
@@ -139,6 +114,13 @@ func (s *Server) restoreBookIndex() error {
 		return err
 	}
 	defer tx.Rollback()
+	// Older indexes sorted by embedded metadata. The original path is already searchable.
+	for _, id := range legacy {
+		name := s.books[id].DisplayName
+		if _, err := tx.Exec(`UPDATE books SET title=?,metadata=json_set(metadata,'$.DisplayName',?) WHERE id=?`, strings.ToLower(name), name, id); err != nil {
+			return err
+		}
+	}
 	if err := cleanMetadata(tx, s.books); err != nil {
 		return err
 	}
@@ -149,11 +131,27 @@ func (s *Server) restoreBookIndex() error {
 	return nil
 }
 
+func (task BackgroundTask) active() bool {
+	return task.Status == "queued" || task.Status == "running" || task.Status == "canceling" || task.Status == "committing"
+}
+
+func (s *Server) activeScans() []int64 {
+	s.taskMu.Lock()
+	defer s.taskMu.Unlock()
+	ids := []int64{}
+	for _, task := range s.tasks {
+		if task.active() {
+			ids = append(ids, task.LibraryID)
+		}
+	}
+	return ids
+}
+
 func (s *Server) scanInProgress() bool {
 	s.taskMu.Lock()
 	defer s.taskMu.Unlock()
 	for _, task := range s.tasks {
-		if task.Status == "queued" || task.Status == "running" {
+		if task.active() {
 			return true
 		}
 	}
@@ -163,6 +161,7 @@ func (s *Server) scanInProgress() bool {
 // shelfBook contains the fields used for grouping, cards, navigation and the reader.
 type shelfBook struct {
 	ID, Library                            int64
+	DisplayName                            string `json:",omitempty"`
 	Title, Path, Format, Publisher, Series string
 	Authors                                []string
 	Added                                  time.Time
@@ -247,10 +246,19 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 			slices.Sort(formats)
 			extra["formats"] = formats
 		case view == "favorites":
+			counts, e := s.favoriteTrackCounts(r.Context(), session)
+			if e != nil {
+				storageError(w, e)
+				return
+			}
 			pages := map[string]personalPage{}
 			ids := []int64{}
 			for name, list := range reader.Lists {
-				p := s.personalBooks(list, params.Get("list:"+name))
+				p, e := s.personalPage(r.Context(), session, list, params.Get("list:"+name), name, 0, counts[name])
+				if e != nil {
+					storageError(w, e)
+					return
+				}
 				pages[name] = p
 				ids = append(ids, p.IDs...)
 			}
@@ -280,7 +288,11 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 					storageError(w, err)
 					return
 				}
-				p := s.personalBooks(current.Books, params.Get("page"))
+				p, e := s.personalPage(r.Context(), session, current.Books, params.Get("page"), "", current.ID, 0)
+				if e != nil {
+					storageError(w, e)
+					return
+				}
 				extra["tagPage"] = p
 				extra["tagID"] = current.ID
 				items = s.expandEditions(p.IDs)
@@ -289,7 +301,7 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 			items, count = s.homeBooks(visible, reader.Reading)
 		}
 		books = items
-		if view != "meta" && view != "read" && view != "search" && view != "video" {
+		if view != "meta" && view != "search" {
 			if view != "favorites" {
 				data, e := s.listsFor(session, items)
 				if e != nil {
@@ -326,6 +338,9 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 			storageError(w, err)
 			return
 		}
+		for i := range items {
+			items[i].setDefaultName()
+		}
 		books = items
 	}
 	libraries := []Library{}
@@ -347,12 +362,16 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 		"booksPerPage": s.state.pageSize(), "tags": tags}
 	if view == "meta" && session.Admin {
 		counts := make(map[int64]int, len(libraries))
+		videos := make(map[int64]int, len(libraries))
 		for _, lib := range libraries {
 			if index := s.home[lib.ID]; index != nil {
-				counts[lib.ID] = len(index.editions)
+				counts[lib.ID] = index.bookCount
+				videos[lib.ID] = index.videoCount
 			}
 		}
 		result["libraryCounts"] = counts
+		result["videoCounts"] = videos
+		result["scanningLibraries"] = s.activeScans()
 	}
 	if view == "meta" && session.Admin && params.Has("audioCounts") {
 		audioCounts := map[int64]int{}
@@ -518,6 +537,7 @@ func (s *Server) searchBooks(w http.ResponseWriter, r *http.Request, session Ses
 	}
 	ids := make([]int64, len(books))
 	for i, b := range books {
+		books[i].setDefaultName()
 		ids[i] = b.ID
 	}
 	editions := s.expandEditions(ids)

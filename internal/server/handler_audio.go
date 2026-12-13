@@ -22,6 +22,7 @@ import (
 const audioAccess = ` a.active=1 AND (? OR a.library_id IN (SELECT g.library_id FROM grants g JOIN users u ON u.id=g.reader_id JOIN readers r ON r.id=u.id WHERE r.public_key=? AND u.disabled=0))`
 
 type audioItem struct {
+	Kind                                        string
 	ID, Library                                 int64
 	Title, Artist, Album, Genre, Folder, Format string
 	Disc, Track                                 int
@@ -111,6 +112,10 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 	q := r.URL.Query()
 	kind := q.Get("kind")
 	view := q.Get("view")
+	if view == "collections" {
+		s.audioCollections(w, r, session)
+		return
+	}
 	groups := map[string]string{"album": "a.album", "artist": "a.artist", "genre": "a.genre", "folder": "a.folder"}
 	if (kind != "music" && kind != "audiobook") || len(q.Get("q")) > 1024 || (groups[view] == "" && view != "tracks" && view != "new" && view != "recent") {
 		fail(w, 400, "音频查询无效")
@@ -193,7 +198,7 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 		query := `SELECT a.id,a.library_id,a.title,a.artist,a.album,a.genre,a.folder,a.path,a.disc,a.track,a.artwork<>'',coalesce(p.position,0),coalesce(p.duration,0)` + from + join + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
 		args = append([]any{session.readerID}, args...)
 		err = readRowsContext(ctx, s.db, query, func(rows *sql.Rows) error {
-			var t audioItem
+			t := audioItem{Kind: kind}
 			var path string
 			if err := rows.Scan(&t.ID, &t.Library, &t.Title, &t.Artist, &t.Album, &t.Genre, &t.Folder, &path, &t.Disc, &t.Track, &t.Cover, &t.Position, &t.Duration); err != nil {
 				return err

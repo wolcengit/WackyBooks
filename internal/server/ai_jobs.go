@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -118,7 +119,7 @@ func (s *Server) aiJobAction(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Action == "" {
 		in.Query = strings.TrimSpace(in.Query)
-		if unknownGroup[in.Kind] == "" || !slices.Contains([]string{"selected", "search", "all", "incremental"}, in.Scope) || in.Scope == "selected" && len(in.Names) == 0 || in.Scope == "search" && in.Query == "" {
+		if !metadataKind(in.Kind) || !slices.Contains([]string{"selected", "search", "all", "incremental"}, in.Scope) || in.Scope == "selected" && len(in.Names) == 0 || in.Scope == "search" && in.Query == "" {
 			fail(w, 400, "请选择有效的分类和处理范围")
 			return
 		}
@@ -255,6 +256,9 @@ func matchKey(kind, n string) string {
 
 // A sorted index supplies a bounded neighbourhood instead of comparing all pairs.
 func (s *Server) aiNames(job aiJob) ([]string, func(string) []string) {
+	if job.Kind == "titles" {
+		return s.aiTitleNames(job), func(string) []string { return nil }
+	}
 	s.mu.Lock()
 	all := map[string]bool{}
 	for _, lib := range s.home {
@@ -309,12 +313,37 @@ func (s *Server) aiNames(job aiJob) ([]string, func(string) []string) {
 	}
 }
 
+// A title is never a merge candidate for another title.
+func (s *Server) aiTitleNames(job aiJob) []string {
+	q := strings.ToLower(job.Query)
+	names := []string{}
+	if job.Scope == "selected" {
+		for _, name := range job.Names {
+			if name > job.Cursor && validGroupName(name) {
+				names = append(names, name)
+			}
+		}
+	} else {
+		s.mu.Lock()
+		for _, lib := range s.home {
+			for name := range s.metadataGroup(lib, "titles") {
+				if name > job.Cursor && validGroupName(name) && (q == "" || strings.Contains(strings.ToLower(name), q)) {
+					names = append(names, name)
+				}
+			}
+		}
+		s.mu.Unlock()
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // Call with s.mu held. A work can keep its ID while just one format changes attribution.
 func (s *Server) groupEvidence(kind, name string) (int, string) {
 	var ids []int64
 	count := 0
 	for _, lib := range s.home {
-		for _, first := range lib.groups[kind][name] {
+		for _, first := range s.metadataGroup(lib, kind)[name] {
 			count++
 			ids = append(ids, lib.editions[workPath(s.books[first])]...)
 		}
@@ -414,7 +443,7 @@ func (s *Server) runAIJob(ctx context.Context, cfg aiConfig, job aiJob) error {
 			}
 			alias := cached.alias
 			input := aiInput{n, count, candidates(n)}
-			data, _ := json.Marshal([]any{aiPrompt, job.Kind, input, evidence, cfg.Provider, cfg.BaseURL, cfg.Model, alias})
+			data, _ := json.Marshal([]any{promptFor(job.Kind), job.Kind, input, evidence, cfg.Provider, cfg.BaseURL, cfg.Model, alias})
 			fingerprint := fmt.Sprintf("%x", sha256.Sum256(data))
 			if job.Scope == "incremental" && fingerprint == cached.fingerprint {
 				continue
@@ -483,6 +512,8 @@ func (s *Server) analyzeBatch(ctx context.Context, cfg aiConfig, job aiJob, inpu
 	}
 }
 
+var contactSuffix = regexp.MustCompile(`(?i)^[\s_·|,，-]*[【（(\[]?\s*(?:微信[号號]?|(?:微信)?公[众眾][号號]|QQ群?|wechat|vx)\s*[:：]\s*[a-z0-9_-]{3,64}\s*[】）)\]]?$`)
+
 // Leave dependent renames for review so an automatic merge cannot cascade.
 func (job aiJob) automaticChanges(work []analysisItem, above *int) groupChange {
 	change := groupChange{Kind: job.Kind, Actor: fmt.Sprintf("任务 #%d", job.ID), Automatic: true, Names: map[string]string{}}
@@ -504,12 +535,20 @@ func (job aiJob) automaticChanges(work []analysisItem, above *int) groupChange {
 		if sources[target] || targets[source] || job.destinations[source] || job.applied[target] != "" {
 			continue
 		}
+		if job.Kind == "titles" {
+			suffix, ok := strings.CutPrefix(source, target)
+			if !ok || !contactSuffix.MatchString(suffix) || !strings.ContainsFunc(target, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+				continue
+			}
+		}
 		change.Names[source] = target
 	}
 	return change
 }
 
 func (s *Server) saveAnalysis(ctx context.Context, job aiJob, work []analysisItem, above *int) error {
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.mu.Lock()

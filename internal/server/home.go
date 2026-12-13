@@ -10,15 +10,16 @@ import (
 )
 
 func compactBook(b Book) shelfBook {
-	return shelfBook{ID: b.ID, Library: b.Library, Title: b.Title, Path: b.Path,
+	return shelfBook{ID: b.ID, Library: b.Library, Title: b.Title, DisplayName: b.DisplayName, Path: b.Path,
 		Format: b.Format, Publisher: b.Publisher, Series: b.Series, Authors: b.Authors, Added: b.Added}
 }
 
 type homeLibrary struct {
-	formats  map[string]bool
-	groups   map[string]map[string][]int64
-	editions map[string][]int64
-	added    []homeEntry
+	bookCount, videoCount int
+	formats               map[string]bool
+	groups                map[string]map[string][]int64
+	editions              map[string][]int64
+	added                 []homeEntry
 }
 
 type homeEntry struct {
@@ -76,20 +77,24 @@ func (s *Server) rebuildHome(libraryID int64) {
 		if libraryID != 0 && b.Library != libraryID {
 			continue
 		}
-		lib := s.home[b.Library]
-		if lib == nil {
-			lib = &homeLibrary{editions: make(map[string][]int64)}
-			s.home[b.Library] = lib
-		}
-		item := entry(b, b.Added)
-		lib.editions[item.work] = append(lib.editions[item.work], b.ID)
-		lib.added = topWorks(lib.added, item)
+		s.addHomeBook(b)
 	}
 	for id, lib := range s.home {
 		if libraryID == 0 || id == libraryID {
 			s.indexGroups(lib)
 		}
 	}
+}
+
+func (s *Server) addHomeBook(b Book) {
+	lib := s.home[b.Library]
+	if lib == nil {
+		lib = &homeLibrary{editions: make(map[string][]int64)}
+		s.home[b.Library] = lib
+	}
+	item := entry(b, b.Added)
+	lib.editions[item.work] = append(lib.editions[item.work], b.ID)
+	lib.added = topWorks(lib.added, item)
 }
 
 // Read through ties at the cutoff so topWorks can apply the same title ordering.

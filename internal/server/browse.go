@@ -16,7 +16,7 @@ func (s *Server) titleOrder() func(int64, int64) int {
 	c := collate.New(language.Chinese)
 	return func(a, b int64) int {
 		x, y := s.books[a], s.books[b]
-		if n := c.CompareString(x.Title, y.Title); n != 0 {
+		if n := c.CompareString(x.displayTitle(), y.displayTitle()); n != 0 {
 			return n
 		}
 		return cmp.Or(strings.Compare(x.Path, y.Path), cmp.Compare(a, b))
@@ -25,6 +25,7 @@ func (s *Server) titleOrder() func(int64, int64) int {
 
 // Each group stores one matching edition per work. Expand formats only after paging.
 func (s *Server) indexGroups(lib *homeLibrary) {
+	lib.bookCount, lib.videoCount = 0, 0
 	lib.formats = make(map[string]bool)
 	lib.groups = map[string]map[string][]int64{"authors": {}, "publishers": {}, "series": {}, "library": {}}
 	order := s.titleOrder()
@@ -50,8 +51,14 @@ func (s *Server) indexGroups(lib *homeLibrary) {
 				break
 			}
 		}
+		hasBook := false
 		for _, id := range ids {
 			b := s.books[id]
+			if b.Format == "mp4" || b.Format == "webm" {
+				lib.videoCount++
+			} else {
+				hasBook = true
+			}
 			lib.formats[b.Format] = true
 			add("publishers", cmp.Or(strings.TrimSpace(b.Publisher), "未知出版社"), id)
 			add("series", cmp.Or(strings.TrimSpace(b.Series), series), id)
@@ -66,6 +73,9 @@ func (s *Server) indexGroups(lib *homeLibrary) {
 				add("authors", "未知作者", id)
 			}
 		}
+		if hasBook {
+			lib.bookCount++
+		}
 	}
 	for _, groups := range lib.groups {
 		for _, ids := range groups {
@@ -75,9 +85,10 @@ func (s *Server) indexGroups(lib *homeLibrary) {
 }
 
 type personalPage struct {
-	IDs   []int64 `json:"ids"`
-	Page  int     `json:"page"`
-	Pages int     `json:"pages"`
+	Tracks []savedTrack `json:"tracks,omitempty"`
+	IDs    []int64      `json:"ids"`
+	Page   int          `json:"page"`
+	Pages  int          `json:"pages"`
 }
 
 // Sort in place, keeping the first matching edition of each work per library.
@@ -97,14 +108,14 @@ func (s *Server) sortedWorks(ids []int64) []int64 {
 }
 
 // Input IDs have already passed the reader's visibility checks.
-func (s *Server) personalBooks(ids []int64, requested string) personalPage {
+func (s *Server) personalBooks(ids []int64, requested string, tracks int) (personalPage, int) {
 	works := s.sortedWorks(slices.Clone(ids))
 	size := s.state.pageSize()
-	pages := max(1, (len(works)-1)/size+1)
+	pages := max(1, (len(works)+tracks-1)/size+1)
 	n, _ := strconv.Atoi(requested)
 	n = min(max(n, 1), pages)
 	start := (n - 1) * size
-	return personalPage{works[start:min(start+size, len(works))], n, pages}
+	return personalPage{IDs: works[min(start, len(works)):min(start+size, len(works))], Page: n, Pages: pages}, max(0, start-len(works))
 }
 
 func (s *Server) expandEditions(ids []int64) []shelfBook {

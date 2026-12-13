@@ -44,6 +44,7 @@ func TestLargePreview(t *testing.T) {
 func TestFileFormat(t *testing.T) {
 	formats := map[string]bool{
 		"book.PDF":      true,
+		"book.CHM":      true,
 		"movie.MP4":     true,
 		"movie.mp4":     true,
 		"movie.mov":     false,

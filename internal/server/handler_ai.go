@@ -51,7 +51,7 @@ func (s *Server) governance(w http.ResponseWriter, r *http.Request, actor string
 func (s *Server) aiPage(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Query()
 	kind := p.Get("kind")
-	if kind != "" && unknownGroup[kind] == "" {
+	if kind != "" && !metadataKind(kind) {
 		fail(w, 400, "无效的书目分类")
 		return
 	}
@@ -216,7 +216,7 @@ func (s *Server) reviewAI(w http.ResponseWriter, r *http.Request, actor string) 
 		if in.Target != "" {
 			target = strings.TrimSpace(in.Target)
 		}
-		if unknownGroup[kind] == "" || source == unknownGroup[kind] || source == target || !validGroupName(target) || change.Kind != "" && kind != change.Kind {
+		if !metadataKind(kind) || source == unknownGroup[kind] || source == target || !validGroupName(target) || change.Kind != "" && kind != change.Kind {
 			fail(w, 400, "请按同一分类审核，并填写不同于原名的有效目标")
 			return
 		}
@@ -235,6 +235,14 @@ func (s *Server) reviewAI(w http.ResponseWriter, r *http.Request, actor string) 
 		} else {
 			change.Suggestions = append(change.Suggestions, id)
 		}
+	}
+	if change.Kind == "titles" {
+		if len(keep) > 0 || change.Remember {
+			fail(w, 400, "书籍显示名称不支持合并或保存别名")
+			return
+		}
+		s.applyGroups(w, r, change)
+		return
 	}
 	// A retained name must break exactly one cycle, never an unrelated chain.
 	for _, source := range keep {

@@ -1,0 +1,147 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func (s *Server) indexBooks(books map[string]Book) error {
+	ctx := context.Background()
+	plan, err := s.prepareScan(ctx, books, 0)
+	if err != nil {
+		return err
+	}
+	return s.commitScan(ctx, plan, books, 0, nil, nil)
+}
+
+func TestLibraryMediaCountsAndSingleScanOnly(t *testing.T) {
+	s := aiFixture(t)
+	root := t.TempDir()
+	s.state.Libraries[0].Directory = root
+	s.state.Libraries[0].Formats = []string{"txt", "md", "mp4", "webm", "mp3"}
+	for _, name := range []string{"one.txt", "one.md", "one.mp4", "video.webm", "track.mp3"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("example"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.scanScope(1, &scanStats{logger: slog.Default()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		var counts struct{ LibraryCounts, AudioCounts, VideoCounts map[int64]int }
+		raw := aiRequest(t, s, "admin", "GET", "catalog?view=meta&audioCounts=1", nil, 200)
+		if json.Unmarshal([]byte(raw), &counts) != nil || counts.LibraryCounts[1] != 1 || counts.AudioCounts[1] != 1 || counts.VideoCounts[1] != 2 {
+			t.Fatal(raw)
+		}
+		if err := s.restoreBookIndex(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aiRequest(t, s, "admin", "POST", "scan", nil, 404)
+	aiRequest(t, s, "admin", "POST", "library/scan", map[string]int{"ID": 0}, 400)
+	aiRequest(t, s, "admin", "DELETE", "library", map[string]int{"ID": 1}, 200)
+	if len(s.tasks) != 0 {
+		t.Fatal("deleting a library enqueued a scan")
+	}
+}
+
+func TestCancelScanTasks(t *testing.T) {
+	s := aiFixture(t)
+	s.state.Libraries[0].Directory = t.TempDir()
+	s.state.Libraries = append(s.state.Libraries, Library{ID: 2, Directory: t.TempDir(), Name: "second"})
+	cancel := func(session string, id, status int) {
+		t.Helper()
+		aiRequest(t, s, session, "POST", "tasks", map[string]any{"Action": "cancel", "ID": id}, status)
+	}
+	wait := func(index int, status string) BackgroundTask {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			s.taskMu.Lock()
+			task := s.tasks[index]
+			s.taskMu.Unlock()
+			if task.Status == status {
+				return task
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("want %s, got %+v", status, task)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	// Hold the writer so the first scan is running and the second stays queued.
+	func() {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		aiRequest(t, s, "admin", "POST", "library/scan", map[string]int{"ID": 1}, 200)
+		wait(0, "running")
+		aiRequest(t, s, "admin", "POST", "library/scan", map[string]int{"ID": 1}, 409)
+		aiRequest(t, s, "admin", "POST", "library/scan", map[string]int{"ID": 2}, 200)
+		wait(1, "queued")
+		cancel("reader", 1, 403)
+		cancel("admin", 42, 404)
+		cancel("admin", 2, 200)
+		if task := wait(1, "canceled"); task.Started != nil || task.Finished == nil {
+			t.Fatal(task)
+		}
+		cancel("admin", 2, 409)
+		cancel("admin", 1, 200)
+		wait(0, "canceling")
+		if !s.scanInProgress() {
+			t.Fatal("cancellation not yet acknowledged")
+		}
+	}()
+	if task := wait(0, "canceled"); task.Error != "" || task.Finished == nil || task.Started == nil {
+		t.Fatal(task)
+	}
+	if s.scanInProgress() || s.completedScans != 0 {
+		t.Fatal("canceled scans must not count as completed")
+	}
+	cancel("admin", 1, 409)
+}
+
+func TestCanceledScanRollsBackIndex(t *testing.T) {
+	s := aiFixture(t)
+	root := t.TempDir()
+	s.state.Libraries[0].Directory = root
+	s.state.Libraries[0].Formats = []string{"txt", "mp3", "mp4"}
+	write := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte("example"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("original.txt")
+	if err := s.scanScope(1, &scanStats{logger: slog.Default()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "original.txt")); err != nil {
+		t.Fatal(err)
+	}
+	write("new.mp4")
+	write("new.mp3")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stats := scanStats{logger: slog.Default(), ctx: ctx, beforeCommit: func() error {
+		cancel()
+		return ctx.Err()
+	}}
+	if err := s.scanScope(1, &stats, nil); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if s.home[1].bookCount != 1 || s.home[1].videoCount != 0 {
+		t.Fatal("partial in-memory index")
+	}
+	if err := s.restoreBookIndex(); err != nil {
+		t.Fatal(err)
+	}
+	var tracks int
+	if err := s.db.QueryRow("SELECT count(*) FROM audio_tracks").Scan(&tracks); err != nil || tracks != 0 || len(s.books) != 1 || len(s.home[1].editions["original"]) != 1 {
+		t.Fatal("partial database index", err, tracks, s.books)
+	}
+}

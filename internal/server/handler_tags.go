@@ -46,9 +46,9 @@ func (s *Server) tagsFor(session Session, books []shelfBook) ([]tag, error) {
 
 func (s *Server) changeTag(w http.ResponseWriter, r *http.Request, session Session) {
 	var in struct {
-		Action, Name string
-		ID, Book     int64
-		Assigned     bool
+		Action, Name    string
+		ID, Book, Track int64
+		Assigned        bool
 	}
 	if !decode(w, r, &in) {
 		return
@@ -65,9 +65,8 @@ func (s *Server) changeTag(w http.ResponseWriter, r *http.Request, session Sessi
 		fail(w, 400, "标签操作无效")
 		return
 	}
-	if in.Action == "assign" || (in.Action == "create" && in.Book != 0) {
-		if _, ok := s.accessibleBook(session, in.Book); !ok {
-			fail(w, 404, "书籍不存在")
+	if in.Action == "assign" || (in.Action == "create" && (in.Book != 0 || in.Track != 0)) {
+		if !s.checkCollectionTarget(w, r, session, in.Book, in.Track, 404) {
 			return
 		}
 	}
@@ -96,17 +95,21 @@ func (s *Server) changeTag(w http.ResponseWriter, r *http.Request, session Sessi
 	switch in.Action {
 	case "create":
 		err = tx.QueryRow(`INSERT INTO tags (reader_id,name) VALUES (?,?) ON CONFLICT(reader_id,name) DO NOTHING RETURNING id`, readerID, in.Name).Scan(&in.ID)
-		if err == nil && in.Book != 0 {
-			_, err = tx.Exec(`INSERT INTO book_tags (tag_id,book_id) VALUES (?,?)`, in.ID, in.Book)
-		}
 	case "rename":
 		err = tx.QueryRow(`UPDATE OR IGNORE tags SET name=? WHERE id=? RETURNING id`, in.Name, in.ID).Scan(&in.ID)
 	case "delete":
 		_, err = tx.Exec(`DELETE FROM tags WHERE id=?`, in.ID)
-	case "assign":
-		if in.Assigned {
-			_, err = tx.Exec(`INSERT INTO book_tags (tag_id,book_id) VALUES (?,?) ON CONFLICT DO NOTHING`, in.ID, in.Book)
-		} else {
+	}
+	if err == nil && (in.Action == "assign" || in.Action == "create") {
+		add := in.Assigned || in.Action == "create"
+		switch {
+		case in.Track != 0 && add:
+			_, err = tx.Exec(`INSERT OR IGNORE INTO audio_tags(tag_id,track_id) VALUES (?,?)`, in.ID, in.Track)
+		case in.Track != 0:
+			_, err = tx.Exec(`DELETE FROM audio_tags WHERE tag_id=? AND track_id=?`, in.ID, in.Track)
+		case in.Book != 0 && add:
+			_, err = tx.Exec(`INSERT OR IGNORE INTO book_tags(tag_id,book_id) VALUES (?,?)`, in.ID, in.Book)
+		case in.Book != 0:
 			_, err = tx.Exec(`DELETE FROM book_tags WHERE tag_id=? AND book_id=?`, in.ID, in.Book)
 		}
 	}
@@ -121,7 +124,7 @@ func (s *Server) changeTag(w http.ResponseWriter, r *http.Request, session Sessi
 		storageError(w, err)
 		return
 	}
-	if r.URL.Query().Get("delta") == "1" {
+	if in.Track != 0 || r.URL.Query().Get("delta") == "1" {
 		reply(w, in)
 		return
 	}

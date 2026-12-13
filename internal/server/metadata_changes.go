@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -44,6 +45,7 @@ var errAliasConflict = errors.New("已有别名指向其他名称，请先删除
 
 type groupChange struct {
 	Kind, Actor string
+	BookID      int64
 	Names       map[string]string
 	Count       int
 	Suggestions []int64
@@ -55,6 +57,8 @@ type groupChange struct {
 
 func fieldValue(book Book, kind string) string {
 	switch kind {
+	case "titles":
+		return book.DisplayName
 	case "authors":
 		data, _ := json.Marshal(book.Authors)
 		return string(data)
@@ -168,6 +172,8 @@ func (s *Server) undoChange(ctx context.Context, id int64) error {
 			return errFieldChanged
 		}
 		switch kind {
+		case "titles":
+			b.DisplayName = before
 		case "authors":
 			b.Authors = nil
 			if err = json.Unmarshal([]byte(before), &b.Authors); err != nil {
@@ -182,7 +188,7 @@ func (s *Server) undoChange(ctx context.Context, id int64) error {
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE books SET metadata=?,search_text=? WHERE id=?`, metadata, terms, bookID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE books SET metadata=?,search_text=?,title=? WHERE id=?`, metadata, terms, strings.ToLower(b.displayTitle()), bookID); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `DELETE FROM book_renames WHERE book_id=? AND kind=?`, bookID, kind); err != nil {
@@ -211,6 +217,11 @@ func (s *Server) undoChange(ctx context.Context, id int64) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.publishMetadata(kind, restored)
+	return nil
+}
+
+func (s *Server) publishMetadata(kind string, restored map[int64]Book) {
 	// Re-index just the affected works. Other works may have joined the same destination since the change.
 	affected := map[*homeLibrary]*homeLibrary{}
 	for _, b := range restored {
@@ -221,27 +232,65 @@ func (s *Server) undoChange(ctx context.Context, id int64) error {
 		}
 		affected[lib].editions[work] = slices.Clone(lib.editions[work])
 	}
-	for _, partial := range affected {
+	order := s.titleOrder()
+	for lib, partial := range affected {
 		s.indexGroups(partial)
+		s.metadataGroup(lib, kind)
+		s.metadataGroup(partial, kind)
+		// Locate old entries while the browse lists still have their original sort keys.
+		for field, names := range partial.groups {
+			if kind != "titles" && field != kind {
+				continue
+			}
+			groups := lib.groups[field]
+			for name, old := range names {
+				ids := groups[name]
+				if field == "titles" || len(old) > 100 {
+					ids = slices.DeleteFunc(ids, func(id int64) bool { return partial.editions[workPath(s.books[id])] != nil })
+				} else {
+					for _, id := range old {
+						if pos, ok := slices.BinarySearchFunc(ids, id, order); ok {
+							ids = slices.Delete(ids, pos, pos+1)
+						}
+					}
+				}
+				if len(ids) == 0 {
+					delete(groups, name)
+				} else {
+					groups[name] = ids
+				}
+			}
+		}
 	}
 	for id, b := range restored {
 		s.books[id] = b
 	}
 	for lib, partial := range affected {
-		groups := lib.groups[kind]
-		for name := range partial.groups[kind] {
-			ids := slices.DeleteFunc(slices.Clone(groups[name]), func(id int64) bool { return partial.editions[workPath(s.books[id])] != nil })
-			if len(ids) == 0 {
-				delete(groups, name)
-			} else {
-				groups[name] = ids
-			}
-		}
 		s.indexGroups(partial)
-		for name, ids := range partial.groups[kind] {
-			groups[name] = s.sortedWorks(slices.Concat(groups[name], ids))
+		s.metadataGroup(partial, kind)
+		for work, ids := range partial.editions {
+			lib.editions[work] = ids
+		}
+		for field, names := range partial.groups {
+			if kind != "titles" && field != kind {
+				continue
+			}
+			for name, ids := range names {
+				list := lib.groups[field][name]
+				if field == "titles" {
+					list = append(list, ids...)
+				} else if len(ids) > 100 {
+					list = append(list, ids...)
+					slices.SortFunc(list, order)
+				} else {
+					for _, id := range ids {
+						pos, _ := slices.BinarySearchFunc(list, id, order)
+						list = slices.Insert(list, pos, id)
+					}
+				}
+				lib.groups[field][name] = list
+			}
 		}
 	}
 	delete(s.adminGroups, kind)
-	return nil
 }

@@ -42,7 +42,7 @@ func TestAudioMigration(t *testing.T) {
 		t.Fatal(state.Libraries)
 	}
 	var v int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 12 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 13 {
 		t.Fatal(v, err)
 	}
 }

@@ -2,6 +2,7 @@ package server
 
 // 本文件定义应用状态、共享响应工具、API 路由和服务启动逻辑。
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -78,6 +79,7 @@ type Server struct {
 	aiWorker                     aiWorker
 	mu                           sync.Mutex
 	scanMu                       sync.Mutex
+	catalogMu                    sync.Mutex // 书库配置、书目修订和扫描发布，先于 writeMu 获取。
 	writeMu                      sync.Mutex // 数据库写入者先获取此锁，再获取 mu。
 	taskMu                       sync.Mutex
 	state                        State
@@ -95,6 +97,8 @@ type Server struct {
 
 type BackgroundTask struct {
 	ID             int64
+	LibraryID      int64
+	cancel         context.CancelFunc
 	Type           string
 	Library        string
 	CurrentLibrary string
@@ -141,21 +145,6 @@ func (s *Server) update(w http.ResponseWriter, change func(*State) error) bool {
 	if err == nil {
 		defer tx.Rollback()
 		err = writeSettings(tx, next)
-		if err == nil && len(next.Libraries) == len(s.state.Libraries) {
-			// Hide old formats immediately but retain IDs and progress across the rescan.
-			for i, lib := range next.Libraries {
-				old := s.state.Libraries[i]
-				if lib.ID != old.ID || (old.Kind == lib.Kind && slices.Equal(old.Formats, lib.Formats)) {
-					continue
-				}
-				if _, err = tx.Exec(`UPDATE books SET active=0 WHERE library_id=? AND active=1`, lib.ID); err != nil {
-					break
-				}
-				if _, err = tx.Exec(`UPDATE audio_tracks SET active=0 WHERE library_id=? AND active=1`, lib.ID); err != nil {
-					break
-				}
-			}
-		}
 		if err == nil {
 			err = tx.Commit()
 		}
@@ -250,7 +239,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/session", "/api/login", "/api/logout", "/api/password", "/api/opds/keys",
 		"/api/oidc/login", "/api/oidc/callback", "/api/oidc", "/api/oidc/test",
 		"/api/ldap", "/api/ldap/test", "/api/users", "/api/users/access",
-		"/api/library", "/api/library/scan", "/api/library/groups", "/api/directories", "/api/scan", "/api/scan/status",
+		"/api/library", "/api/library/scan", "/api/library/groups", "/api/directories", "/api/scan/status",
 		"/api/catalog", "/api/search", "/api/tasks", "/api/list", "/api/tags", "/api/reading", "/api/settings",
 		"/api/audio", "/api/audio/file", "/api/audio/cover", "/api/audio/progress":
 		operation = r.URL.Path
@@ -258,7 +247,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/book/") {
 			operation = "/api/book/"
 			switch action := r.PathValue("action"); action {
-			case "file", "download", "cover", "manifest", "chapters", "chapter":
+			case "file", "download", "cover", "manifest", "chapters", "chapter", "resource":
 				operation += action
 			}
 		}
@@ -273,6 +262,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	waitStarted := time.Now()
+	switch r.Method + " " + r.URL.Path {
+	case "POST /api/ai/review", "POST /api/ai/history", "POST /api/library", "DELETE /api/library",
+		"POST /api/library/groups", "DELETE /api/library/groups":
+		s.catalogMu.Lock()
+		defer s.catalogMu.Unlock()
+	}
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/ai/review", "POST /api/ai/history", "DELETE /api/ai/aliases":
 		s.writeMu.Lock()
@@ -331,7 +326,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/api/library", "/api/library/scan", "/api/library/groups", "/api/directories", "/api/scan", "/api/tasks", "/api/ldap", "/api/ldap/test", "/api/oidc", "/api/oidc/test", "/api/users", "/api/users/access", "/api/settings":
+	case "/api/library", "/api/library/scan", "/api/library/groups", "/api/directories", "/api/tasks", "/api/ldap", "/api/ldap/test", "/api/oidc", "/api/oidc/test", "/api/users", "/api/users/access", "/api/settings":
 		if !session.Admin {
 			fail(w, 403, "此操作需要管理员权限")
 			return
@@ -407,10 +402,11 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "GET /api/catalog":
 		s.catalog(w, r, session)
 	case "GET /api/scan/status":
-		reply(w, s.scanInProgress())
-	case "POST /api/scan":
-		s.enqueueScan(0, "扫描书库", requestID)
-		reply(w, true)
+		if session.Admin && r.URL.Query().Has("libraries") {
+			reply(w, s.activeScans())
+		} else {
+			reply(w, s.scanInProgress())
+		}
 	case "GET /api/search":
 		if r.Context().Err() != nil {
 			return
@@ -426,6 +422,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.renameGroup(w, r, session.Username)
 	case "GET /api/tasks":
 		s.backgroundTasks(w, r)
+	case "POST /api/tasks":
+		s.cancelScan(w, r)
 	case "POST /api/settings":
 		var settings struct{ BooksPerPage int }
 		if !decode(w, r, &settings) {

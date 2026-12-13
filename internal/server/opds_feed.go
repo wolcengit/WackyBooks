@@ -21,6 +21,7 @@ const (
 var opdsMedia = map[string]string{
 	"epub": "application/epub+zip", "pdf": "application/pdf", "txt": "text/plain",
 	"mobi": "application/x-mobipocket-ebook", "azw": "application/vnd.amazon.ebook", "azw3": "application/vnd.amazon.ebook",
+	"chm": "application/vnd.ms-htmlhelp",
 	"fb2": "application/x-fictionbook+xml", "cbz": "application/vnd.comicbook+zip", "md": "text/markdown",
 }
 
@@ -60,7 +61,7 @@ func (feed *opdsFeed) section(title, href, kind string) {
 func opdsPublication(b Book) opdsEntry {
 	id := strconv.FormatInt(b.ID, 10)
 	base := "/opds/book/" + id + "/"
-	entry := opdsEntry{ID: "urn:wackybooks:book:" + id, Title: b.Title, Updated: b.Added.UTC().Format(time.RFC3339), Publisher: b.Publisher, Language: b.Language, Summary: b.Description}
+	entry := opdsEntry{ID: "urn:wackybooks:book:" + id, Title: b.displayTitle(), Updated: b.Added.UTC().Format(time.RFC3339), Publisher: b.Publisher, Language: b.Language, Summary: b.Description}
 	for _, author := range b.Authors {
 		entry.Authors = append(entry.Authors, opdsAuthor{author})
 	}
@@ -149,7 +150,7 @@ func (s *Server) opdsCatalog(w http.ResponseWriter, r *http.Request, session Ses
 	default:
 		kind = opdsAcquisition
 		feed.Title = "全部图书"
-		sqlQuery := "SELECT b.id" + visibleBooks + ` AND b.format IN ('epub','pdf','txt','mobi','azw','azw3','fb2','cbz','md')`
+		sqlQuery := "SELECT b.id" + visibleBooks + ` AND b.format IN ('epub','pdf','txt','mobi','azw','azw3','fb2','cbz','chm','md')`
 		args := []any{session.Admin, session.readerID}
 		if params.Has("library") {
 			library, err := strconv.ParseInt(params.Get("library"), 10, 64)

@@ -39,8 +39,8 @@ CREATE TABLE lists (id INTEGER PRIMARY KEY, reader_id INTEGER NOT NULL REFERENCE
 CREATE TABLE favorites (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
     book_id INTEGER NOT NULL REFERENCES books(id), added_ms INTEGER, sequence INTEGER NOT NULL, UNIQUE(list_id, book_id));
 CREATE INDEX favorites_book ON favorites(book_id, list_id);
-` + tagSchema + opdsKeySchema + renameSchema + governanceSchema + audioSchema + `
-PRAGMA user_version=12;
+` + tagSchema + opdsKeySchema + renameSchema + governanceSchema + audioSchema + audioCollectionSchema + `
+PRAGMA user_version=13;
 `
 
 const renameSchema = `
@@ -121,7 +121,7 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 12:
+	case 13:
 		return nil
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
@@ -181,6 +181,11 @@ func initializeStorage(db *sql.DB) error {
 			}
 		}
 		if _, err := tx.Exec(audioSchema + `PRAGMA user_version=12;`); err != nil {
+			return err
+		}
+		fallthrough
+	case 12:
+		if _, err := tx.Exec(audioCollectionSchema + `PRAGMA user_version=13;`); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -312,6 +317,9 @@ func loadSettings(db *sql.DB) (State, error) {
 			return err
 		}
 		lib.Formats = normalizeLibraryFormats(strings.Split(formats, ","))
+		if lib.Kind == "books" && !slices.Contains(lib.Formats, "chm") {
+			lib.Formats = normalizeLibraryFormats(append(lib.Formats, "chm"))
+		}
 		state.Libraries = append(state.Libraries, lib)
 		return nil
 	}); err != nil {

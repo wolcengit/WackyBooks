@@ -107,7 +107,10 @@ func TestScanLibraryOnlyUpdatesSelectedLibrary(t *testing.T) {
 		sessions: map[string]Session{"admin": {Admin: true, Expires: time.Now().Add(time.Minute)}},
 	}
 	var reportedBook bool
-	if err := s.scanScope(0, &scanStats{logger: slog.Default()}, func(library, book string) {
+	if err := s.scanScope(second.ID, &scanStats{logger: slog.Default()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.scanScope(first.ID, &scanStats{logger: slog.Default()}, func(library, book string) {
 		if library == first.Name && book != "" {
 			reportedBook = true
 		}
@@ -223,6 +226,7 @@ func TestCatalogRespondsWhileScanWaitsForSQLiteWriter(t *testing.T) {
 	s := &Server{db: db, sessions: map[string]Session{
 		"admin": {Admin: true, Expires: time.Now().Add(time.Minute)},
 	}}
+	s.state.Libraries = []Library{{ID: 1, Directory: t.TempDir()}}
 	tx, err := db.Begin()
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +236,7 @@ func TestCatalogRespondsWhileScanWaitsForSQLiteWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	scanDone := make(chan error, 1)
-	go func() { scanDone <- s.scanScope(0, &scanStats{logger: slog.Default()}, nil) }()
+	go func() { scanDone <- s.scanScope(1, &scanStats{logger: slog.Default()}, nil) }()
 	defer func() {
 		tx.Rollback()
 		if err := <-scanDone; err != nil {

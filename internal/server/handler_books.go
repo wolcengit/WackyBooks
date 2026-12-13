@@ -35,6 +35,7 @@ type Metadata struct {
 // Book 是扫描后可展示和阅读的书籍记录，root 等字段仅供服务端使用。
 type Book struct {
 	Metadata
+	DisplayName            string
 	ID                     int64
 	Library                int64
 	Path, Format           string
@@ -56,7 +57,7 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 		case "video":
 			lib.Formats = []string{"mp4", "webm"}
 		case "books":
-			lib.Formats = []string{"azw", "azw3", "cbz", "epub", "fb2", "md", "mobi", "pdf", "txt"}
+			lib.Formats = []string{"azw", "azw3", "cbz", "chm", "epub", "fb2", "md", "mobi", "pdf", "txt"}
 		case "", "mixed":
 			lib.Kind = "mixed"
 		default:
@@ -130,7 +131,7 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 			if libraryIndex >= 0 {
 				libraryID = s.state.Libraries[libraryIndex].ID
 			}
-			if previousLibraryID != 0 {
+			if previousLibraryID != 0 && previousLibraryID != libraryID {
 				for id, book := range s.books {
 					if book.Library == previousLibraryID {
 						delete(s.books, id)
@@ -140,7 +141,9 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 				delete(s.home, previousLibraryID)
 				s.adminGroups = nil
 			}
-			s.enqueueScan(libraryID, "扫描书库", w.Header().Get("X-Request-ID"))
+			if libraryID > 0 {
+				s.enqueueScan(libraryID, "扫描书库", w.Header().Get("X-Request-ID"))
+			}
 		}
 		reply(w, true)
 	}
@@ -186,41 +189,106 @@ func (s *Server) rescanLibrary(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, errLibraryNotFound.Error())
 		return
 	}
+	if slices.Contains(s.activeScans(), in.ID) {
+		fail(w, 409, "该书库已有扫描任务，请在后台任务中查看")
+		return
+	}
 	s.enqueueScan(in.ID, "重扫书库", w.Header().Get("X-Request-ID"))
 	reply(w, true)
 }
 
 func (s *Server) enqueueScan(libraryID int64, label, requestID string) {
+	if libraryID <= 0 {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
 	s.taskMu.Lock()
 	s.taskID++
-	task := BackgroundTask{ID: s.taskID, Type: label, Status: "queued", Created: time.Now()}
-	var names []string
+	task := BackgroundTask{ID: s.taskID, LibraryID: libraryID, Type: label, Status: "queued", Created: time.Now(), cancel: cancel}
 	for _, library := range s.state.Libraries {
-		if libraryID == 0 || library.ID == libraryID {
-			names = append(names, library.Name)
+		if library.ID == libraryID {
+			task.Library = library.Name
+			break
 		}
 	}
-	task.Library = strings.Join(names, "、")
 	index := len(s.tasks)
 	s.tasks = append(s.tasks, task)
 	s.taskRevision++
 	s.taskMu.Unlock()
 	logger := slog.With("request_id", requestID, "task_id", task.ID)
 	logger.Info("scan", "library_id", libraryID, "status", "queued")
-	go s.runScanTask(index, task, libraryID, logger)
+	go s.runScanTask(ctx, index, task, logger)
 }
 
-func (s *Server) runScanTask(index int, task BackgroundTask, libraryID int64, logger *slog.Logger) {
+func (s *Server) cancelScan(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID     int64
+		Action string
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.ID <= 0 || in.Action != "cancel" {
+		fail(w, 400, "无效的任务操作")
+		return
+	}
+	s.taskMu.Lock()
+	index := slices.IndexFunc(s.tasks, func(task BackgroundTask) bool { return task.ID == in.ID })
+	if index < 0 {
+		s.taskMu.Unlock()
+		fail(w, 404, "任务不存在")
+		return
+	}
+	task := &s.tasks[index]
+	if task.cancel == nil || (task.Status != "queued" && task.Status != "running") {
+		s.taskMu.Unlock()
+		fail(w, 409, "任务正在取消、提交或已结束，请刷新任务列表")
+		return
+	}
+	task.cancel()
+	task.cancel = nil
+	if task.Status == "queued" {
+		now := time.Now()
+		task.Status, task.Finished = "canceled", &now
+	} else {
+		task.Status = "canceling"
+	}
+	s.taskRevision++
+	status := task.Status
+	s.taskMu.Unlock()
+	slog.Info("scan", "task_id", in.ID, "status", status)
+	reply(w, true)
+}
+
+func (s *Server) runScanTask(ctx context.Context, index int, task BackgroundTask, logger *slog.Logger) {
+	defer task.cancel()
+	libraryID := task.LibraryID
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
 	started := time.Now()
 	s.taskMu.Lock()
+	if ctx.Err() != nil {
+		s.taskMu.Unlock()
+		return
+	}
 	s.tasks[index].Status = "running"
 	s.taskRevision++
 	s.tasks[index].Started = &started
 	s.taskMu.Unlock()
 	logger.Info("scan", "library_id", libraryID, "status", "running", "queue_wait", started.Sub(task.Created).Round(time.Microsecond))
-	stats := scanStats{logger: logger}
+	stats := scanStats{logger: logger, ctx: ctx}
+	// Serialize the last cancellation check and the transition to an irreversible commit.
+	stats.beforeCommit = func() error {
+		s.taskMu.Lock()
+		defer s.taskMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.tasks[index].Status = "committing"
+		s.tasks[index].cancel = nil
+		s.taskRevision++
+		return nil
+	}
 	err := s.scanScope(libraryID, &stats, func(library, book string) {
 		s.taskMu.Lock()
 		s.tasks[index].CurrentLibrary = library
@@ -234,7 +302,10 @@ func (s *Server) runScanTask(index int, task BackgroundTask, libraryID int64, lo
 	s.taskRevision++
 	s.tasks[index].CurrentLibrary = ""
 	s.tasks[index].CurrentBook = ""
-	if err != nil {
+	s.tasks[index].cancel = nil
+	if ctx.Err() != nil {
+		s.tasks[index].Status = "canceled"
+	} else if err != nil {
 		s.tasks[index].Status = "failed"
 		s.tasks[index].Error = err.Error()
 	} else {
@@ -243,6 +314,10 @@ func (s *Server) runScanTask(index int, task BackgroundTask, libraryID int64, lo
 	}
 	s.taskMu.Unlock()
 	duration := finished.Sub(started).Round(time.Millisecond)
+	if ctx.Err() != nil {
+		logger.Info("scan", "library_id", libraryID, "status", "canceled", "duration", duration)
+		return
+	}
 	if err != nil {
 		logger.Error("scan", "library_id", libraryID, "status", "failed", "duration", duration, "cause", errorKind(err))
 		return
@@ -252,6 +327,8 @@ func (s *Server) runScanTask(index int, task BackgroundTask, libraryID int64, lo
 }
 
 type scanStats struct {
+	ctx                        context.Context
+	beforeCommit               func() error
 	logger                     *slog.Logger
 	indexed, total, walkErrors int
 	indexDuration              time.Duration
@@ -328,161 +405,174 @@ var (
 	errLibraryUnavailable = errors.New("书库目录不可用")
 )
 
-// scanScope 提取指定范围的书籍元数据并更新索引，libraryID 为零时扫描全部书库。
+// scanScope 仅提取指定书库的元数据，提交成功后替换该库的内存索引。
 func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(library, book string)) error {
-	s.mu.Lock()
-	libraries := slices.Clone(s.state.Libraries)
-	s.mu.Unlock()
-	if libraryID != 0 && !slices.ContainsFunc(libraries, func(lib Library) bool { return lib.ID == libraryID }) {
+	ctx := stats.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if libraryID <= 0 {
 		return errLibraryNotFound
 	}
+	s.mu.Lock()
+	i := slices.IndexFunc(s.state.Libraries, func(lib Library) bool { return lib.ID == libraryID })
+	if i < 0 {
+		s.mu.Unlock()
+		return errLibraryNotFound
+	}
+	lib := s.state.Libraries[i]
+	s.mu.Unlock()
 	books := map[string]Book{}
 	audio := map[int64]*audioScan{}
 	sidecars := map[string]bool{}
-	directories := map[int64][]string{}
-	for _, lib := range libraries {
-		if libraryID != 0 && lib.ID != libraryID {
-			continue
+	var directories []string
+	if progress != nil {
+		progress(lib.Name, "")
+	}
+	info, err := os.Stat(lib.Directory)
+	if err != nil || !info.IsDir() {
+		return errLibraryUnavailable
+	}
+	started := time.Now()
+	walkErrors := 0
+	rootUnavailable := false
+	if slices.ContainsFunc(lib.Formats, func(f string) bool { return audioMIME[f] != "" }) {
+		scan, err := s.startAudioScan(ctx, lib)
+		if err != nil {
+			return err
+		}
+		audio[lib.ID] = scan
+	}
+	filepath.WalkDir(lib.Directory, func(file string, d os.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return filepath.SkipAll
+		}
+		if err != nil {
+			walkErrors++
+			rootUnavailable = rootUnavailable || file == lib.Directory
+			return nil
+		}
+		if d.IsDir() {
+			if rel, err := filepath.Rel(lib.Directory, file); err == nil && rel != "." && lib.Kind != "music" && lib.Kind != "audiobook" {
+				directories = append(directories, filepath.ToSlash(rel))
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		format := fileFormat(file)
+		isAudio := audioMIME[format] != "" && audio[lib.ID] != nil
+		if !isAudio && !slices.Contains(supportedFormats, format) {
+			return nil
+		}
+		if len(lib.Formats) > 0 && !slices.Contains(lib.Formats, format) {
+			return nil
 		}
 		if progress != nil {
-			progress(lib.Name, "")
+			progress(lib.Name, strings.TrimSuffix(d.Name(), filepath.Ext(d.Name())))
 		}
-		if libraryID != 0 {
-			info, err := os.Stat(lib.Directory)
-			if err != nil || !info.IsDir() {
-				return errLibraryUnavailable
-			}
-		}
-		started := time.Now()
-		walkErrors := 0
-		rootUnavailable := false
-		candidatesBefore := len(books)
-		if slices.ContainsFunc(lib.Formats, func(f string) bool { return audioMIME[f] != "" }) {
-			scan, err := s.startAudioScan(lib)
-			if err != nil {
-				return err
-			}
-			audio[lib.ID] = scan
-		}
-		filepath.WalkDir(lib.Directory, func(file string, d os.DirEntry, err error) error {
-			if err != nil {
-				walkErrors++
-				rootUnavailable = rootUnavailable || file == lib.Directory
-				return nil
-			}
-			if d.IsDir() {
-				if rel, err := filepath.Rel(lib.Directory, file); err == nil && rel != "." && lib.Kind != "music" && lib.Kind != "audiobook" {
-					directories[lib.ID] = append(directories[lib.ID], filepath.ToSlash(rel))
-				}
-				return nil
-			}
-			if !d.Type().IsRegular() {
-				return nil
-			}
-			format := fileFormat(file)
-			isAudio := audioMIME[format] != "" && audio[lib.ID] != nil
-			if !isAudio && !slices.Contains(supportedFormats, format) {
-				return nil
-			}
-			if len(lib.Formats) > 0 && !slices.Contains(lib.Formats, format) {
-				return nil
-			}
-			if progress != nil {
-				progress(lib.Name, strings.TrimSuffix(d.Name(), filepath.Ext(d.Name())))
-			}
-			info, err := d.Info()
-			if err != nil {
-				walkErrors++
-				return nil
-			}
-			rel, err := filepath.Rel(lib.Directory, file)
-			if err != nil {
-				walkErrors++
-				return nil
-			}
-			base := strings.TrimSuffix(rel, filepath.Ext(rel))
-			if isAudio {
-				audio[lib.ID].add(lib, rel, info, sidecars)
-				return nil
-			}
-			b := Book{Library: lib.ID, Path: filepath.ToSlash(rel), Format: format, Added: info.ModTime(), root: lib.Directory}
-			b.Title = filepath.Base(base)
-			if format == "epub" {
-				b.loadEPUB()
-			}
-			if format == "pdf" {
-				b.loadPDF()
-			}
-			if root, err := os.OpenRoot(lib.Directory); err == nil {
-				if format != "json" {
-					if f, err := root.Open(base + ".json"); err == nil {
-						var override Metadata
-						if json.NewDecoder(io.LimitReader(f, 65536)).Decode(&override) == nil {
-							if override.Title != "" || override.Authors != nil || override.Publisher != "" || override.Series != "" || override.Subjects != nil ||
-								override.Description != "" || override.Language != "" || override.Identifier != "" || override.Date != "" {
-								sidecars[bookKey(lib.key, base+".json")] = true
-							}
-							if override.Title != "" {
-								b.Title = override.Title
-							}
-							if override.Authors != nil {
-								b.Authors = override.Authors
-							}
-							if override.Publisher != "" {
-								b.Publisher = override.Publisher
-							}
-							if override.Series != "" {
-								b.Series = override.Series
-							}
-							if override.Subjects != nil {
-								b.Subjects = override.Subjects
-							}
-							if override.Description != "" {
-								b.Description = override.Description
-							}
-							if override.Language != "" {
-								b.Language = override.Language
-							}
-							if override.Identifier != "" {
-								b.Identifier = override.Identifier
-							}
-							if override.Date != "" {
-								b.Date = override.Date
-							}
-						}
-						f.Close()
-					}
-				}
-				if !imageFormats[format] {
-					for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp"} {
-						if info, err := root.Stat(base + ext); err == nil && info.Mode().IsRegular() {
-							b.cover = base + ext
-							sidecars[bookKey(lib.key, b.cover)] = true
-							break
-						}
-					}
-				}
-				root.Close()
-			}
-			books[bookKey(lib.key, rel)] = b
+		info, err := d.Info()
+		if err != nil {
+			walkErrors++
 			return nil
-		})
-		if a := audio[lib.ID]; a != nil {
-			a.root.Close()
-			if walkErrors > 0 {
-				a.remaining = nil
+		}
+		rel, err := filepath.Rel(lib.Directory, file)
+		if err != nil {
+			walkErrors++
+			return nil
+		}
+		base := strings.TrimSuffix(rel, filepath.Ext(rel))
+		if isAudio {
+			audio[lib.ID].add(lib, rel, info, sidecars)
+			return nil
+		}
+		b := Book{Library: lib.ID, Path: filepath.ToSlash(rel), Format: format, Added: info.ModTime(), root: lib.Directory}
+		b.Title = filepath.Base(base)
+		if opdsMedia[format] != "" {
+			b.DisplayName = b.Title
+		}
+		if format == "epub" {
+			b.loadEPUB()
+		}
+		if format == "pdf" {
+			b.loadPDF()
+		}
+		if root, err := os.OpenRoot(lib.Directory); err == nil {
+			if format != "json" {
+				if f, err := root.Open(base + ".json"); err == nil {
+					var override Metadata
+					if json.NewDecoder(io.LimitReader(f, 65536)).Decode(&override) == nil {
+						if override.Title != "" || override.Authors != nil || override.Publisher != "" || override.Series != "" || override.Subjects != nil ||
+							override.Description != "" || override.Language != "" || override.Identifier != "" || override.Date != "" {
+							sidecars[bookKey(lib.key, base+".json")] = true
+						}
+						if override.Title != "" {
+							b.Title = override.Title
+						}
+						if override.Authors != nil {
+							b.Authors = override.Authors
+						}
+						if override.Publisher != "" {
+							b.Publisher = override.Publisher
+						}
+						if override.Series != "" {
+							b.Series = override.Series
+						}
+						if override.Subjects != nil {
+							b.Subjects = override.Subjects
+						}
+						if override.Description != "" {
+							b.Description = override.Description
+						}
+						if override.Language != "" {
+							b.Language = override.Language
+						}
+						if override.Identifier != "" {
+							b.Identifier = override.Identifier
+						}
+						if override.Date != "" {
+							b.Date = override.Date
+						}
+					}
+					f.Close()
+				}
 			}
-			stats.logger.Info("audio_scan", "library_id", lib.ID, "tracks", a.count, "changed", len(a.changed), "removed", len(a.remaining))
+			if !imageFormats[format] {
+				for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp"} {
+					if info, err := root.Stat(base + ext); err == nil && info.Mode().IsRegular() {
+						b.cover = base + ext
+						sidecars[bookKey(lib.key, b.cover)] = true
+						break
+					}
+				}
+			}
+			root.Close()
 		}
-		stats.walkErrors += walkErrors
-		level := slog.LevelDebug
+		books[bookKey(lib.key, rel)] = b
+		return nil
+	})
+	if a := audio[lib.ID]; a != nil {
+		a.root.Close()
 		if walkErrors > 0 {
-			level = slog.LevelWarn
+			a.remaining = nil
 		}
-		stats.logger.Log(context.Background(), level, "scan_walk", "library_id", lib.ID, "root_unavailable", rootUnavailable, "entries_with_errors", walkErrors, "candidate_books", len(books)-candidatesBefore, "directories", len(directories[lib.ID]), "duration", time.Since(started).Round(time.Microsecond))
-		if libraryID != 0 && rootUnavailable {
-			return errLibraryUnavailable
-		}
+		stats.logger.Info("audio_scan", "library_id", lib.ID, "tracks", a.count, "changed", len(a.changed), "removed", len(a.remaining))
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stats.walkErrors += walkErrors
+	level := slog.LevelDebug
+	if walkErrors > 0 {
+		level = slog.LevelWarn
+	}
+	stats.logger.Log(ctx, level, "scan_walk", "library_id", lib.ID, "root_unavailable", rootUnavailable, "entries_with_errors", walkErrors, "candidate_books", len(books), "directories", len(directories), "duration", time.Since(started).Round(time.Microsecond))
+	if rootUnavailable {
+		return errLibraryUnavailable
+	}
+	if walkErrors != 0 {
+		return errors.New("部分目录或文件无法读取，已保留上次扫描结果")
 	}
 	if progress != nil {
 		progress("", "")
@@ -490,65 +580,62 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 	for id := range sidecars {
 		delete(books, id)
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	// A library can be removed or replaced while its files are being read.
-	current := make(map[int64]Library, len(s.state.Libraries))
-	for _, lib := range s.state.Libraries {
-		current[lib.ID] = lib
-	}
+	current := slices.ContainsFunc(s.state.Libraries, func(now Library) bool {
+		return now.ID == libraryID && now.key == lib.key && now.Kind == lib.Kind && slices.Equal(now.Formats, lib.Formats)
+	})
 	s.mu.Unlock()
-	for _, lib := range libraries {
-		if now, exists := current[lib.ID]; exists && now.key == lib.key && now.Kind == lib.Kind && slices.Equal(now.Formats, lib.Formats) {
-			continue
-		}
-		if lib.ID == libraryID {
-			return errLibraryNotFound
-		}
-		delete(directories, lib.ID)
-		delete(audio, lib.ID)
-		delete(current, lib.ID)
-	}
-	for key, book := range books {
-		if _, exists := current[book.Library]; !exists {
-			delete(books, key)
-		}
+	if !current {
+		return errLibraryNotFound
 	}
 	indexStart := time.Now()
-	if err := s.indexBookSet(books, libraryID, audio); err != nil {
+	plan, err := s.prepareScan(ctx, books, libraryID)
+	if err != nil {
+		return err
+	}
+	plan.directories = directories
+	if err := s.commitScan(ctx, plan, books, libraryID, audio[libraryID], stats.beforeCommit); err != nil {
 		return err
 	}
 	stats.indexDuration = time.Since(indexStart).Round(time.Millisecond)
 	stats.indexed = len(books)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	defer func() { stats.total = len(s.books) }()
-	if libraryID == 0 {
+	stats.total = len(s.books)
+	return nil
+}
+
+// Called under mu after the SQLite transaction commits.
+func (s *Server) publishScan(plan *scanIndex, books map[string]Book, libraryID int64) {
+	if s.books == nil {
 		s.books = make(map[int64]Book, len(books))
-		for _, book := range books {
-			s.books[book.ID] = book
+	}
+	if s.home == nil {
+		s.home = make(map[int64]*homeLibrary)
+	}
+	for _, id := range plan.removed {
+		delete(s.books, id)
+	}
+	for _, key := range plan.changed {
+		book := books[key]
+		s.books[book.ID] = book
+	}
+	if plan.rebuild() {
+		if plan.home == nil {
+			delete(s.home, libraryID)
+		} else {
+			s.home[libraryID] = plan.home
 		}
-		s.directories = directories
-		s.rebuildHome(0)
-		return nil
+		s.adminGroups = nil
 	}
-	nextBooks := make(map[int64]Book, len(s.books)+len(books))
-	for id, book := range s.books {
-		if book.Library != libraryID {
-			nextBooks[id] = book
-		}
-	}
-	for _, book := range books {
-		nextBooks[book.ID] = book
-	}
-	s.books = nextBooks
-	s.rebuildHome(libraryID)
 	if s.directories == nil {
 		s.directories = make(map[int64][]string)
 	}
-	s.directories[libraryID] = directories[libraryID]
-	return nil
+	s.directories[libraryID] = plan.directories
 }
 
 func (b Book) open() (*os.File, error) {
@@ -840,6 +927,10 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 		fail(w, 404, "无法打开书籍")
 		return
 	}
+	if b.Format == "chm" && (action == "manifest" || action == "chapter" || action == "resource") {
+		serveCHM(w, r, b, f, info)
+		return
+	}
 	switch action {
 	case "download":
 		kind := "application/octet-stream"
@@ -859,6 +950,9 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 			w.Header().Set("Content-Type", "application/pdf")
 		case "epub":
 			w.Header().Set("Content-Type", "application/epub+zip")
+			w.Header().Set("Content-Disposition", "attachment")
+		case "chm":
+			w.Header().Set("Content-Type", opdsMedia["chm"])
 			w.Header().Set("Content-Disposition", "attachment")
 		case "mp4":
 			w.Header().Set("Content-Type", "video/mp4")

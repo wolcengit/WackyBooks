@@ -113,7 +113,7 @@ func (s *Server) readingFor(session Session, books []shelfBook) (map[int64]Readi
 func (s *Server) changeList(w http.ResponseWriter, r *http.Request, session Session) {
 	var in struct {
 		Name, Action string
-		Book         int64
+		Book, Track  int64
 	}
 	if !decode(w, r, &in) {
 		return
@@ -123,11 +123,8 @@ func (s *Server) changeList(w http.ResponseWriter, r *http.Request, session Sess
 		fail(w, 400, "收藏清单名称无效")
 		return
 	}
-	if in.Action == "toggle" {
-		if _, ok := s.accessibleBook(session, in.Book); !ok {
-			fail(w, 400, "书籍不存在")
-			return
-		}
+	if in.Action == "toggle" && !s.checkCollectionTarget(w, r, session, in.Book, in.Track, 400) {
+		return
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -173,6 +170,16 @@ func (s *Server) changeList(w http.ResponseWriter, r *http.Request, session Sess
 		if err != nil {
 			break
 		}
+		if in.Track != 0 {
+			result, err = tx.Exec(`DELETE FROM audio_favorites WHERE list_id=? AND track_id=?`, listID, in.Track)
+			if err == nil {
+				if removed, _ := result.RowsAffected(); removed == 0 {
+					added = true
+					_, err = tx.Exec(`INSERT INTO audio_favorites(list_id,track_id,added_ms) VALUES(?,?,?)`, listID, in.Track, time.Now().UnixMilli())
+				}
+			}
+			break
+		}
 		result, err = tx.Exec(`DELETE FROM favorites WHERE list_id=? AND book_id=?`, listID, in.Book)
 		if err == nil {
 			if removed, _ := result.RowsAffected(); removed == 0 {
@@ -192,7 +199,7 @@ func (s *Server) changeList(w http.ResponseWriter, r *http.Request, session Sess
 		storageError(w, err)
 		return
 	}
-	if r.URL.Query().Get("delta") == "1" {
+	if in.Track != 0 || r.URL.Query().Get("delta") == "1" {
 		reply(w, map[string]any{"name": in.Name, "added": added})
 		return
 	}

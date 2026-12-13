@@ -30,7 +30,7 @@ func TestOPDSCatalog(t *testing.T) {
 	}
 	s := Server{db: db, state: State{BooksPerPage: 1, Libraries: []Library{{ID: 1, Name: "A & B", Directory: root}, {ID: 2, Name: "Private"}}, Users: map[string]User{"owner": {Username: "reader", Source: "local", PasswordHash: passwordHash("test-pass", token()), LibraryIDs: []int64{1}}}}}
 	books := map[string]Book{
-		"one":   {Metadata: Metadata{Title: "A & <一>", Authors: []string{"张三"}, Publisher: "出版社", Description: "简介"}, Format: "epub", Library: 1, Path: "a.epub", Added: time.Now()},
+		"one":   {Metadata: Metadata{Title: "原始书名", Authors: []string{"张三"}, Publisher: "出版社", Description: "简介"}, DisplayName: "A & <一>", Format: "epub", Library: 1, Path: "a.epub", Added: time.Now()},
 		"two":   {Metadata: Metadata{Title: "B", Authors: []string{"张三"}}, Format: "pdf", Library: 1, Path: "b.pdf", Added: time.Now()},
 		"three": {Metadata: Metadata{Title: "Private", Authors: []string{"张三"}}, Format: "epub", Library: 2, Path: "c.epub", Added: time.Now()},
 		"image": {Metadata: Metadata{Title: "Image"}, Format: "jpg", Library: 1, Path: "img.jpg", Added: time.Now()},
@@ -101,7 +101,7 @@ func TestOPDSCatalog(t *testing.T) {
 		t.Fatal(entry)
 	}
 	second := feed(link(first.Links, "next"), 1)
-	if second.Entries[0].Title != "B" || link(second.Links, "previous") != "/opds/books?library=1" {
+	if second.Entries[0].Title != "b" || link(second.Links, "previous") != "/opds/books?library=1" {
 		t.Fatal(second)
 	}
 	download := link(entry.Links, "http://opds-spec.org/acquisition")
@@ -112,7 +112,7 @@ func TestOPDSCatalog(t *testing.T) {
 	if get(link(entry.Links, "http://opds-spec.org/image"), 200).Header().Get("Content-Type") != "image/png" {
 		t.Fatal("cover missing")
 	}
-	if feed("/opds/favorites", 1).Entries[0].Title != "B" {
+	if feed("/opds/favorites", 1).Entries[0].Title != "b" {
 		t.Fatal("wrong favorite")
 	}
 	search := get(link(catalog.Links, "search"), 200)
