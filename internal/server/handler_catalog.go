@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"path"
 	"slices"
@@ -146,6 +147,11 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 	paged := view == "authors" || view == "publishers" || view == "series" || view == "library"
 	light := view == "meta" || view == "read" || view == "search" || view == "favorites" || view == "tags" || paged
 	compact := view == "shelf" || view == "home" || light
+	if compact {
+		logFields(w, slog.String("view", view))
+	} else {
+		logFields(w, slog.String("view", "full"))
+	}
 	reader := ReaderData{Lists: map[string][]int64{}, FavoriteDates: map[string]map[int64]*time.Time{}}
 	var err error
 	tags := []tag{}
@@ -306,6 +312,7 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 	for key, value := range extra {
 		result[key] = value
 	}
+	logFields(w, slog.Int("libraries", len(libraries)), slog.Bool("scanning", scanning))
 	reply(w, result)
 }
 
@@ -407,6 +414,7 @@ func (s *Server) searchBooks(w http.ResponseWriter, r *http.Request, session Ses
 		ids[i] = b.ID
 	}
 	editions := s.expandEditions(ids)
+	logFields(w, slog.Int("offset", offset), slog.Int("results", len(books)), slog.Bool("more", more))
 	reader, err := s.listsFor(session, editions)
 	if err != nil {
 		storageError(w, err)

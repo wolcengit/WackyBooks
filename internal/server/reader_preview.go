@@ -37,6 +37,7 @@ func previewFile(w http.ResponseWriter, r *http.Request, f *os.File, format stri
 	switch format {
 	case "txt":
 		if err := serveTXT(w, r, f, size); err != nil {
+			logFailure(w, "text_decode", err)
 			fail(w, 422, "文本读取失败，请检查文件或切换编码。")
 		}
 		return true
@@ -46,6 +47,7 @@ func previewFile(w http.ResponseWriter, r *http.Request, f *os.File, format stri
 		if size <= 128<<20 {
 			z, err := archive(f)
 			if err != nil {
+				logFailure(w, "archive_open", err)
 				fail(w, 422, "压缩包损坏，无法预览。")
 				return true
 			}
@@ -53,6 +55,7 @@ func previewFile(w http.ResponseWriter, r *http.Request, f *os.File, format stri
 			if len(z.File) <= 20000 {
 				for _, entry := range z.File {
 					if entry.UncompressedSize64 > 64<<20 || entry.UncompressedSize64 > remaining {
+						logFailure(w, "archive_expansion_limit", nil)
 						fail(w, 413, "书籍解压后过大，请下载原文件阅读。")
 						return true
 					}
@@ -80,6 +83,7 @@ func previewFile(w http.ResponseWriter, r *http.Request, f *os.File, format stri
 		http.ServeContent(w, r, "preview.txt", time.Time{}, io.NewSectionReader(f, start, end-start))
 		return true
 	}
+	logFailure(w, "preview_limit", nil)
 	fail(w, 413, "书籍过大，无法在线预览，请下载原文件阅读。")
 	return true
 }

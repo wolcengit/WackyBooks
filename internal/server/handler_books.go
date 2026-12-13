@@ -9,7 +9,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -188,12 +188,12 @@ func (s *Server) enqueueScan(libraryID int64, label, requestID string) {
 	s.tasks = append(s.tasks, task)
 	s.taskRevision++
 	s.taskMu.Unlock()
-	log.Printf("scan request_id=%q task_id=%d library_id=%d status=queued", requestID, task.ID, libraryID)
-	go s.runScanTask(index, task, libraryID, requestID)
+	logger := slog.With("request_id", requestID, "task_id", task.ID)
+	logger.Info("scan", "library_id", libraryID, "status", "queued")
+	go s.runScanTask(index, task, libraryID, logger)
 }
 
-func (s *Server) runScanTask(index int, task BackgroundTask, libraryID int64, requestID string) {
-	taskID := task.ID
+func (s *Server) runScanTask(index int, task BackgroundTask, libraryID int64, logger *slog.Logger) {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
 	started := time.Now()
@@ -202,8 +202,9 @@ func (s *Server) runScanTask(index int, task BackgroundTask, libraryID int64, re
 	s.taskRevision++
 	s.tasks[index].Started = &started
 	s.taskMu.Unlock()
-	log.Printf("scan request_id=%q task_id=%d library_id=%d status=running queue_wait=%s", requestID, taskID, libraryID, started.Sub(task.Created).Round(time.Microsecond))
-	err := s.scanScope(libraryID, func(library, book string) {
+	logger.Info("scan", "library_id", libraryID, "status", "running", "queue_wait", started.Sub(task.Created).Round(time.Microsecond))
+	stats := scanStats{logger: logger}
+	err := s.scanScope(libraryID, &stats, func(library, book string) {
 		s.taskMu.Lock()
 		s.tasks[index].CurrentLibrary = library
 		s.tasks[index].CurrentBook = book
@@ -226,22 +227,16 @@ func (s *Server) runScanTask(index int, task BackgroundTask, libraryID int64, re
 	s.taskMu.Unlock()
 	duration := finished.Sub(started).Round(time.Millisecond)
 	if err != nil {
-		log.Printf("scan request_id=%q task_id=%d library_id=%d status=failed duration=%s error=%q", requestID, taskID, libraryID, duration, err.Error())
+		logger.Error("scan", "library_id", libraryID, "status", "failed", "duration", duration, "cause", errorKind(err))
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	bookCount := len(s.books)
-	if libraryID != 0 {
-		bookCount = 0
-		for _, book := range s.books {
-			if book.Library == libraryID {
-				bookCount++
-			}
-		}
-	}
-	log.Printf("scan request_id=%q task_id=%d library_id=%d status=completed duration=%s indexed_books=%d total_indexed_books=%d",
-		requestID, taskID, libraryID, duration, bookCount, len(s.books))
+	logger.Info("scan", "library_id", libraryID, "status", "completed", "duration", duration, "indexed_books", stats.indexed, "total_indexed_books", stats.total, "entries_with_errors", stats.walkErrors, "index_duration", stats.indexDuration)
+}
+
+type scanStats struct {
+	logger                     *slog.Logger
+	indexed, total, walkErrors int
+	indexDuration              time.Duration
 }
 
 type directoryOption struct {
@@ -316,7 +311,7 @@ var (
 )
 
 // scanScope 提取指定范围的书籍元数据并更新索引，libraryID 为零时扫描全部书库。
-func (s *Server) scanScope(libraryID int64, progress func(library, book string)) error {
+func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(library, book string)) error {
 	s.mu.Lock()
 	libraries := slices.Clone(s.state.Libraries)
 	s.mu.Unlock()
@@ -441,8 +436,12 @@ func (s *Server) scanScope(libraryID int64, progress func(library, book string))
 			books[bookKey(lib.key, rel)] = b
 			return nil
 		})
-		log.Printf("scan_walk library_id=%d root_unavailable=%t entries_with_errors=%d candidate_books=%d directories=%d duration=%s",
-			lib.ID, rootUnavailable, walkErrors, len(books)-candidatesBefore, len(directories[lib.ID]), time.Since(started).Round(time.Microsecond))
+		stats.walkErrors += walkErrors
+		level := slog.LevelDebug
+		if walkErrors > 0 {
+			level = slog.LevelWarn
+		}
+		stats.logger.Log(context.Background(), level, "scan_walk", "library_id", lib.ID, "root_unavailable", rootUnavailable, "entries_with_errors", walkErrors, "candidate_books", len(books)-candidatesBefore, "directories", len(directories[lib.ID]), "duration", time.Since(started).Round(time.Microsecond))
 		if libraryID != 0 && rootUnavailable {
 			return errLibraryUnavailable
 		}
@@ -477,11 +476,15 @@ func (s *Server) scanScope(libraryID int64, progress func(library, book string))
 			delete(books, key)
 		}
 	}
+	indexStart := time.Now()
 	if err := s.indexBookSet(books, libraryID); err != nil {
 		return err
 	}
+	stats.indexDuration = time.Since(indexStart).Round(time.Millisecond)
+	stats.indexed = len(books)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { stats.total = len(s.books) }()
 	if libraryID == 0 {
 		s.books = make(map[int64]Book, len(books))
 		for _, book := range books {
@@ -783,12 +786,14 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 	}
 	f, err := b.open()
 	if err != nil {
+		logFailure(w, "book_open", err)
 		fail(w, 404, "无法打开书籍")
 		return
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
+		logFailure(w, "book_stat", err)
 		fail(w, 404, "无法打开书籍")
 		return
 	}
@@ -798,6 +803,7 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(b.Path)}))
 		http.ServeContent(w, r, filepath.Base(b.Path), info.ModTime(), f)
 	case "file":
+		logFields(w, slog.Int64("file_bytes", info.Size()))
 		if r.URL.Query().Has("preview") && previewFile(w, r, f, b.Format, info.Size()) {
 			return
 		}
@@ -820,6 +826,7 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 		default:
 			if imageFormats[b.Format] {
 				if !serveImage(w, r, f, b, info) {
+					logFailure(w, "image_preview", nil)
 					fail(w, 422, "图片加载失败")
 				}
 				return
@@ -840,6 +847,15 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 				w.Header().Set("Content-Type", "image/png")
 				w.Write(data)
 				return
+			} else {
+				if ctx.Err() != nil {
+					err = ctx.Err()
+				}
+				if errors.Is(err, exec.ErrNotFound) {
+					logFields(w, slog.String("stage", "pdftoppm_missing"))
+				} else {
+					logFailure(w, "pdf_cover", err)
+				}
 			}
 		}
 		if b.epubCover != "" {

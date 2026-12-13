@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -106,7 +107,7 @@ func TestScanLibraryOnlyUpdatesSelectedLibrary(t *testing.T) {
 		sessions: map[string]Session{"admin": {Admin: true, Expires: time.Now().Add(time.Minute)}},
 	}
 	var reportedBook bool
-	if err := s.scanScope(0, func(library, book string) {
+	if err := s.scanScope(0, &scanStats{logger: slog.Default()}, func(library, book string) {
 		if library == first.Name && book != "" {
 			reportedBook = true
 		}
@@ -231,7 +232,7 @@ func TestCatalogRespondsWhileScanWaitsForSQLiteWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	scanDone := make(chan error, 1)
-	go func() { scanDone <- s.scanScope(0, nil) }()
+	go func() { scanDone <- s.scanScope(0, &scanStats{logger: slog.Default()}, nil) }()
 	defer func() {
 		tx.Rollback()
 		if err := <-scanDone; err != nil {

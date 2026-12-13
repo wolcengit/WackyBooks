@@ -163,6 +163,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	var idToken *oidc.IDToken
 	var claims map[string]any
+	stage := "oidc_discovery"
 	err = func() error {
 		s.mu.Unlock()
 		defer s.mu.Lock()
@@ -172,10 +173,12 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), oidcTimeout)
 		defer cancel()
+		stage = "oidc_exchange"
 		accessToken, err := oauthConfig.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(flow.verifier))
 		if err != nil {
 			return errors.New("OIDC 授权码验证失败")
 		}
+		stage = "oidc_verify"
 		rawIDToken, ok := accessToken.Extra("id_token").(string)
 		if !ok {
 			return errors.New("OIDC 响应缺少 ID Token")
@@ -184,9 +187,11 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		if err != nil || idToken.Nonce != flow.nonce || idToken.Subject == "" {
 			return errors.New("OIDC ID Token 验证失败")
 		}
+		stage = "oidc_claims"
 		return idToken.Claims(&claims)
 	}()
 	if err != nil {
+		logFailure(w, stage, nil)
 		fail(w, http.StatusUnauthorized, err.Error())
 		return
 	}

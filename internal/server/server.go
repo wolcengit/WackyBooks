@@ -8,7 +8,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"log"
+	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -150,13 +151,18 @@ func (s *Server) update(w http.ResponseWriter, change func(*State) error) bool {
 }
 
 func storageError(w http.ResponseWriter, err error) {
-	log.Print(err)
+	logFailure(w, "storage", err)
 	fail(w, 500, "无法读取或保存数据")
 }
 
 func reply(w http.ResponseWriter, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	json.NewEncoder(w).Encode(data)
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		if response, ok := w.(*statusResponseWriter); ok && response.writeErr == nil {
+			response.encodeFailed = true
+			logFailure(w, "encode_response", err)
+		}
+	}
 }
 func fail(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -178,8 +184,12 @@ var requestSequence atomic.Uint64
 
 type statusResponseWriter struct {
 	http.ResponseWriter
-	status int
-	bytes  int64
+	status       int
+	bytes        int64
+	fields       []slog.Attr
+	writeErr     error
+	encodeFailed bool
+	failure      bool
 }
 
 func (w *statusResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -199,6 +209,9 @@ func (w *statusResponseWriter) Write(data []byte) (int, error) {
 		w.status = http.StatusOK
 	}
 	n, err := w.ResponseWriter.Write(data)
+	if err != nil && w.writeErr == nil {
+		w.writeErr = err
+	}
 	w.bytes += int64(n)
 	return n, err
 }
@@ -231,12 +244,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	bookID, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	defer func() {
-		status := response.status
-		if status == 0 {
-			status = http.StatusOK
-		}
-		log.Printf("api request_id=%s method=%q operation=%q role=%s book_id=%d status=%d response_bytes=%d lock_wait=%s duration=%s",
-			requestID, r.Method, operation, role, bookID, status, response.bytes, lockWait.Round(time.Microsecond), time.Since(started).Round(time.Microsecond))
+		response.logRequest(r, operation, role, bookID, lockWait, time.Since(started))
 	}()
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("Sec-Fetch-Site") == "cross-site" {
@@ -402,6 +410,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 			s.mu.Unlock()
 			defer s.mu.Lock()
+			logFields(w, slog.Int64("library_id", book.Library), slog.String("format", book.Format))
 			serveBook(w, r, book)
 			return
 		}
@@ -411,22 +420,23 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 
 // Run initializes storage and serves the API and embedded frontend.
 func Run(addr, dir string) error {
+	started := time.Now()
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
+		return fmt.Errorf("create_data_dir: %s", errorKind(err))
 	}
 	db, err := openStorage(dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("open_storage: %s", errorKind(err))
 	}
 	defer db.Close()
 
 	state, err := loadSettings(db)
 	if err != nil {
-		return err
+		return fmt.Errorf("load_settings: %s", errorKind(err))
 	}
 	s := &Server{db: db, state: state, sessions: map[string]Session{}, oidcFlows: map[string]oidcFlow{}}
 	if err := s.restoreBookIndex(); err != nil {
-		return err
+		return fmt.Errorf("restore_index: %s", errorKind(err))
 	}
 
 	mux := http.NewServeMux()
@@ -434,7 +444,7 @@ func Run(addr, dir string) error {
 	mux.HandleFunc("/api/", s.api)
 	mux.Handle("/", webui.Handler())
 
-	log.Printf("WackyBooks http://%s", addr)
+	slog.Info("startup", "addr", addr, "libraries", len(state.Libraries), "indexed_books", len(s.books), "duration", time.Since(started).Round(time.Millisecond))
 	httpServer := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	return httpServer.ListenAndServe()
 }
