@@ -55,3 +55,26 @@ docker run -d --name wackybooks \
 ## 许可证
 
 WackyBooks 使用 [MIT 许可证](LICENSE)。随应用分发的第三方组件保留各自的[许可证声明](internal/webui/dist/vendor/readers/)。
+
+## MCP 服务
+
+支持 stdio 的 MCP 客户端可以分页浏览电子书、搜索书目和查看个人收藏。服务在客户端机器上运行，通过 OPDS 访问 WackyBooks，沿用设备密钥所属用户的书库权限。
+
+在客户端机器上安装 uv，获取本仓库中的 `mcp/books.py`。登录 WackyBooks，在「个人中心 → OPDS 设备密钥」创建专用密钥。对于使用 `mcpServers` 的客户端，可添加以下配置，替换脚本绝对路径、站点地址和密钥后重新连接。远程站点请使用 HTTPS。
+
+```json
+{
+  "mcpServers": {
+    "wackybooks": {
+      "command": "uv",
+      "args": ["run", "--script", "/absolute/path/to/WackyBooks/mcp/books.py"],
+      "env": {
+        "WACKYBOOKS_URL": "http://127.0.0.1:8080",
+        "WACKYBOOKS_OPDS_KEY": "<你的设备密钥>"
+      }
+    }
+  }
+}
+```
+
+首次启动时 uv 会安装脚本依赖。连接后可以让助手「搜索书名或作者中包含鲁迅的书」。
