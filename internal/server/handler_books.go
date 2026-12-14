@@ -187,8 +187,7 @@ func sameStrings(a, b []string) bool {
 	return slices.Equal(a, b)
 }
 
-// rescanLibrary 处理管理员发起的单书库重扫请求。
-func (s *Server) rescanLibrary(w http.ResponseWriter, r *http.Request) {
+func (s *Server) queueLibraryTask(w http.ResponseWriter, r *http.Request, label string) {
 	var in struct{ ID int64 }
 	if !decode(w, r, &in) {
 		return
@@ -202,10 +201,10 @@ func (s *Server) rescanLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if slices.Contains(s.activeScans(), in.ID) {
-		fail(w, 409, "该书库已有扫描任务，请在后台任务中查看")
+		fail(w, 409, "该书库已有任务，请在后台任务中查看")
 		return
 	}
-	s.enqueueScan(in.ID, "重扫书库", w.Header().Get("X-Request-ID"))
+	s.enqueueScan(in.ID, label, w.Header().Get("X-Request-ID"))
 	reply(w, true)
 }
 
@@ -301,7 +300,11 @@ func (s *Server) runScanTask(ctx context.Context, index int, task BackgroundTask
 		s.taskRevision++
 		return nil
 	}
-	err := s.scanScope(libraryID, &stats, func(library, book string) {
+	run := s.scanScope
+	if task.Type == availabilityTask {
+		run = s.checkAvailability
+	}
+	err := run(libraryID, &stats, func(library, book string) {
 		s.taskMu.Lock()
 		s.tasks[index].CurrentLibrary = library
 		s.tasks[index].CurrentBook = book
@@ -324,6 +327,9 @@ func (s *Server) runScanTask(ctx context.Context, index int, task BackgroundTask
 		s.tasks[index].Status = "failed"
 		s.tasks[index].Error = err.Error()
 	} else {
+		s.tasks[index].RemovedBooks = stats.removedBooks
+		s.tasks[index].RemovedDirectories = stats.removedDirectories
+		s.tasks[index].RemovedTracks = stats.removedTracks
 		s.tasks[index].Status = "completed"
 		s.completedScans++
 	}
@@ -338,17 +344,20 @@ func (s *Server) runScanTask(ctx context.Context, index int, task BackgroundTask
 		return
 	}
 	logger.Info("scan", "library_id", libraryID, "status", "completed", "duration", duration, "indexed_books", stats.indexed, "total_indexed_books", stats.total, "entries_with_errors", stats.walkErrors, "index_duration", stats.indexDuration)
-	s.afterScanAI()
+	if task.Type != availabilityTask {
+		s.afterScanAI()
+	}
 }
 
 type scanStats struct {
-	ctx                        context.Context
-	beforeCommit               func() error
-	logger                     *slog.Logger
-	fileIndex, fileTotal       int
-	filesCounted               bool
-	indexed, total, walkErrors int
-	indexDuration              time.Duration
+	ctx                                             context.Context
+	beforeCommit                                    func() error
+	logger                                          *slog.Logger
+	fileIndex, fileTotal                            int
+	filesCounted                                    bool
+	removedBooks, removedDirectories, removedTracks int
+	indexed, total, walkErrors                      int
+	indexDuration                                   time.Duration
 }
 
 type directoryOption struct {

@@ -96,21 +96,22 @@ type Server struct {
 }
 
 type BackgroundTask struct {
-	ID             int64
-	LibraryID      int64
-	cancel         context.CancelFunc
-	Type           string
-	Library        string
-	CurrentLibrary string
-	CurrentBook    string
-	FileIndex      int
-	FileTotal      int
-	FilesCounted   bool
-	Status         string
-	Error          string
-	Created        time.Time
-	Started        *time.Time
-	Finished       *time.Time
+	ID                                              int64
+	LibraryID                                       int64
+	cancel                                          context.CancelFunc
+	Type                                            string
+	Library                                         string
+	CurrentLibrary                                  string
+	CurrentBook                                     string
+	FileIndex                                       int
+	FileTotal                                       int
+	FilesCounted                                    bool
+	RemovedBooks, RemovedDirectories, RemovedTracks int
+	Status                                          string
+	Error                                           string
+	Created                                         time.Time
+	Started                                         *time.Time
+	Finished                                        *time.Time
 }
 
 func token() string     { return hex.EncodeToString(randBytes()) }
@@ -242,7 +243,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/session", "/api/login", "/api/logout", "/api/password", "/api/opds/keys",
 		"/api/oidc/login", "/api/oidc/callback", "/api/oidc", "/api/oidc/test",
 		"/api/ldap", "/api/ldap/test", "/api/users", "/api/users/access",
-		"/api/library", "/api/library/scan", "/api/library/groups", "/api/directories", "/api/scan/status",
+		"/api/library", "/api/library/scan", "/api/library/check", "/api/library/groups", "/api/directories", "/api/scan/status",
 		"/api/catalog", "/api/search", "/api/tasks", "/api/list", "/api/tags", "/api/reading", "/api/settings",
 		"/api/audio", "/api/audio/file", "/api/audio/cover", "/api/audio/progress":
 		operation = r.URL.Path
@@ -329,7 +330,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/api/library", "/api/library/scan", "/api/library/groups", "/api/directories", "/api/tasks", "/api/ldap", "/api/ldap/test", "/api/oidc", "/api/oidc/test", "/api/users", "/api/users/access", "/api/settings":
+	case "/api/library", "/api/library/scan", "/api/library/check", "/api/library/groups", "/api/directories", "/api/tasks", "/api/ldap", "/api/ldap/test", "/api/oidc", "/api/oidc/test", "/api/users", "/api/users/access", "/api/settings":
 		if !session.Admin {
 			fail(w, 403, "此操作需要管理员权限")
 			return
@@ -419,7 +420,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "POST /api/library", "DELETE /api/library":
 		s.library(w, r)
 	case "POST /api/library/scan":
-		s.rescanLibrary(w, r)
+		s.queueLibraryTask(w, r, "重扫书库")
+	case "POST /api/library/check":
+		s.queueLibraryTask(w, r, availabilityTask)
 	case "GET /api/library/groups":
 		s.libraryGroups(w, r, session)
 	case "POST /api/library/groups", "DELETE /api/library/groups":

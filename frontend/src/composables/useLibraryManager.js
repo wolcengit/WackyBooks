@@ -17,11 +17,11 @@ export function useLibraryManager({ api, task, notice, loadCatalog, watchScan },
 
   const directoryBrowser = ref(null), directoryBusy = ref(false), directoryError = ref('');
 
-  function scanLibrary(lib) {
+  function scanLibrary(lib, operation = 'scan') {
     return task(async () => {
-      await api('/api/library/scan', 'POST', { ID: lib.ID });
+      await api('/api/library/' + operation, 'POST', { ID: lib.ID });
       watchScan(lib.ID);
-      notice.value = '书库「' + lib.Name + '」扫描任务已加入后台队列';
+      notice.value = '书库「' + lib.Name + '」' + (operation === 'check' ? '可用性检查' : '扫描任务') + '已加入后台队列';
     });
   }
 

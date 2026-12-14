@@ -39,7 +39,8 @@ watch(pages, total => { page.value = Math.min(page.value, total); });
               <span v-else>…</span>
             </td>
             <td><div class="actions">
-              <button :disabled="busy || scanning(lib.ID)" @click="scanLibrary(lib)">{{ scanning(lib.ID) ? '扫描中' : '重扫' }}</button>
+              <button :disabled="busy || scanning(lib.ID)" @click="scanLibrary(lib)">{{ scanning(lib.ID) ? '任务进行中' : '重扫' }}</button>
+              <button :disabled="busy || scanning(lib.ID)" @click="scanLibrary(lib, 'check')">可用性检查</button>
               <button @click="editLibrary(lib)">编辑</button>
               <button class="danger" :disabled="busy" @click="deleteLibrary(lib)">删除</button>
             </div></td>

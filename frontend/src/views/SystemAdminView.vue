@@ -10,6 +10,12 @@ const {
 
 function scanDetail(task) {
   if (task.Error) return task.Error;
+  if (task.Type === '书库可用性检查') {
+    if (task.Status === 'completed') return `已清理 ${task.RemovedBooks} 条书目、${task.RemovedDirectories} 个目录、${task.RemovedTracks} 条音轨`;
+    if (task.Status === 'committing') return '正在提交检查结果';
+    if (task.Status === 'running') return task.CurrentBook ? '正在检查 ' + task.CurrentBook : '正在准备检查';
+    return '';
+  }
   if (task.Status === 'committing') return '正在提交扫描结果';
   if (task.Status !== 'running') return '';
   if (!task.FilesCounted) return '正在统计文件';

@@ -30,11 +30,11 @@ export function useAdmin({ api, task, notice, loadCatalog, scanPending, catalogL
   }
   function taskStatus(status) { return ({ queued: '等待中', running: '运行中', canceling: '取消中', canceled: '已取消', committing: '提交中', completed: '已完成', failed: '失败' })[status] || status; }
   function cancelScan(item) {
-    if (!confirm('取消书库「' + item.Library + '」的扫描任务？本次扫描结果将被丢弃。')) return;
+    if (!confirm('取消书库「' + item.Library + '」的「' + item.Type + '」任务？')) return;
     return task(async () => {
       try {
         await api('/api/tasks', 'POST', { Action: 'cancel', ID: item.ID });
-        notice.value = '已请求取消「' + item.Library + '」的扫描任务';
+        notice.value = '已请求取消「' + item.Library + '」的「' + item.Type + '」任务';
       } finally {
         if (page.value === 'admin') await loadTasks();
       }
