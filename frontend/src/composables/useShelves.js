@@ -131,7 +131,7 @@ export function useShelves({ catalog, browsePage }, { page, parts, library, expa
     browsePage(nextPage, catalog.value.browse?.groupPage, page.value === 'favorites' ? section.name : undefined);
   }
   function coverColor(item) {
-    const colors = ['#253e37','#572b43','#2e3f5e','#83552f','#44532e','#783c30'];
+    const colors = ['#335b52','#974a38','#344c61','#966c3b','#4d5140','#754257','#416473','#744236'];
     return colors[item.ID % colors.length];
   }
 

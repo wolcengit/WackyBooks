@@ -1,9 +1,11 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useStorage } from '@vueuse/core';
+import { zoomText } from '../lib/readerZoom.js';
 import { bookURL } from '../format.js';
 
 export function useReader({ api, catalog, signed, identity, notice }, { page, book }, audio) {
   const position = ref(0), progress = ref(null), pageCount = ref(null), textReader = ref(null);
-  const proseReader = ref(null), foliateReader = ref(null), pdfFrame = ref(null), imageHost = ref(null), imageSource = ref(null), videoSource = ref(null);
+  const proseReader = ref(null), foliateReader = ref(null), imageHost = ref(null), imageSource = ref(null), videoSource = ref(null);
   let readerView;
   const csvPageSize = 50;
   const csvRows = ref(null);
@@ -15,6 +17,11 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
   const csvPageRows = computed(() => csvRows.value?.slice(position.value * csvPageSize + 1, (position.value + 1) * csvPageSize + 1));
   const imageFormats = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'];
   const foliateFormats = ['mobi', 'azw', 'azw3', 'fb2', 'cbz'];
+  const paginatedBook = computed(() => foliateFormats.includes(book.value?.Format) || ['epub', 'txt'].includes(book.value?.Format));
+  const canZoom = computed(() => paginatedBook.value || ['md', 'chm'].includes(book.value?.Format));
+  const zoom = useStorage('wackybooks-reader-zoom', 100);
+  const applyZoom = doc => zoomText(doc, zoom.value);
+  watch(zoom, () => readerView?.relayout?.());
   const videoFormats = ['mp4', 'webm'];
   const compatibleVideo = ref(false), videoWarning = ref('');
 
@@ -61,21 +68,6 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
   function toggleImageFullscreen() {
     if (document.fullscreenElement === imageHost.value) void document.exitFullscreen();
     else void imageHost.value?.requestFullscreen().catch(error => { notice.value = error.message; });
-  }
-  function watchPdfErrors(event) {
-    const frame = pdfFrame.value;
-    const viewer = event.detail?.source;
-    if (!frame || viewer !== frame.contentWindow) return;
-    const app = viewer.PDFViewerApplication;
-    void app.initializedPromise.then(() => {
-      const showFailure = () => {
-        if (pdfFrame.value === frame) previewError.value = 'PDF 预览失败，文件可能已损坏。';
-      };
-      app.eventBus.on('documenterror', showFailure);
-      app.eventBus.on('pagerendered', ({ error }) => {
-        if (error) showFailure();
-      });
-    });
   }
   function textProgress() {
     const element = textReader.value;
@@ -223,8 +215,21 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
           await nextTick();
           if (generation !== readerGeneration) return;
           const view = await openFoliate(foliateReader.value, response, position.value,
-            (index, count, percent) => { if (generation === readerGeneration) { position.value = index; pageCount.value = count; progress.value = Math.round(percent * 100); } },
-            () => { if (generation === readerGeneration) previewError.value = '文件损坏，无法预览。'; }, controller.signal, item.Format);
+            (index, count, fraction) => {
+              if (generation !== readerGeneration) return;
+              const percent = Math.round(100 * (Number.isFinite(fraction) ? fraction : (index + 1) / count));
+              const changed = index !== position.value || percent !== progress.value;
+              position.value = index;
+              pageCount.value = count;
+              progress.value = percent;
+              if (changed && activeReading) savePosition(activeReading);
+            }, () => {
+              if (generation !== readerGeneration) return;
+              previewError.value = '章节加载失败，请重新打开书籍。';
+              pageCount.value = null;
+              readerView?.destroy();
+              readerView = undefined;
+            }, controller.signal, item.Format, applyZoom);
           if (generation !== readerGeneration) { view.destroy(); return; }
           readerView = view;
         } else if (['epub', 'txt'].includes(item.Format)) {
@@ -247,7 +252,7 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
               pageCount.value = count;
               progress.value = percent;
               if (changed && activeReading) savePosition(activeReading);
-            }, stopWithError);
+            }, stopWithError, applyZoom);
           if (generation !== readerGeneration) {
             view.destroy();
             return;
@@ -345,7 +350,6 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
   });
 
   const listeners = [
-    [document, 'webviewerloaded', watchPdfErrors],
     [window, 'focus', trackVisibility],
     [window, 'blur', trackVisibility],
     [window, 'pageshow', trackVisibility],
@@ -364,5 +368,5 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     if (activeReading) clearInterval(activeReading.timer);
   });
 
-  return { compatibleVideo, videoWarning, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, pdfFrame, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
+  return { zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
 }

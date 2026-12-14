@@ -1,0 +1,31 @@
+/* Keep native styles inside the vendored book and media viewers. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source("../");
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-background: var(--panel);
+  --color-foreground: var(--ink);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--on-accent);
+  --color-secondary: var(--active);
+  --color-secondary-foreground: var(--accent-dark);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--active);
+  --color-accent-foreground: var(--accent-dark);
+  --color-input: var(--line);
+  --color-ring: var(--accent);
+  --color-destructive: #b7463f;
+}
+
+@layer base {
+  [data-slot='button'], [data-slot='input'] {
+    font: inherit;
+    color: inherit;
+    border: 0 solid var(--line);
+    padding: 0;
+    background: transparent;
+  }
+  [data-slot='button'] { cursor: pointer; }
+}

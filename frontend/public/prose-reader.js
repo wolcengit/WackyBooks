@@ -28,7 +28,7 @@ async function chapterHTML(body, kind) {
   const doc = parser.parseFromString(kind === 'text/plain' ? '<pre></pre>' : text, 'text/html');
   if (kind === 'text/plain') {
     const pre = doc.querySelector('pre');
-    pre.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere';
+    pre.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;margin:0;font:1.125em/1.85 Georgia,"Songti SC","Noto Serif CJK SC","Source Han Serif SC",serif';
     pre.textContent = text;
   }
   for (const link of doc.querySelectorAll('link')) {
@@ -48,7 +48,7 @@ async function chapterHTML(body, kind) {
   return '<!doctype html>' + doc.documentElement.outerHTML;
 }
 
-export async function openProse(container, response, format, position, signal, onPosition, onError) {
+export async function openProse(container, response, format, position, signal, onPosition, onError, applyZoom) {
   const isEpub = format === 'epub';
   let archive;
   if (isEpub) {
@@ -64,7 +64,10 @@ export async function openProse(container, response, format, position, signal, o
   let reader;
   let updates;
   let navigation;
+  const theme = () => document.documentElement.classList.contains('dark') ? 'night' : 'bright';
+  const themeObserver = new MutationObserver(() => reader.settings.update({ theme: theme() }));
   function destroy() {
+    themeObserver.disconnect();
     updates?.unsubscribe();
     navigation?.unsubscribe();
     reader?.destroy();
@@ -87,6 +90,7 @@ export async function openProse(container, response, format, position, signal, o
     ensureRandomUUID();
     reader = createReader({
       manifest,
+      theme: theme(),
       target: isEpub ? { type: 'spineItem', value: Math.max(0, Math.min(position, manifest.spineItems.length - 1)) } : undefined,
       getResource: item => defer(async () => {
         const resourcePath = item.containerUri ?? decodeURIComponent(item.href.replace(/^file:\/\//, '').split(/[?#]/, 1)[0]);
@@ -105,11 +109,25 @@ export async function openProse(container, response, format, position, signal, o
     const ready = firstValueFrom(reader.navigation.readingPosition$.pipe(
       filter(value => value.status !== 'pending'), timeout(15000),
     ));
+    const fixed = manifest.spineItems.every(item => (item.renditionLayout ?? manifest.renditionLayout) === 'pre-paginated');
+    container.classList.toggle('fixed-pages', fixed);
+    reader.hookManager.register('item.onBeforeLayout', ({ item }) => {
+      const spineItem = reader.spineItemsManager.get(item.id);
+      if (spineItem?.renditionLayout === 'reflowable') {
+        applyZoom(spineItem.renderer.getDocumentFrame()?.contentDocument);
+      }
+    });
     reader.mount(container);
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     if ((await ready).status === 'error') throw new Error(isEpub ? 'EPUB 章节无法加载。' : 'TXT 内容无法加载。');
     signal.throwIfAborted();
     if (!isEpub && position > 0) {
-      const last = Math.max(0, reader.pagination.state.begin.numberOfPagesInSpineItem - 1);
+      // The document can be ready while pagination still reports a single page.
+      const { begin } = await firstValueFrom(reader.pagination.state$.pipe(
+        filter(state => state.isSettled), timeout(15000),
+      ));
+      signal.throwIfAborted();
+      const last = Math.max(0, begin.numberOfPagesInSpineItem - 1);
       reader.navigation.goToPageOfSpineItem({ spineItemId: 0, pageIndex: Math.min(position, last) });
     }
     updates = reader.pagination.state$.subscribe(({ begin, isSettled }) => {
@@ -125,6 +143,7 @@ export async function openProse(container, response, format, position, signal, o
       if (value.status === 'error') onError();
     });
     return {
+      relayout: () => reader.layout(),
       turn(forward) {
         const right = forward !== (manifest.readingDirection === 'rtl');
         if (right) reader.navigation.turnRightOrBottom();

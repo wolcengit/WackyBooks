@@ -53,7 +53,7 @@ const { page, standalone, parts } = routing;
 </script>
 
 <template>
-  <AppHeader />
+  <AppHeader v-if="signed" />
   <p v-if="notice" class="notice" role="status">
     {{ notice }} <button @click="notice = ''" aria-label="关闭通知">×</button>
   </p>

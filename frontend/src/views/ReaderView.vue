@@ -1,19 +1,23 @@
 <script setup>
+import { ChevronLeft, ChevronRight, Minus, Plus } from '@lucide/vue';
+import { Button } from '@/components/ui/button';
+import { Progress } from '@/components/ui/progress';
 import { useAppContext } from '../context.js';
 import { durationLabel, bookURL } from '../format.js';
 import CsvTable from '../components/CsvTable.vue';
 import MediaActions from '../components/MediaActions.vue';
+import PdfReader from '../components/PdfReader.vue';
 
 const {
-  reader: { txtEncoding, detectedEncoding, chmReader, chmTitles, chmBody, followCHMLink, compatibleVideo, videoWarning },
+  reader: { zoom, canZoom, paginatedBook, txtEncoding, detectedEncoding, chmReader, chmTitles, chmBody, followCHMLink, compatibleVideo, videoWarning },
   session: { catalog, catalogLoading, catalogError, loadCatalog },
   routing: { book },
-  reader: { position, progress, pageCount, textReader, proseReader, foliateReader, pdfFrame, imageHost, imageSource, videoSource, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll },
+  reader: { position, progress, pageCount, textReader, proseReader, foliateReader, imageHost, imageSource, videoSource, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll },
 } = useAppContext();
 </script>
 
 <template>
-  <main class="reader">
+  <main class="reader" :style="canZoom ? { '--reader-zoom': zoom + '%' } : undefined">
     <div v-if="book" class="reader-tools">
       <MediaActions :item="book" compact />
       <label v-if="book.Format === 'mp4'"><input v-model="compatibleVideo" type="checkbox"> 兼容播放</label>
@@ -26,40 +30,47 @@ const {
         <option value="UTF-16BE">UTF-16 BE</option>
       </select>
       <div v-if="chmTitles.length" class="reader-pagination chm-pagination">
-        <button :disabled="previewBusy || position === 0" @click="turnProse(false)">← 上一章</button>
+        <Button variant="outline" size="sm" :disabled="previewBusy || position === 0" @click="turnProse(false)"><ChevronLeft />上一章</Button>
         <select :value="position" :disabled="previewBusy" aria-label="章节目录"
           @change="setPage(Number($event.target.value)); $event.target.value = position">
           <option v-for="(title, index) in chmTitles" :key="index" :value="index">{{ index + 1 }}. {{ title }}</option>
         </select>
-        <button :disabled="previewBusy || position + 1 >= pageCount" @click="turnProse(true)">下一章 →</button>
+        <Button variant="outline" size="sm" :disabled="previewBusy || position + 1 >= pageCount" @click="turnProse(true)">下一章<ChevronRight /></Button>
       </div>
       <div v-else-if="pageCount" class="reader-pagination">
-        <button @click="turnProse(false)">← 上一页</button>
-        <label>{{ book.Format==='epub' ? '章节' : '页码' }}
+        <Button variant="outline" size="sm" @click="turnProse(false)"><ChevronLeft />上一页</Button>
+        <label>{{ ['epub', 'mobi', 'azw', 'azw3', 'fb2'].includes(book.Format) ? '章节' : '页码' }}
           <input type="number" min="1" :max="pageCount" :value="position+1" @change="setPage($event.target.valueAsNumber-1); $event.target.value=position+1">
           <span>/ {{ pageCount }}</span>
         </label>
-        <button @click="turnProse(true)">下一页 →</button>
+        <Button variant="outline" size="sm" @click="turnProse(true)">下一页<ChevronRight /></Button>
+      </div>
+      <div v-if="canZoom && !previewError" class="reader-zoom" role="group" aria-label="阅读缩放">
+        <Button variant="ghost" size="icon-sm" aria-label="缩小" title="缩小" :disabled="previewBusy || zoom <= 50" @click="zoom -= 10"><Minus /></Button>
+        <Button variant="ghost" size="sm" class="zoom-reset" :disabled="previewBusy" title="恢复至 100%" :aria-label="'当前缩放 ' + zoom + '%，恢复至 100%'" @click="zoom = 100">{{ zoom }}%</Button>
+        <Button variant="ghost" size="icon-sm" aria-label="放大" title="放大" :disabled="previewBusy || zoom >= 200" @click="zoom += 10"><Plus /></Button>
       </div>
       <div v-if="csvPageCount" class="reader-pagination">
-        <button :disabled="position===0" @click="changeCsvPage(position-1)">← 上一页</button>
+        <Button variant="outline" size="sm" :disabled="position===0" @click="changeCsvPage(position-1)"><ChevronLeft />上一页</Button>
         <span role="status">第 {{ position+1 }} / {{ csvPageCount }} 页 · {{ csvRows.length-1 }} 行</span>
-        <button :disabled="position+1>=csvPageCount" @click="changeCsvPage(position+1)">下一页 →</button>
+        <Button variant="outline" size="sm" :disabled="position+1>=csvPageCount" @click="changeCsvPage(position+1)">下一页<ChevronRight /></Button>
       </div>
       <button v-if="imageReady" @click="toggleImageFullscreen">切换全屏</button>
       <div class="reader-status">
         <span v-if="progress!==null && book.Format!=='pdf'">进度 {{ progress }}%</span>
         <span v-if="['mp4','webm'].includes(book.Format)">已播放 {{ durationLabel(position * 1000) }}</span>
         <span v-else-if="catalog.reading[book.ID]">已读 {{ durationLabel(catalog.reading[book.ID].DurationMS) }}</span>
-        <a :href="bookURL(book,'download')" download>下载原文件</a>
       </div>
     </div>
+    <Progress v-if="progress != null && book?.Format !== 'pdf'" class="h-0.5 shrink-0 rounded-none" :model-value="progress" aria-label="阅读进度" />
     <p v-if="previewBusy" class="reader-message" role="status">正在读取文件…</p>
     <p v-if="previewError" class="reader-message preview-placeholder" role="alert">{{ previewError }}</p>
     <p v-else-if="videoWarning" class="reader-message" role="status">{{ videoWarning }}</p>
-    <iframe v-if="book?.Format==='pdf' && !previewError" ref="pdfFrame" title="PDF 阅读器" :src="'/vendor/pdfjs/web/viewer.html?file=' + encodeURIComponent(bookURL(book,'file'))"></iframe>
-    <div v-if="['mobi','azw','azw3','fb2','cbz'].includes(book?.Format) && !previewError" :key="book.ID" ref="foliateReader" class="foliate-reader" aria-label="电子书阅读器"></div>
-    <div v-if="['epub','txt'].includes(book?.Format) && !configPreview && !previewError" :key="book.ID" ref="proseReader" class="prose-reader" :aria-label="book.Format.toUpperCase() + ' 阅读器'"></div>
+    <PdfReader v-if="book?.Format === 'pdf'" :key="book.ID" :src="bookURL(book, 'file')" />
+    <div v-if="paginatedBook && !configPreview && !previewError" :key="book.ID" class="book-viewport">
+      <div v-if="['epub','txt'].includes(book.Format)" ref="proseReader" class="prose-reader" :aria-label="book.Format.toUpperCase() + ' 阅读器'"></div>
+      <div v-else ref="foliateReader" class="foliate-reader" aria-label="电子书阅读器"></div>
+    </div>
     <article v-if="markdownPreview" class="markdown-reader" v-html="markdownPreview"></article>
     <article v-if="book?.Format === 'chm'" ref="chmReader" class="markdown-reader chm-reader"
       aria-label="CHM 阅读器" :inert="previewBusy" @click="followCHMLink">

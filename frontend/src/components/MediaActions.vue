@@ -4,7 +4,7 @@ import { Star, Tag, RefreshCw } from '@lucide/vue';
 import { useAppContext } from '../context.js';
 import { link } from '../format.js';
 
-const props = defineProps({ item: { type: Object, required: true }, compact: Boolean });
+const props = defineProps({ item: { type: Object, required: true }, compact: Boolean, showTags: Boolean });
 const { favorites, tags, tracks } = useAppContext();
 const title = computed(() => props.item.DisplayName || props.item.Title);
 const favorite = computed(() => favorites.isFavorite(props.item));
@@ -28,7 +28,7 @@ watch(() => props.item.Kind && props.item.ID, (id, _, cleanup) => {
         </button>
       </template>
     </div>
-    <div v-if="!compact && labels.length" class="book-tags">
+    <div v-if="(!compact || showTags) && labels.length" class="book-tags">
       <a v-for="tag in labels" :key="tag.ID" :href="link('tags', tag.ID)" :title="tag.Name">{{ tag.Name }}</a>
     </div>
   </div>
@@ -38,7 +38,7 @@ watch(() => props.item.Kind && props.item.ID, (id, _, cleanup) => {
 .media-actions { margin-top: .4rem; min-width: 0; }
 .media-buttons { display: flex; gap: .3rem; flex-wrap: wrap; }
 .media-buttons button { flex: 1 0 auto; padding: .2rem; gap: .22rem; min-height: 2rem; border-radius: .4rem; font-size: .78rem; color: var(--accent-dark); }
-.media-buttons button[aria-pressed=true], .media-buttons .assigned { background: var(--active); border-color: #b6d3c3; }
+.media-buttons button[aria-pressed=true], .media-buttons .assigned { background: var(--active); border-color: var(--line); }
 .compact { margin: 0; flex: none; }
 .compact .media-buttons { gap: 2px; flex-wrap: nowrap; }
 .compact button { width: 34px; height: 34px; border-color: transparent; background: transparent; }

@@ -65,8 +65,8 @@ function toggleQueue() {
 .player { grid-auto-flow:column; grid-template-rows:auto auto; }
 .player:has(.error) { grid-template-rows:auto auto auto; }
 .tools select { font-size:13px; padding:4px 0; border:0; }
-.queue { position:absolute; bottom:100%; right:2%; width:min(410px,96%); background:white; box-shadow:var(--shadow-floating); max-height:50dvh; overflow:auto; padding:0 12px 12px; border:1px solid var(--line); border-radius:8px; }
-.queue .tools { position:sticky; top:0; padding:8px 0; background:white; justify-content:space-between; }
+.queue { position:absolute; bottom:100%; right:2%; width:min(410px,96%); background:var(--panel); box-shadow:var(--shadow-floating); max-height:50dvh; overflow:auto; padding:0 12px 12px; border:1px solid var(--line); border-radius:8px; }
+.queue .tools { position:sticky; top:0; padding:8px 0; background:var(--panel); justify-content:space-between; }
 .queue-row { display:flex; align-items:center; }
 .queue-row>button { flex:1; min-width:0; justify-content:flex-start; background:none; }
 .selected { background:var(--active); color:var(--accent-dark); }

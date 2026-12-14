@@ -1,39 +1,77 @@
 <script setup>
+import { ref, watch } from 'vue';
+import { onClickOutside, onKeyStroke } from '@vueuse/core';
+import { ArrowLeft, ChevronDown, Download, House, LogOut, Menu, Search, UserRound, Settings, Users, LibraryBig, Sparkles, X } from '@lucide/vue';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { useAppContext } from '../context.js';
 import { bookURL } from '../format.js';
+import ThemeButton from './ThemeButton.vue';
+import Brand from './Brand.vue';
+import LibrarySidebar from './LibrarySidebar.vue';
 
 const {
-  session: { signed, identity, admin, query, logout },
-  routing: { standalone, page, book, adminPage, account, adminNavigation, back, go },
+  session: { identity, admin, query, logout },
+  routing: { standalone, parts, page, book, adminPage, account, adminNavigation, back, go },
   searchState: { search },
 } = useAppContext();
+const adminIcons = { 'admin-libraries': LibraryBig, 'admin-users': Users, 'admin-ai': Sparkles, admin: Settings };
+const drawer = ref(null);
+const searchForm = ref(null);
+function closeMenus() {
+  if (account.value) account.value.open = false;
+  drawer.value?.close();
+}
+onClickOutside(account, () => { if (account.value) account.value.open = false; });
+onKeyStroke('Escape', closeMenus);
+onKeyStroke('/', event => {
+  if (!searchForm.value || event.ctrlKey || event.metaKey || event.altKey || event.target.closest('input, textarea, select, [contenteditable], dialog')) return;
+  event.preventDefault();
+  searchForm.value.querySelector('input').focus();
+});
+watch(parts, closeMenus);
 </script>
 
 <template>
-  <header class="top" :class="{ 'reader-header': signed && page==='read' }">
-    <template v-if="signed && standalone">
-      <button @click="back" class="back">← 返回</button>
-      <a class="button back" href="#home">首页</a>
+  <header class="top" :class="{ 'reader-header': page === 'read' }">
+    <template v-if="standalone">
+      <Button variant="outline" size="sm" @click="back"><ArrowLeft />返回</Button>
+      <Button variant="ghost" size="sm" as="a" href="#home" aria-label="首页"><House /><span class="max-sm:hidden">首页</span></Button>
+      <strong v-if="page==='read'" class="truncate">{{ book?.DisplayName || book?.Title }}</strong>
+      <strong v-else-if="adminPage || page==='profile'" class="truncate">{{ adminPage || '个人中心' }}</strong>
     </template>
-    <a v-else class="brand" href="#home"><span class="mark" aria-hidden="true"></span> WackyBooks</a>
-    <form v-if="signed && (!standalone || page==='search')" class="search" @submit.prevent="search">
-      <span class="search-icon" aria-hidden="true"></span>
-      <input type="search" v-model="query" placeholder="书名、作者、主题…" aria-label="搜索所有书籍" maxlength="240">
-      <button type="submit">超级搜索</button>
+    <template v-else>
+      <Button variant="ghost" size="icon" class="drawer-toggle" aria-label="打开导航" @click="drawer.showModal()"><Menu class="size-5" /></Button>
+      <Brand />
+      <dialog ref="drawer" class="drawer" aria-label="书架导航" @click.self="drawer.close()">
+        <div class="flex items-center justify-between p-4 pb-0">
+          <Brand @click="drawer.close()" />
+          <Button variant="ghost" size="icon" aria-label="关闭导航" @click="drawer.close()"><X class="size-5" /></Button>
+        </div>
+        <LibrarySidebar @navigate="drawer.close()" />
+      </dialog>
+    </template>
+    <form v-if="!standalone || page==='search'" ref="searchForm" class="search" role="search" @submit.prevent="search">
+      <Input type="search" v-model="query" placeholder="搜索书名、作者、主题…" aria-label="搜索所有书籍" maxlength="240" class="h-10 rounded-full border-0 pl-11 pr-12 shadow-none" />
+      <Button type="submit" size="icon" variant="ghost" class="absolute left-1 rounded-full" aria-label="搜索"><Search class="size-[18px]" /></Button>
+      <kbd aria-hidden="true">/</kbd>
     </form>
-    <a v-if="signed && page==='read' && book" class="button download" :href="bookURL(book,'download')" download>下载</a>
-    <strong v-if="page==='read'">{{ book?.DisplayName || book?.Title }}</strong>
-    <strong v-if="signed && adminPage">{{ adminPage }}</strong>
-    <strong v-if="signed && page==='profile'">个人中心</strong>
-    <details v-if="signed && page!=='read'" class="account" ref="account">
-      <summary :aria-label="'账户菜单：' + identity?.username"><span class="avatar" aria-hidden="true">{{ identity?.username?.slice(0,1).toUpperCase() }}</span><span class="account-name">{{ identity?.username }}</span></summary>
-      <div class="menu">
-        <button @click="go('profile')">个人中心</button>
-        <template v-if="admin">
-          <button v-for="[route, label] in adminNavigation" :key="route" @click="go(route)">{{ label }}</button>
-        </template>
-        <button @click="logout">退出</button>
-      </div>
-    </details>
+    <div class="ml-auto flex shrink-0 items-center gap-2">
+      <Button v-if="page==='read' && book" as="a" variant="ghost" :href="bookURL(book,'download')" download aria-label="下载原文件" size="sm"><Download /><span class="max-sm:hidden">下载</span></Button>
+      <ThemeButton />
+      <details v-if="page!=='read'" class="account" ref="account">
+        <summary :aria-label="'账户菜单：' + identity?.username">
+          <span class="avatar" aria-hidden="true">{{ identity?.username?.slice(0,1).toUpperCase() }}</span>
+          <span class="account-name truncate">{{ identity?.username }}</span><ChevronDown :size="15" />
+        </summary>
+        <div class="menu">
+          <Button variant="ghost" @click="go('profile')"><UserRound />个人中心</Button>
+          <template v-if="admin">
+            <Button variant="ghost" v-for="[route, label] in adminNavigation" :key="route" @click="go(route)"><component :is="adminIcons[route]" />{{ label }}</Button>
+          </template>
+          <Button variant="ghost" class="text-destructive" @click="logout"><LogOut />退出登录</Button>
+        </div>
+      </details>
+    </div>
   </header>
 </template>
