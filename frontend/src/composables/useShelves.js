@@ -3,7 +3,7 @@ import { link } from '../format.js';
 
 const seriesFormats = new Set(['epub', 'pdf', 'txt', 'mobi', 'azw', 'azw3', 'fb2', 'cbz', 'chm']);
 
-export function useShelves({ catalog, browsePage }, { page, parts, library, expandedFolders }, { searchBooks, searchEditions, searchBusy, searchError }) {
+export function useShelves({ catalog, browsePage }, { page, parts, library }, { searchBooks, searchEditions, searchBusy, searchError }) {
   const titleCollator = new Intl.Collator('zh-CN');
   const compareTitles = (a, b) => titleCollator.compare(a.DisplayName || a.Title, b.DisplayName || b.Title) || a.Path.localeCompare(b.Path);
   const booksByID = computed(() => new Map(catalog.value.books.map(book => [book.ID, book])));
@@ -44,34 +44,18 @@ export function useShelves({ catalog, browsePage }, { page, parts, library, expa
     return [...cards.values()];
   }
   const workCount = computed(() => catalog.value.workCount ?? editionsByWork.value.size);
-  const folderRows = computed(() => {
+  const subfolders = computed(() => {
     if (page.value !== 'library' || !library.value) return [];
-    const children = new Map();
+    const prefix = parts.value.length > 2 ? parts.value.slice(2).join('/') + '/' : '';
+    const folders = [];
     for (const path of catalog.value.directories[library.value.ID] || []) {
-      const segments = path.split('/');
-      const name = segments.pop();
-      const parent = segments.join('/');
-      if (!children.has(parent)) children.set(parent, []);
-      children.get(parent).push({ path, name });
+      if (!path.startsWith(prefix)) continue;
+      const name = path.slice(prefix.length);
+      if (name && !name.includes('/')) folders.push(name);
     }
-    const rows = [];
-    function append(parent, depth) {
-      const nodes = children.get(parent) || [];
-      for (const node of nodes.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))) {
-        const href = link('library', library.value.ID, ...node.path.split('/'));
-        const expanded = expandedFolders.value.has(href);
-        rows.push({ ...node, href, depth, expanded, hasChildren: children.has(node.path) });
-        if (expanded) append(node.path, depth + 1);
-      }
-    }
-    append('', 0);
-    return rows;
+    return folders.sort(titleCollator.compare);
   });
   const currentFolder = computed(() => link(...parts.value));
-  function toggleFolder(href) {
-    if (expandedFolders.value.has(href)) expandedFolders.value.delete(href);
-    else expandedFolders.value.add(href);
-  }
   const groupLabel = computed(() => ({ publishers: '出版社列表', authors: '作者列表', series: '系列列表', tags: '标签列表' })[page.value]);
   const groupRows = computed(() => {
     if (catalog.value.browse) return catalog.value.browse.names.map(name => ({ name }));
@@ -135,5 +119,5 @@ export function useShelves({ catalog, browsePage }, { page, parts, library, expa
     return colors[item.ID % colors.length];
   }
 
-  return { workCount, title, sections, folderRows, currentFolder, toggleFolder, groupLabel, groupRows, selectedGroup, visibleSections, turnShelfPage, coverColor };
+  return { workCount, title, sections, subfolders, groupLabel, groupRows, selectedGroup, visibleSections, turnShelfPage, coverColor };
 }

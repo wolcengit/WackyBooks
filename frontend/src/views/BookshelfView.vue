@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue';
-import { BookPlus, LibraryBig, Plus, BookOpen, ArrowRight } from '@lucide/vue';
+import { BookPlus, LibraryBig, Plus, BookOpen, ArrowRight, FolderClosed, ChevronsRight } from '@lucide/vue';
 import { Button } from '@/components/ui/button';
 import Landscape from '../components/Landscape.vue';
 import BookCover from '../components/BookCover.vue';
@@ -17,7 +17,7 @@ const {
   libraryManager: { editLibrary },
   searchState: { formats, searchLibrary, searchFormat, searchOrder, searchMore, searchBusy, searchError, loadSearch },
   shelves: {
-    workCount, title, sections, folderRows, currentFolder, toggleFolder,
+    workCount, title, sections, subfolders,
     groupLabel, groupRows, selectedGroup, visibleSections, turnShelfPage,
   },
   tags: { editTag, deleteTag },
@@ -41,6 +41,10 @@ const grids = computed(() => home.value ? visibleSections.value.slice(1) : visib
     </div>
     <div v-else class="page-heading">
       <h1>{{ title }}</h1>
+      <div v-if="page==='library' && library" class="library-media">
+        <a v-if="library.Formats?.some(f => ['mp4','webm'].includes(f))" :href="link('video',library.ID)">视频</a>
+        <template v-if="library.Formats?.includes('mp3')"><a :href="link('music',library.ID)">音乐</a><a :href="link('audiobook',library.ID)">有声书</a></template>
+      </div>
       <Button v-if="page==='tags' && catalogLoaded" @click="editTag()"><Plus />新建标签</Button>
       <Button v-if="page==='favorites'" @click="editList"><Plus />新建清单</Button>
     </div>
@@ -72,28 +76,21 @@ const grids = computed(() => home.value ? visibleSections.value.slice(1) : visib
     </div>
     <template v-if="page==='library' && library">
       <nav class="crumbs" aria-label="目录">
-        <a v-if="library.Formats?.some(f => ['mp4','webm'].includes(f))" :href="link('video',library.ID)">视频</a>
-        <template v-if="library.Formats?.includes('mp3')"><a :href="link('music',library.ID)">音乐</a><a :href="link('audiobook',library.ID)">有声书</a></template>
-        <a :href="link('library',library.ID)">根目录</a>
-        <template v-for="(segment,i) in parts.slice(2)" :key="i"><span>/</span><a :href="link(...parts.slice(0,i+3))">{{ segment }}</a></template>
+        <span v-for="(name, i) in ['根目录', ...parts.slice(2)]" :key="i">
+          <ChevronsRight v-if="i" :size="15" aria-hidden="true" />
+          <strong v-if="i === parts.length - 2" aria-current="location">{{ name }}</strong>
+          <a v-else :href="link(...parts.slice(0, i + 2))">{{ name }}</a>
+        </span>
+      </nav>
+      <nav v-if="subfolders.length" class="subfolders" aria-label="子目录">
+        <a v-for="name in subfolders" :key="name" class="button" :href="link(...parts, name)">
+          <FolderClosed :size="16" aria-hidden="true" />{{ name }}
+        </a>
       </nav>
     </template>
     <ShelfGroupList v-if="groupLabel && groupRows.length" :key="page"
       :browse="catalog.browse" @turn="browsePage"
       :label="groupLabel" :route="page" :groups="groupRows" :selected="selectedGroup?.id ?? selectedGroup?.name" />
-    <div :class="{ 'library-layout': page==='library' && library }">
-    <nav v-if="page==='library' && library" class="directory-tree" aria-label="目录树">
-      <ul>
-        <li class="directory-row">
-          <a :href="link('library',library.ID)" :aria-current="parts.length===2 ? 'location' : null">根目录</a>
-        </li>
-        <li v-for="node in folderRows" :key="node.href" class="directory-row" :style="{ '--depth': node.depth }">
-          <button v-if="node.hasChildren" type="button" :aria-expanded="node.expanded" :aria-label="(node.expanded ? '折叠 ' : '展开 ')+node.name" @click="toggleFolder(node.href)">{{ node.expanded ? '▾' : '▸' }}</button>
-          <span v-else class="directory-spacer" aria-hidden="true"></span>
-          <a :href="node.href" :aria-current="currentFolder===node.href ? 'location' : null">{{ node.name }}</a>
-        </li>
-      </ul>
-    </nav>
     <div class="shelves">
     <p v-if="page==='search' && searchError" class="empty" role="alert">{{ searchError }}</p>
     <p v-if="page==='search' && searchBusy && !sections[0]?.books.length" class="empty" role="status">正在搜索…</p>
@@ -108,8 +105,7 @@ const grids = computed(() => home.value ? visibleSections.value.slice(1) : visib
         </div>
         <button v-if="page==='favorites'" class="danger" @click="deleteList(section.name)">删除清单</button>
       </div>
-      <p v-if="!section.books.length && !section.tracks.length" class="empty">{{ section.empty || '暂无内容' }}</p>
-      <div v-else class="book-grid">
+      <div v-if="section.books.length || section.tracks.length" class="book-grid">
         <article v-for="item in section.books" :key="item.key">
           <BookCover :item="item" />
           <div class="book-label">
@@ -142,6 +138,7 @@ const grids = computed(() => home.value ? visibleSections.value.slice(1) : visib
           <MediaActions :item="t" />
         </article>
       </div>
+      <p v-else-if="!subfolders.length" class="empty">{{ section.empty || '暂无内容' }}</p>
       <nav v-if="section.pageCount > 1" class="shelf-pagination" :aria-label="(section.name || title) + '分页'">
         <button type="button" :disabled="section.currentPage === 1" @click="turnShelfPage(section, -1)">上一页</button>
         <span role="status">第 {{ section.currentPage }} / {{ section.pageCount }} 页</span>
@@ -149,7 +146,6 @@ const grids = computed(() => home.value ? visibleSections.value.slice(1) : visib
       </nav>
     </section>
     <div v-if="page==='search' && searchMore" class="search-more"><button @click="loadSearch(true)" :disabled="searchBusy">加载更多</button></div>
-    </div>
     </div>
     </template>
   </main>

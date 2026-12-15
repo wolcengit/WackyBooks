@@ -84,7 +84,7 @@ button.danger:hover:not(:disabled) { background: #fdf0ee; border-color: #eccbc4;
 h1, h2, p { margin: 0; overflow-wrap: anywhere; }
 h1 { font-family: var(--serif); font-size: 1.8rem; line-height: 1.25; font-weight: 700; }
 h2 { font-size: 1.08rem; font-weight: 650; }
-.page-heading, .section-heading, .actions, .crumbs, .reader-tools { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
+.page-heading, .section-heading, .actions, .crumbs, .subfolders, .library-media, .reader-tools { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
 .page-heading, .section-heading { justify-content: space-between; }
 .page-heading { margin-bottom: 1.35rem; }
 .shelf { min-width: 0; }
@@ -94,19 +94,16 @@ h2 { font-size: 1.08rem; font-weight: 650; }
 .section-heading { margin-bottom: .7rem; padding-bottom: .65rem; border-bottom: 1px solid var(--line); }
 .section-heading h2 { display: flex; align-items: center; gap: .55rem; }
 .empty { color: var(--muted); padding: 1rem 1.1rem; border: 1px solid var(--line); background: var(--panel); border-radius: .65rem; font-size: .9rem; }
-.crumbs { margin-bottom: 1rem; color: var(--accent); overflow-wrap: anywhere; font-size: .9rem; }
-.crumbs span { color: var(--muted); }
-.crumbs a:hover, .book-title:hover { text-decoration: underline; }
-
-.library-layout { display: grid; grid-template-columns: clamp(10rem, 18vw, 14rem) minmax(0, 1fr); gap: 1.25rem; align-items: stretch; }
-.directory-tree { min-width: 0; height: 100%; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: .9rem; padding: .55rem; background: var(--panel); }
-.directory-tree ul { list-style: none; padding: 0; margin: 0; }
-.directory-row { display: flex; align-items: center; gap: .15rem; padding-left: calc(var(--depth, 0) * .75rem); min-width: max-content; }
-.directory-row button, .directory-spacer { flex: 0 0 1.6rem; }
-.directory-row button { min-height: 2.1rem; padding: .2rem; border-color: transparent; background: transparent; color: var(--accent); }
-.directory-row a { flex: 1; padding: .4rem .55rem; border-radius: .45rem; }
-.directory-row a:hover, .directory-row a[aria-current] { background: var(--active); color: var(--accent-dark); }
-.directory-row a[aria-current] { font-weight: 700; }
+.crumbs, .library-media { color: var(--accent); font-size: .9rem; }
+.crumbs { padding-block: .8rem; border-block: 1px solid var(--line); overflow-wrap: anywhere; }
+.crumbs span { display: inline-flex; align-items: center; gap: .65rem; min-width: 0; }
+.crumbs svg { flex: none; color: var(--muted); }
+.crumbs strong { color: var(--ink); }
+.crumbs a:hover, .library-media a:hover, .book-title:hover { text-decoration: underline; }
+.subfolders { padding-block: 1rem; border-bottom: 1px solid var(--line); }
+.subfolders a { gap: .5rem; max-width: 100%; overflow-wrap: anywhere; }
+.subfolders svg { flex: none; color: var(--accent); }
+.crumbs + .shelves, .subfolders + .shelves { margin-top: 1.35rem; }
 .shelves { min-width: 0; }
 .notice { position: fixed; left: 50%; transform: translateX(-50%); top: 16px; width: max-content; max-width: 94%; border: 1px solid var(--line); border-radius: 12px; z-index: 20; box-shadow: var(--shadow-floating); display: flex; align-items: center; justify-content: space-between; padding: .4rem clamp(1rem, 3vw, 2.6rem); gap: .6rem; background: var(--active); }
 .notice button { min-height: 1.9rem; padding: .1rem .4rem; }
@@ -241,11 +238,6 @@ html { scrollbar-width: thin; scrollbar-color: #a5a7a1 transparent; }
 html::-webkit-scrollbar, body::-webkit-scrollbar, *::-webkit-scrollbar { width: 8px; height: 8px; }
 html::-webkit-scrollbar-track, body::-webkit-scrollbar-track, *::-webkit-scrollbar-track { background: transparent; }
 html::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb, *::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background-color: #a5a7a1; background-clip: content-box; }
-
-@media (max-width: 740px) {
-  .library-layout { grid-template-columns: minmax(0, 1fr); gap: .85rem; }
-  .directory-tree { height: auto; max-height: 13rem; }
-}
 
 .profile dd { min-width: 0; overflow-wrap: anywhere; }
 .ldap-panel {

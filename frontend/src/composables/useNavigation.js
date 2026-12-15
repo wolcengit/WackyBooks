@@ -3,7 +3,6 @@ import { link } from '../format.js';
 
 export function useNavigation({ signed, admin, catalog, query, ensureCatalog }) {
   const parts = ref([]);
-  const expandedFolders = ref(new Set());
   const returnRoutes = new Map();
   const page = computed(() => parts.value[0] || 'home');
   const adminNavigation = [['admin-libraries', '书库管理'], ['admin-ai', 'AI 书目治理'], ['admin-users', '用户管理'], ['admin', '后台管理']];
@@ -30,11 +29,6 @@ export function useNavigation({ signed, admin, catalog, query, ensureCatalog }) 
     if (!standalone.value) returnRoutes.clear();
     if (page.value === 'search') query.value = parts.value[1] || '';
     if (signed.value && adminPage.value && !admin.value) go('home');
-    if (page.value === 'library') {
-      for (let i = 3; i <= parts.value.length; i++) {
-        expandedFolders.value.add(link(...parts.value.slice(0, i)));
-      }
-    }
     if (account.value) account.value.open = false;
     window.scrollTo(0, 0);
   }
@@ -55,5 +49,5 @@ export function useNavigation({ signed, admin, catalog, query, ensureCatalog }) 
   onMounted(() => window.addEventListener('hashchange', readRoute));
   onUnmounted(() => window.removeEventListener('hashchange', readRoute));
 
-  return { parts, page, adminNavigation, adminPage, standalone, book, library, expandedFolders, account, go, back };
+  return { parts, page, adminNavigation, adminPage, standalone, book, library, account, go, back };
 }
