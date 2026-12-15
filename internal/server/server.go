@@ -3,6 +3,7 @@ package server
 // 本文件定义应用状态、共享响应工具、API 路由和服务启动逻辑。
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -76,6 +77,7 @@ func (s State) pageSize() int {
 
 // Server 汇总 API 处理所需的状态、存储连接、会话和扫描索引。
 type Server struct {
+	deviceCipher                 cipher.AEAD
 	aiWorker                     aiWorker
 	mu                           sync.Mutex
 	scanMu                       sync.Mutex
@@ -240,7 +242,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/ai/config", "/api/ai/test", "/api/ai/jobs", "/api/ai/review", "/api/ai/aliases", "/api/ai/history":
 		operation = r.URL.Path
-	case "/api/session", "/api/login", "/api/logout", "/api/password", "/api/opds/keys",
+	case "/api/session", "/api/login", "/api/logout", "/api/password", "/api/opds/keys", "/api/opds/keys/copy",
 		"/api/oidc/login", "/api/oidc/callback", "/api/oidc", "/api/oidc/test",
 		"/api/ldap", "/api/ldap/test", "/api/users", "/api/users/access",
 		"/api/library", "/api/library/scan", "/api/library/check", "/api/library/groups", "/api/directories", "/api/scan/status",
@@ -277,7 +279,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
 	case "POST /api/login", "GET /api/oidc/callback",
-		"POST /api/password", "POST /api/opds/keys", "DELETE /api/opds/keys", "POST /api/ldap", "POST /api/oidc",
+		"POST /api/password", "POST /api/opds/keys", "POST /api/opds/keys/copy", "DELETE /api/opds/keys", "POST /api/ldap", "POST /api/oidc",
 		"POST /api/users", "POST /api/users/access", "POST /api/settings",
 		"POST /api/library", "DELETE /api/library", "POST /api/library/groups", "DELETE /api/library/groups",
 		"POST /api/list", "POST /api/tags", "POST /api/reading", "POST /api/audio/progress":
@@ -339,6 +341,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	switch r.Method + " " + r.URL.Path {
 	case "GET /api/opds/keys", "POST /api/opds/keys", "DELETE /api/opds/keys":
 		s.opdsKeys(w, r, session)
+	case "POST /api/opds/keys/copy":
+		s.copyDeviceKey(w, r, session)
 	case "POST /api/logout":
 		delete(s.sessions, c.Value)
 		cookie(w, r, "", -1, false)
@@ -495,7 +499,11 @@ func Run(addr, dir string) error {
 		return fmt.Errorf("load_settings: %s", errorKind(err))
 	}
 	logStartupStage("load_settings", stage)
-	s := &Server{db: db, state: state, sessions: map[string]Session{}, oidcFlows: map[string]oidcFlow{}}
+	deviceCipher, err := loadDeviceCipher(dir)
+	if err != nil {
+		return fmt.Errorf("load_device_cipher: %s", errorKind(err))
+	}
+	s := &Server{db: db, deviceCipher: deviceCipher, state: state, sessions: map[string]Session{}, oidcFlows: map[string]oidcFlow{}}
 	if err := s.restoreBookIndex(); err != nil {
 		return fmt.Errorf("restore_index: %s", errorKind(err))
 	}

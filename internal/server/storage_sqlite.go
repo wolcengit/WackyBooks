@@ -41,7 +41,7 @@ CREATE TABLE favorites (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFEREN
     book_id INTEGER NOT NULL REFERENCES books(id), added_ms INTEGER, sequence INTEGER NOT NULL, UNIQUE(list_id, book_id));
 CREATE INDEX favorites_book ON favorites(book_id, list_id);
 ` + tagSchema + opdsKeySchema + renameSchema + governanceSchema + audioSchema + audioCollectionSchema + `
-PRAGMA user_version=15;
+PRAGMA user_version=16;
 `
 
 const renameSchema = `
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS book_renames (
 const opdsKeySchema = `
 CREATE TABLE IF NOT EXISTS opds_keys (
  id INTEGER PRIMARY KEY AUTOINCREMENT, reader_id INTEGER NOT NULL REFERENCES readers(id) ON DELETE CASCADE,
- name TEXT NOT NULL, digest BLOB NOT NULL UNIQUE, created_ms INTEGER NOT NULL, UNIQUE(reader_id,name));
+ name TEXT NOT NULL, digest BLOB NOT NULL UNIQUE, created_ms INTEGER NOT NULL, sealed_secret BLOB, UNIQUE(reader_id,name));
 `
 
 const tagSchema = `
@@ -122,7 +122,7 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 15:
+	case 16:
 		return nil
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
@@ -203,6 +203,20 @@ func initializeStorage(db *sql.DB) error {
 		fallthrough
 	case 14:
 		if _, err := tx.Exec(`UPDATE users SET role='user' WHERE role=''; PRAGMA user_version=15;`); err != nil {
+			return err
+		}
+		fallthrough
+	case 15:
+		var hasSecret bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('opds_keys') WHERE name='sealed_secret')`).Scan(&hasSecret); err != nil {
+			return err
+		}
+		if !hasSecret {
+			if _, err := tx.Exec(`ALTER TABLE opds_keys ADD COLUMN sealed_secret BLOB`); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`PRAGMA user_version=16`); err != nil {
 			return err
 		}
 		return tx.Commit()

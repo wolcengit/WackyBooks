@@ -11,6 +11,7 @@ import (
 
 func TestMCPCatalog(t *testing.T) {
 	s, _ := newCatalogTestServer(t)
+	s.deviceCipher = testDeviceCipher(t)
 	mux := http.NewServeMux()
 	s.registerMCP(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
