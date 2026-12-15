@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"syscall"
@@ -63,6 +64,13 @@ func (s *Server) checkAvailability(libraryID int64, stats *scanStats, progress f
 		stats.fileIndex++
 		if progress != nil {
 			progress(lib.Name, name)
+		}
+		dir := name
+		if !directory {
+			dir, _ = path.Split(name)
+		}
+		if ignoredLibraryDir(dir) {
+			return false, nil
 		}
 		info, err := root.Stat(filepath.FromSlash(name))
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {

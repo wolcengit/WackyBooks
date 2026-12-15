@@ -51,7 +51,8 @@ export function useShelves({ catalog, browsePage }, { page, parts, library }, { 
     for (const path of catalog.value.directories[library.value.ID] || []) {
       if (!path.startsWith(prefix)) continue;
       const name = path.slice(prefix.length);
-      if (name && !name.includes('/')) folders.push(name);
+      if (!name || name.includes('/') || name.startsWith('.') || name.startsWith('@')) continue;
+      folders.push(name);
     }
     return folders.sort(titleCollator.compare);
   });

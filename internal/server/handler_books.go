@@ -431,6 +431,16 @@ var (
 	errLibraryUnavailable = errors.New("书库目录不可用")
 )
 
+// dir 是相对于书库根目录的目录路径，不包含文件名。
+func ignoredLibraryDir(dir string) bool {
+	for name := range strings.SplitSeq(dir, "/") {
+		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "@") {
+			return true
+		}
+	}
+	return false
+}
+
 // scanScope 仅提取指定书库的元数据，提交成功后替换该库的内存索引。
 func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(library, book string)) error {
 	ctx := stats.ctx
@@ -472,6 +482,9 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 			return err
 		}
 		if d.IsDir() {
+			if file != lib.Directory && ignoredLibraryDir(d.Name()) {
+				return filepath.SkipDir
+			}
 			if rel, err := filepath.Rel(lib.Directory, file); err == nil && rel != "." && lib.Kind != "music" && lib.Kind != "audiobook" {
 				directories = append(directories, filepath.ToSlash(rel))
 			}

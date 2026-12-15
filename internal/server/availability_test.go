@@ -114,3 +114,73 @@ func TestAvailabilityTask(t *testing.T) {
 		t.Fatal(err, position, s.books[id])
 	}
 }
+
+func TestIgnoreTemporaryLibraryDirectories(t *testing.T) {
+	for _, operation := range []string{"scan", "check"} {
+		t.Run(operation, func(t *testing.T) {
+			s := aiFixture(t)
+			lib := &s.state.Libraries[0]
+			lib.Directory = filepath.Join(t.TempDir(), "@library")
+			lib.Formats = []string{"txt", "mp4", "mp3"}
+
+			// Simulate an older index that included temporary directories.
+			books := map[string]Book{}
+			audio := &audioScan{}
+			paths := []string{".keep.txt", "a.b@c/@keep.mp3", ".cache/sub/book.txt", "a.b@c/@eaDir/video.mp4", "a.b@c/@eaDir/sub/track.mp3"}
+			for _, name := range paths {
+				file := filepath.Join(lib.Directory, name)
+				if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte("test"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if fileFormat(name) == "mp3" {
+					audio.changed = append(audio.changed, audioEntry{path: name, kind: "music"})
+				} else {
+					books[bookKey(lib.key, filepath.FromSlash(name))] = Book{Library: lib.ID, Path: name, Format: fileFormat(name)}
+				}
+			}
+			plan, err := s.prepareScan(t.Context(), books, lib.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan.directories = []string{".cache", ".cache/sub", "a.b@c", "a.b@c/@eaDir", "a.b@c/@eaDir/sub"}
+			if err := s.commitScan(t.Context(), plan, books, lib.ID, audio, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			stats := &scanStats{logger: slog.Default()}
+			if operation == "scan" {
+				if err := s.scanScope(lib.ID, stats, nil); err != nil {
+					t.Fatal(err)
+				}
+				if stats.fileTotal != 2 || stats.fileIndex != 2 {
+					t.Fatalf("unexpected scan progress: %d/%d", stats.fileIndex, stats.fileTotal)
+				}
+			} else {
+				if err := s.checkAvailability(lib.ID, stats, nil); err != nil {
+					t.Fatal(err)
+				}
+				if stats.removedBooks != 2 || stats.removedTracks != 1 || stats.removedDirectories != 4 {
+					t.Fatalf("removed books=%d tracks=%d dirs=%d", stats.removedBooks, stats.removedTracks, stats.removedDirectories)
+				}
+			}
+			if !slices.Equal(s.directories[lib.ID], []string{"a.b@c"}) || len(s.books) != 1 {
+				t.Fatal(s.directories, s.books)
+			}
+			var track string
+			if err := s.db.QueryRow("SELECT group_concat(path) FROM audio_tracks WHERE active=1").Scan(&track); err != nil || track != "a.b@c/@keep.mp3" {
+				t.Fatal(err, track)
+			}
+			if err := s.restoreBookIndex(); err != nil || len(s.books) != 1 || len(s.home[lib.ID].editions[".keep"]) != 1 {
+				t.Fatal(err, s.books)
+			}
+			for _, name := range paths {
+				if _, err := os.Stat(filepath.Join(lib.Directory, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
