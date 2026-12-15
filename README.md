@@ -11,7 +11,7 @@ Go 服务内嵌 Vue 3 前端，使用 SQLite 保存索引和个人数据，无�
 - **阅读与检索**：支持 EPUB、PDF、TXT、CHM 等格式，按目录、作者、出版社或系列浏览，跨库搜索，保存阅读进度、收藏清单和个人标签。
 - **音乐与有声书**：按歌手、专辑或作品浏览，支持分卷排序、倍速播放、定时关闭和跨设备续听。
 - **视频**：按书库和格式筛选 MP4、WebM，支持断点续播。
-- **多用户**：按书库授权，支持本地账号、LDAP、OIDC 单点登录和 OPDS 设备密钥。
+- **多用户**：按书库授权，支持本地账号、LDAP、OIDC 单点登录和 OPDS、MCP 设备密钥。
 - **书目整理** 支持单独编辑书籍显示名称、用 AI 清理书名中的推广信息，以及批量修正、合并和撤销分类变更。
 
 ## 快速开始
@@ -48,6 +48,25 @@ docker run -d --name wackybooks \
 | 配置模型、审核和撤销建议 | [AI 书目治理](docs/ai-metadata.md) |
 | 了解数据关系和升级路径 | [数据库结构](docs/database-schema.md) |
 
+## MCP 服务
+
+WackyBooks 内置只读 MCP 服务，支持分页浏览电子书、搜索书目和查看个人收藏。客户端使用 Streamable HTTP 连接，无需安装 Python、uv 或本地脚本。
+
+在「个人中心 → OPDS 与 MCP 设备密钥」为助手创建专用密钥，点击「复制 MCP 配置」，将配置粘贴到客户端。手动配置时，请替换示例中的站点域名和设备密钥。
+
+```json
+{
+  "mcpServers": {
+    "wackybooks": {
+      "url": "https://wackybooks.example.com/mcp",
+      "headers": { "Authorization": "Bearer <你的设备密钥>" }
+    }
+  }
+}
+```
+
+远程连接请使用 HTTPS。配置包含完整设备密钥，请妥善保管。助手只能查询密钥所属用户可见的书目。连接后可以试试「搜索鲁迅的书」或「列出我的收藏」。
+
 ## 参与项目
 
 欢迎通过 [GitHub Issues](https://github.com/wolcengit/WackyBooks/issues) 反馈问题或提出建议。开发环境、构建和测试步骤见[贡献指南](CONTRIBUTING.md)。参与讨论请遵守[行为准则](CODE_OF_CONDUCT.md)，安全问题请按[安全政策](SECURITY.md)私下报告。
@@ -55,26 +74,3 @@ docker run -d --name wackybooks \
 ## 许可证
 
 WackyBooks 使用 [MIT 许可证](LICENSE)。随应用分发的第三方组件保留各自的[许可证声明](internal/webui/dist/vendor/readers/)。
-
-## MCP 服务
-
-支持 stdio 的 MCP 客户端可以分页浏览电子书、搜索书目和查看个人收藏。服务在客户端机器上运行，通过 OPDS 访问 WackyBooks，沿用设备密钥所属用户的书库权限。
-
-在客户端机器上安装 uv，获取本仓库中的 `mcp/books.py`。登录 WackyBooks，在「个人中心 → OPDS 设备密钥」创建专用密钥。对于使用 `mcpServers` 的客户端，可添加以下配置，替换脚本绝对路径、站点地址和密钥后重新连接。远程站点请使用 HTTPS。
-
-```json
-{
-  "mcpServers": {
-    "wackybooks": {
-      "command": "uv",
-      "args": ["run", "--script", "/absolute/path/to/WackyBooks/mcp/books.py"],
-      "env": {
-        "WACKYBOOKS_URL": "http://127.0.0.1:8080",
-        "WACKYBOOKS_OPDS_KEY": "<你的设备密钥>"
-      }
-    }
-  }
-}
-```
-
-首次启动时 uv 会安装脚本依赖。连接后可以让助手「搜索书名或作者中包含鲁迅的书」。

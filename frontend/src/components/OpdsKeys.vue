@@ -4,10 +4,12 @@ import { useAppContext } from '../context.js';
 import { dateLabel } from '../format.js';
 
 const { session: { api, task, busy } } = useAppContext();
-const address = new URL('/opds', window.location.origin).href;
+const origin = window.location.origin;
+const opdsURL = new URL('/opds', origin).href;
+const mcpURL = new URL('/mcp', origin).href;
 const endpoint = '/api/opds/keys';
 const keys = ref(null), name = ref(''), issued = ref(null), error = ref('');
-const copied = ref(false), secretField = ref(null);
+const copied = ref(''), manualConfig = ref(''), secretField = ref(null);
 
 async function load() {
   error.value = '';
@@ -22,28 +24,37 @@ function create() {
     keys.value.unshift(key);
     issued.value = { id: key.ID, secret: Secret };
     name.value = '';
-    copied.value = false;
+    copied.value = manualConfig.value = '';
   }, error);
 }
 
-async function copySecret() {
+async function copyValue(kind) {
   const current = issued.value;
-  error.value = '';
+  const value = kind === 'mcp'
+    ? JSON.stringify({ mcpServers: { wackybooks: { url: mcpURL, headers: { Authorization: 'Bearer ' + current.secret } } } }, null, 2)
+    : current.secret;
+  error.value = copied.value = manualConfig.value = '';
   try {
-    await navigator.clipboard.writeText(current.secret);
-    if (issued.value === current) copied.value = true;
+    await navigator.clipboard.writeText(value);
+    if (issued.value === current) copied.value = kind;
   } catch {
     if (issued.value !== current) return;
-    secretField.value.select();
-    error.value = '无法访问剪贴板，请手动复制选中的密钥。';
+    if (kind === 'mcp') manualConfig.value = value;
+    else secretField.value.select();
+    error.value = '无法访问剪贴板，请手动复制' + (kind === 'mcp' ? '下方的 MCP 配置。' : '选中的密钥。');
   }
 }
 
+function dismiss() {
+  issued.value = null;
+  manualConfig.value = error.value = '';
+}
+
 function revoke(key) {
-  if (!confirm('撤销「' + key.Name + '」的密钥？该设备将无法再使用此密钥访问 OPDS。')) return;
+  if (!confirm('撤销「' + key.Name + '」的密钥？该设备将无法再使用此密钥访问 OPDS 和 MCP。')) return;
   return task(async () => {
     await api(endpoint, 'DELETE', { ID: key.ID });
-    if (issued.value?.id === key.ID) issued.value = null;
+    if (issued.value?.id === key.ID) dismiss();
     keys.value = keys.value.filter(item => item.ID !== key.ID);
   }, error);
 }
@@ -51,10 +62,11 @@ function revoke(key) {
 
 <template>
   <section class="opds-keys" aria-labelledby="opds-heading">
-    <h2 id="opds-heading">OPDS 设备密钥</h2>
+    <h2 id="opds-heading">OPDS 与 MCP 设备密钥</h2>
     <dl>
-      <dt>目录地址</dt><dd><code>{{ address }}</code></dd>
-      <dt>用户名</dt><dd><code>apikey</code></dd>
+      <dt>OPDS 目录</dt><dd><code>{{ opdsURL }}</code></dd>
+      <dt>OPDS 用户名</dt><dd><code>apikey</code></dd>
+      <dt>MCP 地址</dt><dd><code>{{ mcpURL }}</code></dd>
     </dl>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <template v-if="keys === null">
@@ -63,13 +75,15 @@ function revoke(key) {
     </template>
     <template v-else>
       <div v-if="issued" class="form">
-        <label>阅读器密码（仅显示一次）
+        <label>设备密钥（仅显示一次）
           <input ref="secretField" readonly :value="issued.secret" autocomplete="off" spellcheck="false" @click="$event.target.select()">
         </label>
         <div class="actions">
-          <button class="primary" @click="copySecret">{{ copied ? '已复制' : '复制密钥' }}</button>
-          <button @click="issued = null; error = ''">完成</button>
+          <button class="primary" @click="copyValue('key')">{{ copied === 'key' ? '密钥已复制' : '复制密钥' }}</button>
+          <button @click="copyValue('mcp')">{{ copied === 'mcp' ? 'MCP 配置已复制' : '复制 MCP 配置' }}</button>
+          <button @click="dismiss">完成</button>
         </div>
+        <textarea v-if="manualConfig" aria-label="MCP 配置" readonly rows="8" :value="manualConfig" @click="$event.target.select()"></textarea>
       </div>
       <form v-else-if="keys.length < 20" class="actions" @submit.prevent="create">
         <input v-model="name" aria-label="设备名称" placeholder="设备名称，例如我的阅读器" maxlength="60" required autocomplete="off">

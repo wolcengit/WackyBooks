@@ -507,6 +507,7 @@ func Run(addr, dir string) error {
 
 	mux := http.NewServeMux()
 	s.registerOPDS(mux)
+	s.registerMCP(mux)
 	mux.HandleFunc("/api/book/{id}/{action}", s.api)
 	mux.HandleFunc("/api/", s.api)
 	mux.Handle("/", webui.Handler())

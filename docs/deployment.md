@@ -33,6 +33,7 @@ sudo chmod 700 ./data
 - 本机访问：`-p 127.0.0.1:8080:8080`。端口冲突时可改为 `-p 127.0.0.1:8090:8080`。
 - 局域网访问：可把映射中的 `127.0.0.1` 换成 NAS 的局域网 IP。先限制为管理员可访问，完成 `Admin` 密码初始化后再开放给读者。
 - 远程访问：建议使用 HTTPS 反向代理，从站点根路径转发整个服务。保留 `Host` 和 `Authorization`，正确设置 `X-Forwarded-Proto`，转发 `/api/`、`/opds` 及其子路径。音视频拖动需要代理支持 `Range` 请求和 `206 Partial Content` 响应。
+- 使用 [MCP 服务](../README.md#mcp-服务)时，请转发 `POST /mcp` 并保留 `Authorization` 请求头。请勿记录密钥。
 
 ## 直接运行
 

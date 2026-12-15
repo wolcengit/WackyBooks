@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/xml"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 )
 
 const (
+	maxCatalogPage  = 100000000
 	opdsNavigation  = "application/atom+xml;profile=opds-catalog;kind=navigation"
 	opdsAcquisition = "application/atom+xml;profile=opds-catalog;kind=acquisition"
 	opdsSearchType  = "application/opensearchdescription+xml"
@@ -109,7 +111,7 @@ func (s *Server) opdsCatalog(w http.ResponseWriter, r *http.Request, session Ses
 	page := 1
 	if params.Has("page") {
 		n, err := strconv.Atoi(params.Get("page"))
-		if err != nil || n < 1 || n > 100000000 {
+		if err != nil || n < 1 || n > maxCatalogPage {
 			http.Error(w, "Invalid page", 400)
 			return
 		}
@@ -150,8 +152,7 @@ func (s *Server) opdsCatalog(w http.ResponseWriter, r *http.Request, session Ses
 	default:
 		kind = opdsAcquisition
 		feed.Title = "全部图书"
-		sqlQuery := "SELECT b.id" + visibleBooks + ` AND b.format IN ('epub','pdf','txt','mobi','azw','azw3','fb2','cbz','chm','md')`
-		args := []any{session.Admin, session.readerID}
+		var filter catalogFilter
 		if params.Has("library") {
 			library, err := strconv.ParseInt(params.Get("library"), 10, 64)
 			if err != nil || library <= 0 {
@@ -173,51 +174,31 @@ func (s *Server) opdsCatalog(w http.ResponseWriter, r *http.Request, session Ses
 				return
 			}
 			query.Set("library", strconv.FormatInt(library, 10))
-			sqlQuery += " AND b.library_id=?"
-			args = append(args, library)
+			filter.library = library
 		}
 		if path == "/opds/favorites" {
 			feed.Title = "我的收藏"
-			sqlQuery += ` AND b.id IN (SELECT f.book_id FROM favorites f JOIN lists l ON l.id=f.list_id WHERE l.reader_id=(SELECT id FROM readers WHERE public_key=?))`
-			args = append(args, session.readerID)
+			filter.favorites = true
 		}
 		if path == "/opds/search" {
 			q := strings.TrimSpace(params.Get("q"))
-			words := strings.Fields(strings.ToLower(q))
-			if len(q) > 1024 || len(words) > 24 {
+			if !filter.setSearch(q) {
 				http.Error(w, "Search too long", 400)
 				return
 			}
 			feed.Title = "搜索结果"
 			query.Set("q", q)
-			for _, word := range words {
-				sqlQuery += " AND instr(b.search_text,?)>0"
-				args = append(args, word)
-			}
 		}
-		// Fetch one extra ID instead of counting or loading the whole catalog.
-		ids := make([]int64, 0, size+1)
-		err := readRowsContext(r.Context(), s.db, sqlQuery+" ORDER BY b.title,b.id LIMIT ? OFFSET ?", func(rows *sql.Rows) error {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			ids = append(ids, id)
-			return nil
-		}, append(args, size+1, offset)...)
+		books, hasMore, err := s.catalogBooks(r.Context(), session, filter, size, offset)
 		if err != nil {
 			logFailure(w, "opds_query", err)
 			http.Error(w, "Catalog unavailable", 500)
 			return
 		}
-		more = len(ids) > size
-		s.mu.Lock()
-		for _, id := range ids[:min(size, len(ids))] {
-			if b, ok := s.accessibleBook(session, id); ok && opdsMedia[b.Format] != "" {
-				feed.Entries = append(feed.Entries, opdsPublication(b))
-			}
+		more = hasMore
+		for _, book := range books {
+			feed.Entries = append(feed.Entries, opdsPublication(book))
 		}
-		s.mu.Unlock()
 	}
 	link := func(n int) string {
 		query.Del("page")
@@ -236,4 +217,55 @@ func (s *Server) opdsCatalog(w http.ResponseWriter, r *http.Request, session Ses
 	}
 	logFields(w, slog.Int("page", page), slog.Int("results", len(feed.Entries)))
 	opdsXML(w, kind, feed)
+}
+
+type catalogFilter struct {
+	library   int64
+	favorites bool
+	words     []string
+}
+
+func (f *catalogFilter) setSearch(q string) bool {
+	f.words = strings.Fields(strings.ToLower(q))
+	return len(q) <= 1024 && len(f.words) <= 24
+}
+
+// OPDS and MCP use the same format, grant, and personal favorites filters.
+func (s *Server) catalogBooks(ctx context.Context, session Session, filter catalogFilter, size, offset int) ([]Book, bool, error) {
+	sqlQuery := "SELECT b.id" + visibleBooks + ` AND b.format IN ('epub','pdf','txt','mobi','azw','azw3','fb2','cbz','chm','md')`
+	args := []any{session.Admin, session.readerID}
+	if filter.library != 0 {
+		sqlQuery += " AND b.library_id=?"
+		args = append(args, filter.library)
+	}
+	if filter.favorites {
+		sqlQuery += ` AND b.id IN (SELECT f.book_id FROM favorites f JOIN lists l ON l.id=f.list_id WHERE l.reader_id=(SELECT id FROM readers WHERE public_key=?))`
+		args = append(args, session.readerID)
+	}
+	for _, word := range filter.words {
+		sqlQuery += " AND instr(b.search_text,?)>0"
+		args = append(args, word)
+	}
+	// Fetch one extra ID instead of counting or loading the whole catalog.
+	ids := make([]int64, 0, size+1)
+	err := readRowsContext(ctx, s.db, sqlQuery+" ORDER BY b.title,b.id LIMIT ? OFFSET ?", func(rows *sql.Rows) error {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+		return nil
+	}, append(args, size+1, offset)...)
+	if err != nil {
+		return nil, false, err
+	}
+	books := make([]Book, 0, min(size, len(ids)))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids[:min(size, len(ids))] {
+		if b, ok := s.accessibleBook(session, id); ok && opdsMedia[b.Format] != "" {
+			books = append(books, b)
+		}
+	}
+	return books, len(ids) > size, nil
 }

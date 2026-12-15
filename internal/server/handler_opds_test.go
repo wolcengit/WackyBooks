@@ -13,13 +13,14 @@ import (
 	"time"
 )
 
-func TestOPDSCatalog(t *testing.T) {
+func newCatalogTestServer(t *testing.T) (*Server, map[string]Book) {
+	t.Helper()
 	root := t.TempDir()
 	db, err := openStorage(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	_, err = db.Exec(`INSERT INTO libraries(id,public_key,name,directory,sequence) VALUES(1,'lib','A','/books',0),(2,'other','B','/private',1);
  INSERT INTO readers VALUES(1,'owner',1);
  INSERT INTO users(id,username,source,password_hash,disabled) VALUES(1,'reader','local','',0);
@@ -44,7 +45,13 @@ func TestOPDSCatalog(t *testing.T) {
 	if _, err = db.Exec(`INSERT INTO favorites(list_id,book_id,sequence) VALUES(1,?,1),(1,?,2)`, books["two"].ID, books["three"].ID); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(root, "a.epub"), []byte("abcdef"), 0600); err != nil {
+	return &s, books
+}
+
+func TestOPDSCatalog(t *testing.T) {
+	s, books := newCatalogTestServer(t)
+	root := s.state.Libraries[0].Directory
+	if err := os.WriteFile(filepath.Join(root, "a.epub"), []byte("abcdef"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.Create(filepath.Join(root, "a.png"))
