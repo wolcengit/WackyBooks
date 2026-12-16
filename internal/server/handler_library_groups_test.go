@@ -301,3 +301,88 @@ func TestLibraryGroupMerge(t *testing.T) {
 	scan()
 	checkBatch()
 }
+
+func TestLibraryGroupNameOrder(t *testing.T) {
+	s := aiFixture(t)
+	if _, err := s.db.Exec(`INSERT INTO readers(public_key) VALUES ('')`); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"安宁"}
+	for i := 1; i <= 26; i++ {
+		names = append(names, fmt.Sprintf("系列%d", i))
+	}
+	names = append(names, "张三")
+	books := map[string]Book{}
+	for i := len(names) - 1; i >= 0; i-- {
+		name := names[i]
+		path := name + ".txt"
+		books[path] = Book{Library: 1, Format: "txt", Path: path, Metadata: Metadata{Publisher: name, Authors: []string{name}, Series: name}}
+		if _, err := s.db.Exec(`INSERT INTO tags(reader_id,name) SELECT id,? FROM readers WHERE public_key=''`, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.indexBooks(books); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.restoreBookIndex(); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"titles", "publishers", "authors", "series", "tags"} {
+		for _, tc := range []struct {
+			params string
+			want   []string
+		}{
+			{"&page=1", names[:25]},
+			{"&page=2", names[25:]},
+			{"&q=系列&page=2", []string{"系列26"}},
+		} {
+			var response struct{ Items []groupSummary }
+			raw := aiRequest(t, s, "admin", "GET", "library/groups?kind="+kind+tc.params, nil, 200)
+			if err := json.Unmarshal([]byte(raw), &response); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, item := range response.Items {
+				got = append(got, item.Name)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("%s%s: got %v, want %v", kind, tc.params, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestLibraryGroupSameTitleOrder(t *testing.T) {
+	s := aiFixture(t)
+	if _, err := s.db.Exec(`UPDATE libraries SET name='书库10' WHERE id=1;
+ INSERT INTO libraries(id,public_key,name,directory,sequence) VALUES(2,'two','书库2','/two',2)`); err != nil {
+		t.Fatal(err)
+	}
+	state, err := loadSettings(s.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.state = state
+	if err := s.indexBooks(map[string]Book{
+		"a": {Library: 1, Format: "txt", Path: "1/同名.txt"},
+		"b": {Library: 2, Format: "txt", Path: "10/同名.txt"},
+		"c": {Library: 2, Format: "txt", Path: "2/同名.txt"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.restoreBookIndex(); err != nil {
+		t.Fatal(err)
+	}
+	var response struct{ Items []shelfBook }
+	raw := aiRequest(t, s, "admin", "GET", "library/groups?kind=titles&source=同名", nil, 200)
+	if err := json.Unmarshal([]byte(raw), &response); err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, item := range response.Items {
+		paths = append(paths, item.Path)
+	}
+	if !slices.Equal(paths, []string{"2/同名.txt", "10/同名.txt", "1/同名.txt"}) {
+		t.Fatal(paths)
+	}
+}

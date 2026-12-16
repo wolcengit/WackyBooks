@@ -4,14 +4,12 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"golang.org/x/text/collate"
-	"golang.org/x/text/language"
 )
 
 type groupSummary struct {
@@ -46,6 +44,13 @@ func (s *Server) metadataGroup(lib *homeLibrary, kind string) map[string][]int64
 	return lib.groups[kind]
 }
 
+func sortGroupSummaries(items []groupSummary) {
+	compare := groupNameOrder()
+	slices.SortFunc(items, func(a, b groupSummary) int {
+		return cmp.Or(compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+	})
+}
+
 // Aggregate the existing per-work browse index once per kind and scan.
 func (s *Server) groupSummaries(kind string) []groupSummary {
 	if items, ok := s.adminGroups[kind]; ok {
@@ -61,10 +66,7 @@ func (s *Server) groupSummaries(kind string) []groupSummary {
 	for name, count := range counts {
 		items = append(items, groupSummary{Name: name, Count: count})
 	}
-	c := collate.New(language.Chinese)
-	slices.SortFunc(items, func(a, b groupSummary) int {
-		return cmp.Or(c.CompareString(a.Name, b.Name), strings.Compare(a.Name, b.Name))
-	})
+	sortGroupSummaries(items)
 	if s.adminGroups == nil {
 		s.adminGroups = make(map[string][]groupSummary)
 	}
@@ -88,7 +90,18 @@ func (s *Server) libraryGroups(w http.ResponseWriter, r *http.Request, session S
 		for _, lib := range s.home {
 			ids = append(ids, s.metadataGroup(lib, kind)[p.Get("source")]...)
 		}
-		slices.Sort(ids)
+		libraries := make(map[int64]string, len(s.state.Libraries))
+		for _, lib := range s.state.Libraries {
+			libraries[lib.ID] = lib.Name
+		}
+		compare := groupNameOrder()
+		slices.SortFunc(ids, func(a, b int64) int {
+			x, y := s.books[a], s.books[b]
+			if n := compare(libraries[x.Library], libraries[y.Library]); n != 0 {
+				return n
+			}
+			return cmp.Or(compare(x.Path, y.Path), cmp.Compare(a, b))
+		})
 		page, pages, start, end := adminPage(p.Get("page"), len(ids))
 		works := make([]shelfBook, 0, end-start)
 		for _, id := range ids[start:end] {
@@ -112,36 +125,60 @@ func (s *Server) libraryGroups(w http.ResponseWriter, r *http.Request, session S
 }
 
 func (s *Server) adminTagPage(w http.ResponseWriter, r *http.Request, session Session, query string) {
-	const from = ` FROM tags WHERE reader_id=(SELECT id FROM readers WHERE public_key=?) AND instr(lower(name),?)>0`
-	var total int
-	if err := s.db.QueryRowContext(r.Context(), "SELECT count(*)"+from, session.readerID, query).Scan(&total); err != nil {
+	items := []groupSummary{}
+	err := readRowsContext(r.Context(), s.db, `SELECT id,name FROM tags
+ WHERE reader_id=(SELECT id FROM readers WHERE public_key=?) AND instr(lower(name),?)>0`, func(rows *sql.Rows) error {
+		var item groupSummary
+		if err := rows.Scan(&item.ID, &item.Name); err != nil {
+			return err
+		}
+		items = append(items, item)
+		return nil
+	}, session.readerID, query)
+	if err != nil {
 		storageError(w, err)
 		return
 	}
+	sortGroupSummaries(items)
+	total := len(items)
 	page, pages, start, end := adminPage(r.URL.Query().Get("page"), total)
-	items := []groupSummary{}
+	items = items[start:end]
+	// Only expand associations for this page, in the same order as the sorted names.
+	ids := make([]int64, len(items))
+	for i, item := range items {
+		ids[i] = item.ID
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		storageError(w, err)
+		return
+	}
+	last := -1
 	var seen map[int64]bool
-	err := readRowsContext(r.Context(), s.db, `SELECT t.id,t.name,bt.book_id,t.tracks FROM (SELECT id,name,
- (SELECT count(*) FROM audio_tags x JOIN audio_tracks a ON a.id=x.track_id WHERE x.tag_id=tags.id AND a.active=1) AS tracks`+from+`
- ORDER BY name,id LIMIT ? OFFSET ?) t LEFT JOIN book_tags bt ON bt.tag_id=t.id ORDER BY t.name,t.id`, func(rows *sql.Rows) error {
-		var item groupSummary
+	err = readRowsContext(r.Context(), s.db, `WITH page AS MATERIALIZED (
+ SELECT t.key AS position,t.value AS id,
+ (SELECT count(*) FROM audio_tags x JOIN audio_tracks a ON a.id=x.track_id WHERE x.tag_id=t.value AND a.active=1) AS tracks
+ FROM json_each(?) t)
+ SELECT p.position,bt.book_id,p.tracks FROM page p LEFT JOIN book_tags bt ON bt.tag_id=p.id ORDER BY p.position`, func(rows *sql.Rows) error {
+		var index, tracks int
 		var id sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.Name, &id, &item.Count); err != nil {
+		if err := rows.Scan(&index, &id, &tracks); err != nil {
 			return err
 		}
-		if len(items) == 0 || items[len(items)-1].ID != item.ID {
-			items = append(items, item)
+		if index != last {
+			last = index
+			items[index].Count = tracks
 			seen = map[int64]bool{}
 		}
 		if book, ok := s.books[id.Int64]; id.Valid && ok {
 			work := s.home[book.Library].editions[workPath(book)][0]
 			if !seen[work] {
 				seen[work] = true
-				items[len(items)-1].Count++
+				items[index].Count++
 			}
 		}
 		return nil
-	}, session.readerID, query, end-start, start)
+	}, string(raw))
 	if err != nil {
 		storageError(w, err)
 		return

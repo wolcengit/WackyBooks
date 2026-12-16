@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -62,6 +63,33 @@ func TestBrowsePaging(t *testing.T) {
 	books, _ = s.browse(url.Values{"view": {"library"}, "library": {"2"}}, visible)
 	if len(books) != 0 {
 		t.Fatal("private library returned books")
+	}
+}
+
+func TestBrowseGroupNameOrder(t *testing.T) {
+	s := Server{books: map[int64]Book{}}
+	names := []string{"安宁"}
+	for i := 1; i <= 26; i++ {
+		names = append(names, "系列"+strconv.Itoa(i))
+	}
+	names = append(names, "张三")
+	for i, name := range names {
+		id := int64(len(names) - i)
+		s.books[id] = Book{ID: id, Library: 1 + id%2, Path: name + ".txt",
+			Metadata: Metadata{Authors: []string{name}, Publisher: name, Series: name}}
+	}
+	s.rebuildHome(0)
+	visible := map[int64]bool{1: true, 2: true}
+	for _, kind := range []string{"publishers", "authors", "series"} {
+		_, first := s.browse(url.Values{"view": {kind}}, visible)
+		_, second := s.browse(url.Values{"view": {kind}, "groupPage": {"2"}}, visible)
+		if first.Selected != names[0] || first.GroupPages != 2 || !slices.Equal(first.Names, names[:24]) || !slices.Equal(second.Names, names[24:]) {
+			t.Errorf("%s: first=%+v second=%+v", kind, first, second)
+		}
+		books, selected := s.browse(url.Values{"view": {kind}, "name": {"系列24"}}, visible)
+		if selected.GroupPage != 2 || selected.Selected != "系列24" || len(books) != 1 || books[0].Path != "系列24.txt" {
+			t.Errorf("%s: selected=%+v books=%v", kind, selected, books)
+		}
 	}
 }
 

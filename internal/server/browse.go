@@ -12,6 +12,13 @@ import (
 	"golang.org/x/text/language"
 )
 
+func groupNameOrder() func(string, string) int {
+	c := collate.New(language.Chinese, collate.Numeric)
+	return func(a, b string) int {
+		return cmp.Or(c.CompareString(a, b), strings.Compare(a, b))
+	}
+}
+
 func (s *Server) titleOrder() func(int64, int64) int {
 	c := collate.New(language.Chinese)
 	return func(a, b int64) int {
@@ -186,8 +193,7 @@ func (s *Server) browse(params url.Values, visible map[int64]bool) ([]shelfBook,
 		for name := range groups {
 			names = append(names, name)
 		}
-		c := collate.New(language.Chinese)
-		slices.SortFunc(names, func(a, b string) int { return cmp.Or(c.CompareString(a, b), strings.Compare(a, b)) })
+		slices.SortFunc(names, groupNameOrder())
 		if groups[p.Selected] == nil {
 			p.Selected = names[0]
 		}
