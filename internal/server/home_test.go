@@ -27,6 +27,13 @@ func TestHomeWorks(t *testing.T) {
 	if count != 31 || len(books) != 12 || !seen[1] || !seen[31] || !seen[32] || !seen[22] || seen[21] {
 		t.Fatalf("count=%d books=%v", count, seen)
 	}
+	s.state.PageSizes = defaultDisplaySettings().pageSizes
+	s.state.PageSizes.Home = 20
+	books, _ = s.homeBooks(map[int64]bool{1: true}, nil)
+	if len(books) != 20 {
+		t.Fatalf("resized home without reindexing: got %d books", len(books))
+	}
+	s.state.PageSizes.Home = 10
 	delete(s.books, 32)
 	s.rebuildHome(2)
 	books, count = s.homeBooks(map[int64]bool{1: true, 2: true}, nil)

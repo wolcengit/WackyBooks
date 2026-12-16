@@ -123,8 +123,14 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 	}
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	if limit < 1 || limit > 50 {
-		limit = 50
+	if limit < 1 || limit > maxPageSize {
+		s.mu.Lock()
+		sizes := s.state.displaySettings()
+		s.mu.Unlock()
+		limit = sizes.Audio
+		if view == "recent" || view == "new" {
+			limit = sizes.AudioHome
+		}
 	}
 	offset = max(0, offset)
 	from := ` FROM audio_tracks a`
@@ -217,7 +223,7 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 		}
 		return
 	}
-	reply(w, map[string]any{"items": items, "groups": categories, "total": total, "offset": offset})
+	reply(w, map[string]any{"items": items, "groups": categories, "total": total, "offset": offset, "limit": limit})
 }
 
 // Bound parallel decoding even when many album covers enter the viewport together.

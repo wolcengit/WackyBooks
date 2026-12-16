@@ -15,6 +15,7 @@ func (s *Server) governance(w http.ResponseWriter, r *http.Request, actor string
 		s.reviewAI(w, r, actor)
 		return
 	}
+	size := s.state.displaySettings().AI
 	s.mu.Unlock()
 	defer s.mu.Lock()
 	switch r.Method + " " + r.URL.Path {
@@ -23,7 +24,7 @@ func (s *Server) governance(w http.ResponseWriter, r *http.Request, actor string
 	case "POST /api/ai/jobs":
 		s.aiJobAction(w, r)
 	case "GET /api/ai/jobs", "GET /api/ai/review", "GET /api/ai/history", "GET /api/ai/aliases":
-		s.aiPage(w, r)
+		s.aiPage(w, r, size)
 	case "POST /api/ai/history", "DELETE /api/ai/history", "DELETE /api/ai/aliases", "DELETE /api/ai/jobs":
 		var in struct {
 			ID     int64
@@ -76,7 +77,7 @@ func (s *Server) governance(w http.ResponseWriter, r *http.Request, actor string
 		fail(w, 404, "接口不存在")
 	}
 }
-func (s *Server) aiPage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) aiPage(w http.ResponseWriter, r *http.Request, size int) {
 	p := r.URL.Query()
 	kind := p.Get("kind")
 	if kind != "" && !metadataKind(kind) {
@@ -133,7 +134,7 @@ func (s *Server) aiPage(w http.ResponseWriter, r *http.Request) {
 		storageError(w, err)
 		return
 	}
-	page, pages, start, end := adminPage(p.Get("page"), total)
+	page, pages, start, end := adminPage(p.Get("page"), total, size)
 	items := []map[string]any{}
 	var active bool
 	columns := strings.Split(fields, ",")

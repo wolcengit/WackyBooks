@@ -1,4 +1,4 @@
-import { onUnmounted, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 
 export function clock(seconds) {
   const n = Math.max(0, Math.floor(seconds || 0));
@@ -6,10 +6,11 @@ export function clock(seconds) {
   return (n >= 3600 ? Math.floor(n / 3600) + ':' : '') + pad(Math.floor(n / 60) % 60) + ':' + pad(n % 60);
 }
 
-export function useAudio({ api, notice, signed, onLogout }) {
+export function useAudio({ api, notice, signed, onLogout, catalog }) {
   const element = ref(null), current = ref(null), playing = ref(false);
   const time = ref(0), duration = ref(0), rate = ref(1), mode = ref('order'), sleep = ref(0);
   const index = ref(0), total = ref(0), queue = ref([]), start = ref(0), queueOpen = ref(false);
+  const queueSize = computed(() => catalog.value.pageSizes?.Audio ?? 50);
   const error = ref('');
   let filter = {}, revision = 0, queueRevision = 0, timer, lastSave = 0, lastWrite = Promise.resolve();
   async function list(params, signal) {
@@ -58,10 +59,10 @@ export function useAudio({ api, notice, signed, onLogout }) {
     playing.value = false;
     if (!element.value.ended) save();
   }
-  async function showQueue(offset = Math.floor(index.value / 50) * 50) {
+  async function showQueue(offset = Math.floor(index.value / queueSize.value) * queueSize.value) {
     const token = ++queueRevision;
     try {
-      const result = await list({ ...filter, view: 'tracks', offset });
+      const result = await list({ ...filter, view: 'tracks', offset, limit: queueSize.value });
       if (token !== queueRevision) return;
       queue.value = result.items;
       start.value = offset;
@@ -130,11 +131,12 @@ export function useAudio({ api, notice, signed, onLogout }) {
     clearTimeout(timer);
     if (minutes) timer = setTimeout(() => { ++revision; element.value?.pause(); sleep.value = 0; }, minutes * 60000);
   });
+  watch(queueSize, () => { if (queueOpen.value) showQueue(); });
   watch(rate, speed => { if (element.value) element.value.playbackRate = speed; });
   watch(signed, active => { if (!active) { close(); mode.value = 'order'; rate.value = 1; } });
   onLogout(close);
   window.addEventListener('pagehide', save);
   onUnmounted(() => { clearTimeout(timer); window.removeEventListener('pagehide', save); });
-  return { element, current, playing, time, duration, rate, mode, sleep, index, total, queue, start, queueOpen, error,
+  return { element, current, playing, time, duration, rate, mode, sleep, index, total, queue, start, queueOpen, queueSize, error,
     list, select, playWork, step, showQueue, jump: offset => select(filter, offset), close, seek, ready, update, paused, ended, failed, play };
 }

@@ -5,7 +5,7 @@ import { clock } from '../composables/useAudio.js';
 import AudioArt from './AudioArt.vue';
 import MediaActions from './MediaActions.vue';
 const { audio } = useAppContext();
-const { element, current, playing, time, duration, rate, mode, sleep, index, total, queue, start, queueOpen, error } = audio;
+const { element, current, playing, time, duration, rate, mode, sleep, index, total, queue, start, queueOpen, queueSize, error } = audio;
 function toggleQueue() {
   queueOpen.value = !queueOpen.value;
   if (queueOpen.value) audio.showQueue();
@@ -16,8 +16,8 @@ function toggleQueue() {
   <footer v-if="current" class="player" aria-label="音频播放器">
     <section v-if="queueOpen" class="queue" aria-label="播放队列">
       <div class="tools"><strong>播放队列 · {{ index + 1 }} / {{ total }}</strong>
-        <button :disabled="!start" @click="audio.showQueue(start-50)" title="上一页">上一页</button>
-        <button :disabled="start+50>=total" @click="audio.showQueue(start+50)" title="下一页">下一页</button>
+        <button :disabled="!start" @click="audio.showQueue(start - queueSize)" title="上一页">上一页</button>
+        <button :disabled="start + queueSize>=total" @click="audio.showQueue(start + queueSize)" title="下一页">下一页</button>
         <button @click="toggleQueue" title="收起队列"><X /></button>
       </div>
       <div v-for="(t,i) in queue" :key="t.ID" class="queue-row" :class="{ selected:t.ID===current.ID }">

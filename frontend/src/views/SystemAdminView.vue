@@ -5,8 +5,30 @@ import AISettings from '../components/AISettings.vue';
 
 const {
   session: { busy },
-  system: { tasks, taskPage, taskPages, loadTasks, taskStatus, cancelScan, pageSizeInput, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction },
+  system: { tasks, taskPage, taskPages, loadTasks, taskStatus, cancelScan, pageSizes, resetPageSizes, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction },
 } = useAppContext();
+
+const sizeGroups = [
+  ['书架与阅读', [
+    ['Home', '首页最近阅读、最近新增各显示'],
+    ['BooksPerPage', '封面列表每页书籍数', '含书库、分类下的书籍、收藏和标签内容'],
+    ['Groups', '顶部分类每页项数', '适用于出版社、作者、系列和标签'],
+    ['Search', '超级搜索每次加载条数'],
+    ['CSV', 'CSV 预览每页数据行数'],
+  ]],
+  ['音频与视频', [
+    ['AudioHome', '继续收听、最近更新各显示'],
+    ['Audio', '音频列表每页项数', '含音乐、有声书、分类和播放队列'],
+    ['Video', '视频每页项数'],
+  ]],
+  ['后台管理', [
+    ['Libraries', '书库列表每页项数'],
+    ['LibraryGroups', '书目管理每页项数', '含书名、出版社、作者、系列和标签'],
+    ['AI', 'AI 书目治理每页记录数'],
+    ['Users', '用户管理每页人数'],
+    ['Tasks', '后台任务每页记录数'],
+  ]],
+];
 
 function scanDetail(task) {
   if (task.Error) return task.Error;
@@ -51,12 +73,24 @@ function changeLDAPPort() {
     </section>
     <details class="ldap-panel" aria-labelledby="system-settings-heading">
       <summary id="system-settings-heading">系统参数</summary>
-      <form class="form" @submit.prevent="saveSystemSettings">
-        <label>封面列表每页书籍数
-          <input v-model.number="pageSizeInput" type="number" min="1" max="100" step="1" required>
-        </label>
-        <button class="primary" :disabled="busy">保存系统参数</button>
+      <form v-if="pageSizes" class="display-settings" @submit.prevent="saveSystemSettings" @input="settingsMessage = ''; settingsError = ''">
+        <p>显示数量适用于所有用户。请输入 1 到 100 之间的整数。</p>
+        <div class="size-groups">
+          <fieldset v-for="[title, fields] in sizeGroups" :key="title" :disabled="busy">
+            <legend>{{ title }}</legend>
+            <label v-for="[key, label, hint] in fields" :key="key">
+              <span>{{ label }}<small v-if="hint" :id="'hint-' + key">{{ hint }}</small></span>
+              <input v-model.number="pageSizes[key]" :name="key" :aria-label="label" :aria-describedby="hint ? 'hint-' + key : undefined"
+                type="number" min="1" max="100" step="1" required>
+            </label>
+          </fieldset>
+        </div>
+        <div class="actions">
+          <button class="primary" :disabled="busy">保存系统参数</button>
+          <button type="button" :disabled="busy" @click="resetPageSizes">恢复默认值</button>
+        </div>
       </form>
+      <p v-else-if="!settingsError" role="status">正在加载系统参数…</p>
       <p v-if="settingsError" class="error ldap-result" role="alert">{{ settingsError }}</p>
       <p v-if="settingsMessage" class="ldap-result" role="status">{{ settingsMessage }}</p>
     </details>
@@ -130,3 +164,14 @@ function changeLDAPPort() {
     </details>
   </main>
 </template>
+
+<style scoped>
+.display-settings { display: grid; gap: 1.15rem; }
+.display-settings p, .display-settings small { color: var(--muted); font-size: .85rem; }
+.size-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1.6rem; }
+.size-groups fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.size-groups legend { padding: 0; margin-bottom: .3rem; font-size: 1rem; font-weight: 650; }
+.size-groups label { display: flex; align-items: center; justify-content: space-between; gap: .65rem; border-top: 1px solid var(--line); padding: .65rem 0; font-size: .92rem; }
+.size-groups small { display: block; margin-top: .15rem; font-size: .8rem; }
+.size-groups input { flex: none; width: 5rem; min-width: 0; text-align: center; font-variant-numeric: tabular-nums; }
+</style>

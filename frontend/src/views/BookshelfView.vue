@@ -89,7 +89,7 @@ const grids = computed(() => home.value ? visibleSections.value.slice(1) : visib
       </nav>
     </template>
     <ShelfGroupList v-if="groupLabel && groupRows.length" :key="page"
-      :browse="catalog.browse" @turn="browsePage"
+      :browse="catalog.browse" :page-size="catalog.pageSizes?.Groups" @turn="browsePage"
       :label="groupLabel" :route="page" :groups="groupRows" :selected="selectedGroup?.id ?? selectedGroup?.name" />
     <div class="shelves">
     <p v-if="page==='search' && searchError" class="empty" role="alert">{{ searchError }}</p>

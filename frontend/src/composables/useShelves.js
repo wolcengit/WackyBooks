@@ -105,7 +105,7 @@ export function useShelves({ catalog, browsePage }, { page, parts, library }, { 
     if (page.value === 'search' && !searchBooks.value.length && (searchBusy.value || searchError.value)) return [];
     return sections.value.map(section => {
       const key = groupLabel.value ? link(page.value, section.id ?? section.name) : JSON.stringify([currentFolder.value, section.name]);
-      const books = groupCards(section.books, page.value === 'home' ? 10 : Infinity);
+      const books = groupCards(section.books, page.value === 'home' ? catalog.value.pageSizes?.Home ?? 10 : Infinity);
       const info = catalog.value.browse ?? catalog.value.tagPage ?? catalog.value.favoritePages?.[section.name];
       return { ...section, key, books, tracks: info?.tracks || [], pageCount: info?.pages ?? 1, currentPage: info?.page ?? 1 };
     });

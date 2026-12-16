@@ -37,9 +37,11 @@ func entry(b Book, date time.Time) homeEntry {
 	return homeEntry{b.Library, workPath(b), date, b.Title}
 }
 
-// 每个书库的前十名足以合并出所有可见书库的前十名。
-func topWorks(top []homeEntry, item homeEntry) []homeEntry {
-	const limit = 10
+// Keep enough entries per library for a later increase without a rescan.
+func topWorks(top []homeEntry, item homeEntry, limit int) []homeEntry {
+	if len(top) == limit && item.date.Before(top[limit-1].date) {
+		return top
+	}
 	i := 0
 	for i < len(top) {
 		other := top[i]
@@ -94,7 +96,7 @@ func (s *Server) addHomeBook(b Book) {
 	}
 	item := entry(b, b.Added)
 	lib.editions[item.work] = append(lib.editions[item.work], b.ID)
-	lib.added = topWorks(lib.added, item)
+	lib.added = topWorks(lib.added, item, maxPageSize)
 }
 
 // Read through ties at the cutoff so topWorks can apply the same title ordering.
@@ -106,13 +108,14 @@ func (s *Server) recentReading(ctx context.Context, session Session) (map[int64]
 	defer rows.Close()
 	reading := map[int64]Reading{}
 	seen := map[int64]bool{}
+	limit := s.state.displaySettings().Home
 	var cutoff int64
 	for rows.Next() {
 		var id, opened int64
 		if err := rows.Scan(&id, &opened); err != nil {
 			return nil, err
 		}
-		if len(seen) >= 10 && opened < cutoff {
+		if len(seen) >= limit && opened < cutoff {
 			break
 		}
 		b, ok := s.accessibleBook(session, id)
@@ -131,19 +134,20 @@ func (s *Server) recentReading(ctx context.Context, session Session) (map[int64]
 }
 
 func (s *Server) homeBooks(visible map[int64]bool, reading map[int64]Reading) ([]shelfBook, int) {
+	limit := s.state.displaySettings().Home
 	var added, recent []homeEntry
 	count := 0
 	for id, lib := range s.home {
 		if visible[id] {
 			count += len(lib.editions)
-			for _, item := range lib.added {
-				added = topWorks(added, item)
+			for _, item := range lib.added[:min(limit, len(lib.added))] {
+				added = topWorks(added, item, limit)
 			}
 		}
 	}
 	for id, record := range reading {
 		if b, ok := s.books[id]; ok && visible[b.Library] {
-			recent = topWorks(recent, entry(b, record.Opened))
+			recent = topWorks(recent, entry(b, record.Opened), limit)
 		}
 	}
 	books := []shelfBook{}

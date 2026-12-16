@@ -102,7 +102,7 @@ func (s *Server) libraryGroups(w http.ResponseWriter, r *http.Request, session S
 			}
 			return cmp.Or(compare(x.Path, y.Path), cmp.Compare(a, b))
 		})
-		page, pages, start, end := adminPage(p.Get("page"), len(ids))
+		page, pages, start, end := adminPage(p.Get("page"), len(ids), s.state.displaySettings().LibraryGroups)
 		works := make([]shelfBook, 0, end-start)
 		for _, id := range ids[start:end] {
 			works = append(works, compactBook(s.books[id]))
@@ -120,7 +120,7 @@ func (s *Server) libraryGroups(w http.ResponseWriter, r *http.Request, session S
 		}
 		items = filtered
 	}
-	page, pages, start, end := adminPage(p.Get("page"), len(items))
+	page, pages, start, end := adminPage(p.Get("page"), len(items), s.state.displaySettings().LibraryGroups)
 	reply(w, map[string]any{"items": items[start:end], "page": page, "pages": pages, "total": len(items)})
 }
 
@@ -141,7 +141,7 @@ func (s *Server) adminTagPage(w http.ResponseWriter, r *http.Request, session Se
 	}
 	sortGroupSummaries(items)
 	total := len(items)
-	page, pages, start, end := adminPage(r.URL.Query().Get("page"), total)
+	page, pages, start, end := adminPage(r.URL.Query().Get("page"), total, s.state.displaySettings().LibraryGroups)
 	items = items[start:end]
 	// Only expand associations for this page, in the same order as the sorted names.
 	ids := make([]int64, len(items))

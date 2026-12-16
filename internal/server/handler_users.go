@@ -95,7 +95,7 @@ func (s *Server) userManagement(w http.ResponseWriter, r *http.Request) {
 			return a < b
 		})
 		params := r.URL.Query()
-		page, pages, start, end := adminPage(params.Get("page"), len(ids))
+		page, pages, start, end := adminPage(params.Get("page"), len(ids), s.state.displaySettings().Users)
 		if params.Has("page") {
 			ids = ids[start:end]
 		}

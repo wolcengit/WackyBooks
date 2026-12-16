@@ -31,8 +31,8 @@ async function load(at = 0) {
   error.value = '';
   try {
     const [result, resume] = await Promise.all([
-      audio.list({ ...filter.value, view, offset: at, limit: home ? 12 : 50 }, controller.signal),
-      home ? audio.list({ ...filter.value, view: 'recent', limit: 12 }, controller.signal) : null,
+      audio.list({ ...filter.value, view, offset: at }, controller.signal),
+      home ? audio.list({ ...filter.value, view: 'recent' }, controller.signal) : null,
     ]);
     if (controller.signal.aborted) return;
     data.value = result;
@@ -104,10 +104,10 @@ load();
         </div>
       </div>
       <div v-else class="empty"><p>{{ scanPending ? '正在扫描书库…' : query ? '未找到匹配的音频' : '暂无音频' }}</p><button v-if="admin && !query && !scanPending" @click="go('admin-libraries')">管理书库</button></div>
-      <nav v-if="data.total>50 || offset" class="shelf-pagination">
-        <button :disabled="!offset" aria-label="上一页" @click="load(offset-50)"><ChevronLeft :size="18" /></button>
-        <span>{{ offset/50+1 }} / {{ Math.ceil(data.total/50) }}</span>
-        <button :disabled="offset+50>=data.total" aria-label="下一页" @click="load(offset+50)"><ChevronRight :size="18" /></button>
+      <nav v-if="data.total > data.limit || offset" class="shelf-pagination">
+        <button :disabled="!offset" aria-label="上一页" @click="load(offset - data.limit)"><ChevronLeft :size="18" /></button>
+        <span>{{ offset / data.limit + 1 }} / {{ Math.ceil(data.total / data.limit) }}</span>
+        <button :disabled="offset + data.limit>=data.total" aria-label="下一页" @click="load(offset + data.limit)"><ChevronRight :size="18" /></button>
       </nav>
     </template>
   </main>

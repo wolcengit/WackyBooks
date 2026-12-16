@@ -12,11 +12,11 @@ const sections = [['publishers', '出版社'], ['authors', '作者'], ['series',
 const page = ref(1);
 const showTitles = ref(false);
 const scanning = id => catalog.value.scanningLibraries?.includes(id);
-const size = 10;
+const size = computed(() => catalog.value.pageSizes?.Libraries ?? 10);
 const byName = new Intl.Collator('zh-CN-u-co-pinyin', { numeric: true });
 const sortedLibraries = computed(() => [...catalog.value.libraries].sort((a, b) => byName.compare(a.Name, b.Name) || a.ID - b.ID));
-const pages = computed(() => Math.max(1, Math.ceil(sortedLibraries.value.length / size)));
-const libraries = computed(() => sortedLibraries.value.slice((page.value - 1) * size, page.value * size));
+const pages = computed(() => Math.max(1, Math.ceil(sortedLibraries.value.length / size.value)));
+const libraries = computed(() => sortedLibraries.value.slice((page.value - 1) * size.value, page.value * size.value));
 watch(pages, total => { page.value = Math.min(page.value, total); });
 </script>
 

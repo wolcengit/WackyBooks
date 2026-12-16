@@ -61,6 +61,7 @@ type Session struct {
 // State 保存需要与 SQLite 配置表同步的应用设置。
 type State struct {
 	BooksPerPage int
+	PageSizes    pageSizes
 	Password     string
 	Libraries    []Library
 	LDAP         LDAPConfig
@@ -70,7 +71,7 @@ type State struct {
 
 func (s State) pageSize() int {
 	if s.BooksPerPage <= 0 {
-		return 10
+		return defaultDisplaySettings().BooksPerPage
 	}
 	return s.BooksPerPage
 }
@@ -435,21 +436,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.backgroundTasks(w, r)
 	case "POST /api/tasks":
 		s.cancelScan(w, r)
-	case "POST /api/settings":
-		var settings struct{ BooksPerPage int }
-		if !decode(w, r, &settings) {
-			return
-		}
-		if settings.BooksPerPage < 1 || settings.BooksPerPage > 100 {
-			fail(w, http.StatusBadRequest, "每页书籍数必须是 1 到 100 之间的整数")
-			return
-		}
-		if s.update(w, func(next *State) error {
-			next.BooksPerPage = settings.BooksPerPage
-			return nil
-		}) {
-			reply(w, settings)
-		}
+	case "GET /api/settings", "POST /api/settings":
+		s.systemSettings(w, r)
 	case "POST /api/tags":
 		s.changeTag(w, r, session)
 	case "POST /api/list":

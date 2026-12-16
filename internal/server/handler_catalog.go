@@ -401,7 +401,7 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 	}
 	result := map[string]any{"libraries": libraries, "books": books, "directories": directories,
 		"reading": reader.Reading, "lists": reader.Lists, "favoriteDates": reader.FavoriteDates, "scanning": scanning,
-		"booksPerPage": s.state.pageSize(), "tags": tags}
+		"booksPerPage": s.state.pageSize(), "pageSizes": s.state.displaySettings(), "tags": tags}
 	if view == "meta" && session.Admin {
 		counts := make(map[int64]int, len(libraries))
 		videos := make(map[int64]int, len(libraries))
@@ -445,7 +445,7 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 }
 
 func (s *Server) videoPage(r *http.Request, session Session) ([]shelfBook, bool, error) {
-	const size = 24
+	size := s.state.displaySettings().Video
 	params := r.URL.Query()
 	page, _ := strconv.ParseInt(params.Get("page"), 10, 32)
 	query := "SELECT b.id" + visibleBooks
@@ -480,7 +480,7 @@ func (s *Server) videoPage(r *http.Request, session Session) ([]shelfBook, bool,
 			items = append(items, compactBook(book))
 		}
 		return nil
-	}, append(args, size+1, max(0, page-1)*size)...)
+	}, append(args, size+1, max(0, page-1)*int64(size))...)
 	return items[:min(size, len(items))], len(items) > size, err
 }
 
@@ -503,8 +503,7 @@ func limitAssociations(reader ReaderData, tags []tag, items []shelfBook) {
 	}
 }
 
-func adminPage(requested string, n int) (page, pages, start, end int) {
-	const size = 25
+func adminPage(requested string, n, size int) (page, pages, start, end int) {
 	pages = max(1, (n+size-1)/size)
 	page, _ = strconv.Atoi(requested)
 	page = min(pages, max(1, page))
@@ -522,7 +521,8 @@ func (s *Server) backgroundTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n := len(s.tasks)
-	page, pages, start, end := adminPage(params.Get("page"), n)
+	size := s.state.displaySettings().Tasks
+	page, pages, start, end := adminPage(params.Get("page"), n, size)
 	revision := strconv.Itoa(page) + ":" + strconv.FormatUint(s.taskRevision, 10)
 	result := map[string]any{"page": page, "pages": pages, "revision": revision, "completed": s.completedScans}
 	if params.Get("revision") != revision {
@@ -565,7 +565,7 @@ func (s *Server) searchBooks(w http.ResponseWriter, r *http.Request, session Ses
 		fail(w, 400, "搜索页码无效")
 		return
 	}
-	const pageSize = 48
+	pageSize := s.state.displaySettings().Search
 	books, err := s.listBooks(r.Context(), query+` LIMIT ? OFFSET ?`, append(args, pageSize+1, offset)...)
 	if err != nil {
 		if r.Context().Err() == nil {

@@ -18,7 +18,7 @@ import (
 
 // schema 是首次启动时直接创建的当前数据库结构。
 const schema = `
-CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), password TEXT NOT NULL, ldap TEXT NOT NULL, oidc TEXT NOT NULL, books_per_page INTEGER NOT NULL DEFAULT 10);
+CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), password TEXT NOT NULL, ldap TEXT NOT NULL, oidc TEXT NOT NULL, books_per_page INTEGER NOT NULL DEFAULT 10, page_sizes TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE libraries (id INTEGER PRIMARY KEY, public_key TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL, directory TEXT NOT NULL, formats TEXT NOT NULL DEFAULT '', sequence INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'mixed');
 CREATE TABLE readers (id INTEGER PRIMARY KEY, public_key TEXT NOT NULL UNIQUE, initialized INTEGER NOT NULL DEFAULT 0);
@@ -41,7 +41,7 @@ CREATE TABLE favorites (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFEREN
     book_id INTEGER NOT NULL REFERENCES books(id), added_ms INTEGER, sequence INTEGER NOT NULL, UNIQUE(list_id, book_id));
 CREATE INDEX favorites_book ON favorites(book_id, list_id);
 ` + tagSchema + opdsKeySchema + renameSchema + governanceSchema + audioSchema + audioCollectionSchema + `
-PRAGMA user_version=17;
+PRAGMA user_version=18;
 `
 
 const renameSchema = `
@@ -122,7 +122,7 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 17:
+	case 18:
 		return nil
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
@@ -227,7 +227,19 @@ func initializeStorage(db *sql.DB) error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`PRAGMA user_version=17`); err != nil {
+		fallthrough
+	case 17:
+		var hasSizes bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('settings') WHERE name='page_sizes')`).Scan(&hasSizes); err != nil {
+			return err
+		}
+		if !hasSizes {
+			if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN page_sizes TEXT NOT NULL DEFAULT '{}';
+ UPDATE reading SET position=position*50 WHERE book_id IN (SELECT id FROM books WHERE format='csv')`); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`PRAGMA user_version=18`); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -253,9 +265,13 @@ func writeGlobalSettings(tx *sql.Tx, state State) error {
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`INSERT INTO settings (id,password,ldap,oidc,books_per_page) VALUES (1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
- password=excluded.password,ldap=excluded.ldap,oidc=excluded.oidc,books_per_page=excluded.books_per_page`,
-		state.Password, string(ldap), string(oidc), state.pageSize()); err != nil {
+	sizes, err := json.Marshal(state.displaySettings().pageSizes)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO settings (id,password,ldap,oidc,books_per_page,page_sizes) VALUES (1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+ password=excluded.password,ldap=excluded.ldap,oidc=excluded.oidc,books_per_page=excluded.books_per_page,page_sizes=excluded.page_sizes`,
+		state.Password, string(ldap), string(oidc), state.pageSize(), string(sizes)); err != nil {
 		return err
 	}
 	return nil
@@ -340,9 +356,16 @@ func readRowsContext(ctx context.Context, db *sql.DB, query string, read func(*s
 
 func loadSettings(db *sql.DB) (State, error) {
 	state := State{Users: map[string]User{}}
-	var ldap, oidc string
-	if err := db.QueryRow(`SELECT password,ldap,oidc,books_per_page FROM settings WHERE id=1`).Scan(&state.Password, &ldap, &oidc, &state.BooksPerPage); err != nil {
+	var ldap, oidc, sizes string
+	if err := db.QueryRow(`SELECT password,ldap,oidc,books_per_page,page_sizes FROM settings WHERE id=1`).Scan(&state.Password, &ldap, &oidc, &state.BooksPerPage, &sizes); err != nil {
 		return state, err
+	}
+	state.PageSizes = defaultDisplaySettings().pageSizes
+	if err := json.Unmarshal([]byte(sizes), &state.PageSizes); err != nil {
+		return state, err
+	}
+	if !state.displaySettings().valid() {
+		return state, fmt.Errorf("系统参数中的显示数量超出范围")
 	}
 	config, err := loadLDAPConfig([]byte(ldap))
 	if err != nil {

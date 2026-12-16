@@ -7,13 +7,13 @@ const props = defineProps({
   route: { type: String, required: true },
   groups: { type: Array, required: true },
   browse: Object,
+  pageSize: { type: Number, default: 24 },
   selected: { type: [String, Number], default: '' },
 });
 
 const emit = defineEmits(['turn']);
-const pageSize = 24;
 const page = ref(1);
-const pageCount = computed(() => props.browse?.groupPages ?? Math.max(1, Math.ceil(props.groups.length / pageSize)));
+const pageCount = computed(() => props.browse?.groupPages ?? Math.max(1, Math.ceil(props.groups.length / props.pageSize)));
 const currentPage = computed(() => props.browse?.groupPage ?? Math.min(page.value, pageCount.value));
 function turn(next) {
   if (props.browse) emit('turn', props.browse.page, next);
@@ -21,13 +21,13 @@ function turn(next) {
 }
 const visibleGroups = computed(() => {
   if (props.browse) return props.groups;
-  const offset = (currentPage.value - 1) * pageSize;
-  return props.groups.slice(offset, offset + pageSize);
+  const offset = (currentPage.value - 1) * props.pageSize;
+  return props.groups.slice(offset, offset + props.pageSize);
 });
 
 const selectedPage = computed(() => {
   const index = props.groups.findIndex(group => (group.id ?? group.name) === props.selected);
-  return Math.floor(Math.max(0, index) / pageSize) + 1;
+  return Math.floor(Math.max(0, index) / props.pageSize) + 1;
 });
 watch([() => props.selected, selectedPage], () => {
   page.value = selectedPage.value;

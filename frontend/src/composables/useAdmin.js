@@ -5,7 +5,7 @@ export function useAdmin({ api, task, notice, loadCatalog, scanPending, catalogL
   const ldapTestUsername = ref(''), ldapTestPassword = ref('');
   const oidcForm = ref(null), oidcMessage = ref(''), oidcError = ref('');
   const tasks = ref([]);
-  const pageSizeInput = ref(10), settingsMessage = ref(''), settingsError = ref('');
+  const pageSizes = ref(null), pageDefaults = ref(null), settingsMessage = ref(''), settingsError = ref('');
 
   const taskPage = ref(1), taskPages = ref(1);
   let revision = '', completed, pending;
@@ -40,12 +40,25 @@ export function useAdmin({ api, task, notice, loadCatalog, scanPending, catalogL
       }
     });
   }
+  async function loadSystemSettings(signal) {
+    const data = await (await api('/api/settings', 'GET', undefined, false, signal)).json();
+    if (signal.aborted) return;
+    pageSizes.value = data.current;
+    pageDefaults.value = data.defaults;
+  }
+  function resetPageSizes() {
+    pageSizes.value = { ...pageDefaults.value };
+    settingsError.value = '';
+    settingsMessage.value = '已填入默认值，保存后生效';
+  }
   function saveSystemSettings() {
     return task(async () => {
       settingsMessage.value = '';
-      const settings = await (await api('/api/settings', 'POST', { BooksPerPage: pageSizeInput.value })).json();
+      const settings = await (await api('/api/settings', 'POST', pageSizes.value)).json();
       catalog.value.booksPerPage = settings.BooksPerPage;
-      pageSizeInput.value = settings.BooksPerPage;
+      catalog.value.pageSizes = settings;
+      pageSizes.value = { ...settings };
+      if (page.value === 'admin') await loadTasks(1);
       settingsMessage.value = '系统参数已保存';
     }, settingsError);
   }
@@ -94,10 +107,15 @@ export function useAdmin({ api, task, notice, loadCatalog, scanPending, catalogL
     }, ldapError);
   }
 
-  watch([page, admin, signed], ([route, isAdmin, isSigned]) => {
+  watch([page, admin, signed], ([route, isAdmin, isSigned], _, onCleanup) => {
     if (!isAdmin || !isSigned) return;
     if (route === 'admin') {
-      pageSizeInput.value = catalog.value.booksPerPage ?? 10;
+      pageSizes.value = null;
+      const controller = new AbortController();
+      onCleanup(() => controller.abort());
+      void loadSystemSettings(controller.signal).catch(error => {
+        if (!controller.signal.aborted) settingsError.value = error.message;
+      });
       settingsMessage.value = '';
       settingsError.value = '';
       ldapForm.value = null;
@@ -130,5 +148,5 @@ export function useAdmin({ api, task, notice, loadCatalog, scanPending, catalogL
 
   onUnmounted(() => clearInterval(taskPoll));
 
-  return { tasks, taskPage, taskPages, loadTasks, taskStatus, cancelScan, pageSizeInput, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction };
+  return { tasks, taskPage, taskPages, loadTasks, taskStatus, cancelScan, pageSizes, resetPageSizes, settingsMessage, settingsError, saveSystemSettings, ldapForm, ldapMessage, ldapError, ldapTestUsername, ldapTestPassword, ldapAction, oidcForm, oidcMessage, oidcError, oidcAction };
 }

@@ -7,7 +7,7 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
   const position = ref(0), progress = ref(null), pageCount = ref(null), textReader = ref(null);
   const proseReader = ref(null), foliateReader = ref(null), imageHost = ref(null), imageSource = ref(null), videoSource = ref(null);
   let readerView;
-  const csvPageSize = 50;
+  let csvPageSize = 50;
   const csvRows = ref(null);
   const configPreview = ref(null);
   const markdownPreview = ref(null);
@@ -41,7 +41,8 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     const now = performance.now();
     const elapsedMS = reading.since === null ? 0 : Math.min(30000, Math.round(now - reading.since));
     reading.since = readingActive() ? now : null;
-    const payload = { id: reading.id, position: position.value, progress: progress.value, elapsedMS };
+    const savedPosition = csvRows.value ? position.value * csvPageSize : position.value;
+    const payload = { id: reading.id, position: savedPosition, progress: progress.value, elapsedMS };
     // Keep writes for the current reading visit in the order that changes occurred.
     reading.pending = reading.pending.then(async () => {
       if (!signed.value || identity.value !== reading.identity) return;
@@ -311,8 +312,9 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
             if (errors.length || !data.length || data.some(row => row.length !== data[0].length)) {
               throw new Error('不是合法 CSV。');
             }
+            csvPageSize = catalog.value.pageSizes?.CSV ?? 50;
             csvRows.value = data;
-            position.value = Math.max(0, Math.min(position.value, csvPageCount.value - 1));
+            position.value = Math.max(0, Math.min(Math.floor(position.value / csvPageSize), csvPageCount.value - 1));
             progress.value = Math.round(100 * (position.value + 1) / csvPageCount.value);
           } else {
             let html = '';

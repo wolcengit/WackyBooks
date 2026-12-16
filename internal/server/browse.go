@@ -188,7 +188,7 @@ func (s *Server) browse(params url.Values, visible map[int64]bool) ([]shelfBook,
 		}
 	}
 	if kind != "library" && len(groups) > 0 {
-		const size = 24
+		size := s.state.displaySettings().Groups
 		names := make([]string, 0, len(groups))
 		for name := range groups {
 			names = append(names, name)
