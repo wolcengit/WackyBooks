@@ -24,18 +24,46 @@ func (s *Server) governance(w http.ResponseWriter, r *http.Request, actor string
 		s.aiJobAction(w, r)
 	case "GET /api/ai/jobs", "GET /api/ai/review", "GET /api/ai/history", "GET /api/ai/aliases":
 		s.aiPage(w, r)
-	case "POST /api/ai/history", "DELETE /api/ai/aliases":
-		var in struct{ ID int64 }
+	case "POST /api/ai/history", "DELETE /api/ai/history", "DELETE /api/ai/aliases", "DELETE /api/ai/jobs":
+		var in struct {
+			ID     int64
+			IDs    []int64
+			Action string
+		}
 		if !decode(w, r, &in) {
 			return
 		}
-		var err error
-		if r.Method == "DELETE" {
-			_, err = s.db.ExecContext(r.Context(), "DELETE FROM metadata_aliases WHERE id=?", in.ID)
-		} else {
-			err = s.undoChange(r.Context(), in.ID)
+		if in.ID != 0 && in.IDs == nil {
+			in.IDs = []int64{in.ID}
+		} else if in.ID != 0 {
+			fail(w, 400, "请勿同时指定单条和批量记录")
+			return
 		}
-		if err == errAlreadyUndone || err == errBookOffline || err == errLaterChange || err == errFieldChanged {
+		slices.Sort(in.IDs)
+		if len(in.IDs) == 0 || len(in.IDs) > 100 || in.IDs[0] <= 0 || len(slices.Compact(in.IDs)) != len(in.IDs) {
+			fail(w, 400, "请选择 1 到 100 条不重复的记录")
+			return
+		}
+		var err error
+		switch {
+		case r.Method == "DELETE" && in.Action == "":
+			switch r.URL.Path {
+			case "/api/ai/jobs":
+				err = s.deleteAIJobs(r.Context(), in.IDs)
+			case "/api/ai/aliases":
+				err = s.updateSelection(r.Context(), "DELETE FROM metadata_aliases WHERE id IN (SELECT value FROM json_each(?))", in.IDs)
+			case "/api/ai/history":
+				err = s.updateSelection(r.Context(), "UPDATE metadata_changes SET deleted=1 WHERE deleted=0 AND id IN (SELECT value FROM json_each(?))", in.IDs)
+			}
+		case r.Method == "POST" && in.Action == "restore":
+			err = s.updateSelection(r.Context(), "UPDATE metadata_changes SET deleted=0 WHERE deleted=1 AND id IN (SELECT value FROM json_each(?))", in.IDs)
+		case r.Method == "POST" && (in.Action == "undo" || in.Action == "" && in.ID != 0):
+			err = s.undoChange(r.Context(), in.IDs...)
+		default:
+			fail(w, 400, "无效的操作")
+			return
+		}
+		if err == errStaleSelection || err == errAlreadyUndone || err == errBookOffline || err == errLaterChange || err == errFieldChanged {
 			fail(w, 409, err.Error())
 			return
 		}
@@ -65,10 +93,13 @@ func (s *Server) aiPage(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/ai/jobs":
 		table = "ai_jobs"
+		filters = append(filters, "status!='deleted'")
 		fields = "id,kind,scope,status,created,total,done,calls,tokens,error,model"
 	case "/api/ai/history":
 		table = "metadata_changes"
-		fields = "id,kind,names,actor,origin,count,created,undone"
+		fields = "id,kind,names,actor,origin,count,created,undone,deleted"
+		filters = append(filters, "deleted=?")
+		args = append(args, p.Get("deleted") == "1")
 	case "/api/ai/aliases":
 		table = "metadata_aliases"
 		fields = "id,kind,source,target"

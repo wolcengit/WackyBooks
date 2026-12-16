@@ -108,6 +108,21 @@ func (s *Server) queueAI(sel aiSelection, auto bool) (int64, error) {
 	s.wakeAILocked()
 	return res.LastInsertId()
 }
+
+// Keep the job ID for existing suggestions and prevent reuse by later jobs.
+func (s *Server) deleteAIJobs(ctx context.Context, ids []int64) error {
+	a := &s.aiWorker
+	a.Lock()
+	defer a.Unlock()
+	err := s.updateSelection(ctx, `UPDATE ai_jobs SET status='deleted',selection='{}',cursor='',error='',model='',
+ kind='',scope='',created=0,total=0,done=0,calls=0,tokens=0
+ WHERE status!='deleted' AND id IN (SELECT value FROM json_each(?))`, ids)
+	if err == nil && a.cancel != nil && slices.Contains(ids, a.current) {
+		a.cancel()
+	}
+	return err
+}
+
 func (s *Server) aiJobAction(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		aiSelection
@@ -414,7 +429,7 @@ func (s *Server) runAIJob(ctx context.Context, cfg aiConfig, job aiJob) error {
 		}
 	}
 	names, candidates := s.aiNames(job)
-	if _, err := s.db.ExecContext(ctx, `UPDATE ai_jobs SET total=? WHERE id=?`, job.Done+len(names), job.ID); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE ai_jobs SET total=? WHERE id=? AND status='running'`, job.Done+len(names), job.ID); err != nil {
 		return err
 	}
 	// Read larger cache windows for incremental jobs, but checkpoint every model batch.
@@ -486,7 +501,7 @@ func (s *Server) analyzeBatch(ctx context.Context, cfg aiConfig, job aiJob, inpu
 		return err
 	}
 	items, tokens, err := cfg.analyze(ctx, job.Kind, inputs)
-	if _, e := s.db.Exec(`UPDATE ai_jobs SET calls=calls+1,tokens=tokens+? WHERE id=?`, tokens, job.ID); e != nil {
+	if _, e := s.db.Exec(`UPDATE ai_jobs SET calls=calls+1,tokens=tokens+? WHERE id=? AND status!='deleted'`, tokens, job.ID); e != nil {
 		return e
 	}
 	if err == nil {

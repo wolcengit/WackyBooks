@@ -570,3 +570,171 @@ func TestAIJobPauseResumeAndCancel(t *testing.T) {
 		t.Fatal(status, err)
 	}
 }
+
+func TestAIBatchHistory(t *testing.T) {
+	s := aiFixture(t)
+	books := map[string]Book{"one.txt": {Library: 1, Path: "one.txt", Format: "txt", Metadata: Metadata{Authors: []string{"甲"}, Publisher: "原社"}}}
+	if err := s.indexBooks(books); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.restoreBookIndex(); err != nil {
+		t.Fatal(err)
+	}
+	rename := func(kind, old, name string) {
+		t.Helper()
+		aiRequest(t, s, "admin", "POST", "library/groups", map[string]string{"Kind": kind, "Old": old, "Name": name}, 200)
+	}
+	rename("authors", "甲", "乙")
+	rename("authors", "乙", "丙")
+	rename("publishers", "原社", "新社")
+	if _, err := s.db.Exec(`INSERT INTO metadata_aliases(kind,source,target,change_id) VALUES
+ ('authors','甲','乙',1),('authors','乙','丙',2),('publishers','原社','新社',3)`); err != nil {
+		t.Fatal(err)
+	}
+	checkPage := func(path string, total int) {
+		t.Helper()
+		var page struct{ Total int }
+		raw := aiRequest(t, s, "admin", "GET", "ai/"+path, nil, 200)
+		if err := json.Unmarshal([]byte(raw), &page); err != nil || page.Total != total {
+			t.Fatalf("%s: expected %d items, got %s", path, total, raw)
+		}
+	}
+	checkBook := func(author, publisher string) {
+		t.Helper()
+		if len(s.books) != 1 || len(s.home[1].groups["authors"][author]) != 1 || len(s.home[1].groups["publishers"][publisher]) != 1 {
+			t.Fatalf("unexpected index: %v", s.home[1].groups)
+		}
+		for _, b := range s.books {
+			if !slices.Equal(b.Authors, []string{author}) || b.Publisher != publisher {
+				t.Fatal(b.Metadata)
+			}
+		}
+	}
+	batch := func(method, path, action string, status int, ids ...int) {
+		t.Helper()
+		aiRequest(t, s, "admin", method, "ai/"+path, map[string]any{"IDs": ids, "Action": action}, status)
+	}
+	for _, path := range []string{"aliases", "history"} {
+		aiRequest(t, s, "reader", "DELETE", "ai/"+path, map[string]int{"ID": 1}, 403)
+		batch("DELETE", path, "", 400)
+		batch("DELETE", path, "", 400, 1, 1)
+		batch("DELETE", path, "", 400, -1)
+		batch("DELETE", path, "", 409, 1, 999)
+		checkPage(path, 3)
+	}
+	batch("DELETE", "aliases", "", 200, 1, 2)
+	checkPage("aliases", 1)
+	batch("DELETE", "history", "", 200, 2, 3)
+	checkPage("history", 1)
+	checkPage("history?deleted=1", 2)
+	checkPage("history?deleted=1&kind=authors", 1)
+	checkPage("aliases", 1)
+	checkBook("丙", "新社")
+	batch("POST", "history", "undo", 409, 2)
+	batch("POST", "history", "undo", 409, 1)
+	batch("POST", "history", "restore", 409, 1, 2)
+	checkPage("history?deleted=1", 2)
+	batch("POST", "history", "restore", 200, 2, 3)
+	checkPage("history", 3)
+	checkBook("丙", "新社")
+	// Undoing #3 first must roll back when #2 still blocks #1.
+	batch("POST", "history", "undo", 409, 1, 3)
+	checkPage("aliases", 1)
+	checkBook("丙", "新社")
+	batch("POST", "history", "undo", 200, 1, 3, 2)
+	checkBook("甲", "原社")
+	checkPage("aliases", 0)
+	batch("DELETE", "history", "", 200, 1, 3)
+	batch("POST", "history", "restore", 200, 1, 3)
+	batch("POST", "history", "undo", 409, 3)
+	if err := s.restoreBookIndex(); err != nil {
+		t.Fatal(err)
+	}
+	checkBook("甲", "原社")
+}
+
+func TestAIHistoryMigration(t *testing.T) {
+	s := aiFixture(t)
+	if _, err := s.db.Exec(`ALTER TABLE metadata_changes DROP COLUMN deleted;
+ INSERT INTO metadata_changes(kind,names,actor,origin,count,created,undone) VALUES ('authors','{}','Admin','manual',1,100,200);
+ PRAGMA user_version=16;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeStorage(s.db); err != nil {
+		t.Fatal(err)
+	}
+	raw := aiRequest(t, s, "admin", "GET", "ai/history", nil, 200)
+	if !strings.Contains(raw, `"undone":200`) || !strings.Contains(raw, `"deleted":0`) {
+		t.Fatal(raw)
+	}
+}
+
+func TestAIBatchDeleteJobs(t *testing.T) {
+	s := aiFixture(t)
+	s.books = map[int64]Book{1: {ID: 1, Library: 1, Path: "a.txt", Metadata: Metadata{Publisher: "甲"}}}
+	s.rebuildHome(0)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+	}))
+	defer mock.Close()
+	defer close(release)
+	cfg := aiConfig{Provider: "ollama", BaseURL: mock.URL, Model: "test", Timeout: 10, Batch: 1, Enabled: true}
+	aiRequest(t, s, "admin", "POST", "ai/config", cfg, 200)
+	queue := func(kind string) int64 {
+		t.Helper()
+		id, err := s.queueAI(aiSelection{Kind: kind, Scope: "all"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	running := queue("publishers")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("model request did not start")
+	}
+	queued := queue("publishers")
+	keep := queue("titles")
+	if _, err := s.db.Exec(`INSERT INTO ai_suggestions(kind,source,target,reason,confidence,count,evidence,fingerprint,status,job_id)
+ VALUES('publishers','旧名','新名','test',1,1,'','','pending',?)`, running); err != nil {
+		t.Fatal(err)
+	}
+	remove := func(status int, ids ...int64) {
+		t.Helper()
+		aiRequest(t, s, "admin", "DELETE", "ai/jobs", map[string]any{"IDs": ids}, status)
+	}
+	aiRequest(t, s, "reader", "DELETE", "ai/jobs", map[string]int64{"ID": running}, 403)
+	remove(400)
+	remove(400, queued, queued)
+	remove(409, running, 9999)
+	if raw := aiRequest(t, s, "admin", "GET", "ai/jobs", nil, 200); !strings.Contains(raw, `"total":3`) || !strings.Contains(raw, `"status":"running"`) {
+		t.Fatal(raw)
+	}
+	remove(200, queued, running)
+	waitAI(t, s)
+	var page struct {
+		Items []struct {
+			ID     int64
+			Status string
+		}
+		Total  int
+		Active bool
+	}
+	raw := aiRequest(t, s, "admin", "GET", "ai/jobs", nil, 200)
+	if json.Unmarshal([]byte(raw), &page) != nil || page.Total != 1 || page.Active || len(page.Items) != 1 || page.Items[0].ID != keep || page.Items[0].Status != "completed" {
+		t.Fatal(raw)
+	}
+	if raw := aiRequest(t, s, "admin", "GET", "ai/review", nil, 200); !strings.Contains(raw, "旧名") {
+		t.Fatal(raw)
+	}
+	aiRequest(t, s, "admin", "POST", "ai/jobs", map[string]any{"Action": "resume", "ID": running}, 409)
+	remove(409, keep, running)
+	remove(200, keep)
+	if raw := aiRequest(t, s, "admin", "GET", "ai/jobs", nil, 200); !strings.Contains(raw, `"total":0`) {
+		t.Fatal(raw)
+	}
+}

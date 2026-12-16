@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md) · [备份与恢复](deployment.md#备份升级与恢复) · [贡献指南](../CONTRIBUTING.md)
 
-SQLite 文件位于 `WACKY_DATA` 目录下的 `state.sqlite`。当前结构版本为 `PRAGMA user_version = 16`，共 24 张业务表。服务启用外键检查和 WAL，繁忙等待时间为 5 秒。原始媒体文件不存入数据库。
+SQLite 文件位于 `WACKY_DATA` 目录下的 `state.sqlite`。当前结构版本为 `PRAGMA user_version = 17`，共 24 张业务表。服务启用外键检查和 WAL，繁忙等待时间为 5 秒。原始媒体文件不存入数据库。
 
 ## 表关系
 
@@ -53,8 +53,8 @@ erDiagram
 | 音频收藏与标签 | `audio_favorites`、`audio_tags` | 与书籍共用个人清单和标签，按音轨去重。音轨下架时保留关联，删除音轨、清单或标签时级联清理对应关联。见[音频关联表定义](../internal/server/audio_collections.go)。 |
 | 音频 | `audio_tracks`、`audio_playback`、`audio_covers` | 音轨按书库和相对路径唯一。进度按读者和音轨保存，位置与时长以秒计，更新时间以毫秒计。离线时保留进度，删除音轨时级联删除进度。JPEG 缩略图按哈希缓存。 |
 | 分类修正 | `book_renames` | 按文件、分类和原名保存目标名称，重扫时对匹配的原值重新应用。 |
-| 模型分析 | `ai_config`、`ai_jobs`、`ai_suggestions` | 保存服务配置、任务检查点、用量和建议。每个分类的每个原名最多保留一条最新结果；指纹用于增量分析。 |
-| 历史与别名 | `metadata_changes`、`metadata_change_items`、`metadata_aliases` | 整笔变更关联逐书字段快照与历史映射，用于撤销。别名只生成待审建议，区别于已应用的分类修正。 |
+| 模型分析 | `ai_config`、`ai_jobs`、`ai_suggestions` | 保存服务配置、任务检查点、用量和建议。删除任务时清空任务内容，保留任务 ID 和 `deleted` 状态，以维持建议的外键关联。每个分类的每个原名最多保留一条最新结果；指纹用于增量分析。 |
+| 历史与别名 | `metadata_changes`、`metadata_change_items`、`metadata_aliases` | 整笔变更关联逐书字段快照与历史映射，用于撤销。删除历史只更新 `deleted` 标记，保留快照和撤销状态。别名只生成待审建议，区别于已应用的分类修正。 |
 
 ## 查询与扫描
 
@@ -66,7 +66,7 @@ erDiagram
 
 | 启动时版本 | 处理方式 |
 | --- | --- |
-| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `16` |
+| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `17` |
 | `4` | 为 `settings` 增加 `books_per_page`，默认值为 `10`，随后执行版本 `5` 的步骤 |
 | `5` | 将当时允许格式列表以外的在线书目置为离线，所用列表排除 `md`，随后执行版本 `6` 的步骤 |
 | `6` | 若 `libraries.formats` 尚不存在，则添加该列，随后执行版本 `7` 的步骤 |
@@ -79,7 +79,8 @@ erDiagram
 | `13` | 新增 `users.role`，本地账号默认普通用户，外部账号保留登录源映射，升级为 `14` |
 | `14` | 未指定角色的账号转为普通用户，保留手动角色和书库授权，升级为 `15` |
 | `15` | 为 `opds_keys` 添加可空的 `sealed_secret` 列，保留已有摘要，升级为 `16` |
-| `16` | 使用现有结构 |
+| `16` | 新增 `metadata_changes.deleted` 标记，已有记录默认为未删除，升级为 `17` |
+| `17` | 使用现有结构 |
 | 其他 | 启动时返回不支持的数据库版本错误 |
 
-从版本 `4` 至 `15` 启动时，后续迁移按顺序在同一事务内完成，直至版本 `16`。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。
+从版本 `4` 至 `16` 启动时，后续迁移按顺序在同一事务内完成，直至版本 `17`。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。

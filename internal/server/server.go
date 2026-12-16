@@ -275,7 +275,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		defer s.catalogMu.Unlock()
 	}
 	switch r.Method + " " + r.URL.Path {
-	case "POST /api/ai/review", "POST /api/ai/history", "DELETE /api/ai/aliases":
+	case "POST /api/ai/review", "POST /api/ai/history", "DELETE /api/ai/history", "DELETE /api/ai/aliases":
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
 	case "POST /api/login", "GET /api/oidc/callback",

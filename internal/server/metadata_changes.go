@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS ai_suggestions (
 CREATE INDEX IF NOT EXISTS ai_review ON ai_suggestions(status,kind,id);
 CREATE TABLE IF NOT EXISTS metadata_changes (
  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, names TEXT NOT NULL, actor TEXT NOT NULL,
- origin TEXT NOT NULL, count INTEGER NOT NULL, created INTEGER NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
+ origin TEXT NOT NULL, count INTEGER NOT NULL, created INTEGER NOT NULL, undone INTEGER NOT NULL DEFAULT 0,
+ deleted INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS metadata_change_items (
  change_id INTEGER NOT NULL REFERENCES metadata_changes(id), book_id INTEGER NOT NULL REFERENCES books(id),
  before_value TEXT NOT NULL, after_value TEXT NOT NULL, mappings TEXT NOT NULL, PRIMARY KEY(change_id,book_id));
@@ -37,9 +38,9 @@ CREATE TABLE IF NOT EXISTS metadata_aliases (
 `
 
 var errStaleChange = errors.New("所选建议已处理或已被新建议替换，请重新选择")
-var errAlreadyUndone = errors.New("该变更已撤销或不存在，请刷新变更历史")
+var errAlreadyUndone = errors.New("所选变更已撤销、已删除或不存在，请刷新变更历史")
 var errBookOffline = errors.New("关联书籍已离线，请恢复书籍并重扫书库后再撤销")
-var errLaterChange = errors.New("同一书籍的该分类还有后续变更，请先撤销较新的变更")
+var errLaterChange = errors.New("同一书籍的该分类还有后续变更，请先撤销较新的变更。如记录已删除，请先恢复记录")
 var errFieldChanged = errors.New("书籍当前分类与变更记录不一致，无法安全撤销")
 var errAliasConflict = errors.New("已有别名指向其他名称，请先删除旧规则或取消保存别名")
 
@@ -130,15 +131,61 @@ func (c groupChange) record(ctx context.Context, tx *sql.Tx) (int64, error) {
 	return id, nil
 }
 
-// writeMu protects the book snapshot while normal readers keep using the old index.
-func (s *Server) undoChange(ctx context.Context, id int64) error {
+var errStaleSelection = errors.New("所选记录已发生变化，请刷新后重新选择")
+
+func (s *Server) updateSelection(ctx context.Context, query string, ids []int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, query, string(raw))
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != int64(len(ids)) {
+		return errStaleSelection
+	}
+	return tx.Commit()
+}
+
+// writeMu protects the book snapshot while normal readers keep using the old index.
+func (s *Server) undoChange(ctx context.Context, ids ...int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Later snapshots must be undone first, including multiple edits to the same book.
+	slices.Sort(ids)
+	slices.Reverse(ids)
+	restored := map[int64]Book{}
+	kinds := map[string]bool{}
+	for _, id := range ids {
+		if err := s.undoSnapshot(ctx, tx, id, restored, kinds); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.publishMetadata(kinds, restored)
+	return nil
+}
+
+func (s *Server) undoSnapshot(ctx context.Context, tx *sql.Tx, id int64, restored map[int64]Book, kinds map[string]bool) error {
 	var kind, origin, names string
-	err = tx.QueryRowContext(ctx, `UPDATE metadata_changes SET undone=? WHERE id=? AND undone=0 RETURNING kind,origin,names`, time.Now().UnixMilli(), id).Scan(&kind, &origin, &names)
+	err := tx.QueryRowContext(ctx, `UPDATE metadata_changes SET undone=? WHERE id=? AND undone=0 AND deleted=0 RETURNING kind,origin,names`, time.Now().UnixMilli(), id).Scan(&kind, &origin, &names)
 	if err == sql.ErrNoRows {
 		return errAlreadyUndone
 	}
@@ -153,7 +200,7 @@ func (s *Server) undoChange(ctx context.Context, id int64) error {
 		return err
 	}
 	defer rows.Close()
-	restored := map[int64]Book{}
+	kinds[kind] = true
 	for rows.Next() {
 		var bookID int64
 		var before, after, mappings string
@@ -161,9 +208,12 @@ func (s *Server) undoChange(ctx context.Context, id int64) error {
 		if err = rows.Scan(&bookID, &before, &after, &mappings, &later); err != nil {
 			return err
 		}
-		b, ok := s.books[bookID]
+		b, ok := restored[bookID]
 		if !ok {
-			return errBookOffline
+			b, ok = s.books[bookID]
+			if !ok {
+				return errBookOffline
+			}
 		}
 		if kind == "series" && !b.supportsSeries() {
 			continue
@@ -215,16 +265,10 @@ func (s *Server) undoChange(ctx context.Context, id int64) error {
 			return err
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.publishMetadata(kind, restored)
 	return nil
 }
 
-func (s *Server) publishMetadata(kind string, restored map[int64]Book) {
+func (s *Server) publishMetadata(kinds map[string]bool, restored map[int64]Book) {
 	// Re-index just the affected works. Other works may have joined the same destination since the change.
 	affected := map[*homeLibrary]*homeLibrary{}
 	for _, b := range restored {
@@ -238,11 +282,13 @@ func (s *Server) publishMetadata(kind string, restored map[int64]Book) {
 	order := s.titleOrder()
 	for lib, partial := range affected {
 		s.indexGroups(partial)
-		s.metadataGroup(lib, kind)
-		s.metadataGroup(partial, kind)
+		if kinds["titles"] {
+			s.metadataGroup(lib, "titles")
+			s.metadataGroup(partial, "titles")
+		}
 		// Locate old entries while the browse lists still have their original sort keys.
 		for field, names := range partial.groups {
-			if kind != "titles" && field != kind {
+			if !kinds["titles"] && !kinds[field] {
 				continue
 			}
 			groups := lib.groups[field]
@@ -270,12 +316,14 @@ func (s *Server) publishMetadata(kind string, restored map[int64]Book) {
 	}
 	for lib, partial := range affected {
 		s.indexGroups(partial)
-		s.metadataGroup(partial, kind)
+		if kinds["titles"] {
+			s.metadataGroup(partial, "titles")
+		}
 		for work, ids := range partial.editions {
 			lib.editions[work] = ids
 		}
 		for field, names := range partial.groups {
-			if kind != "titles" && field != kind {
+			if !kinds["titles"] && !kinds[field] {
 				continue
 			}
 			for name, ids := range names {
@@ -295,5 +343,7 @@ func (s *Server) publishMetadata(kind string, restored map[int64]Book) {
 			}
 		}
 	}
-	delete(s.adminGroups, kind)
+	for kind := range kinds {
+		delete(s.adminGroups, kind)
+	}
 }

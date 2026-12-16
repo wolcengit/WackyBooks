@@ -355,7 +355,7 @@ func (s *Server) prepareTitles(change *groupChange) (map[int64]groupUpdate, func
 			}
 		}
 	}
-	return updates, func() { s.publishMetadata("titles", books) }
+	return updates, func() { s.publishMetadata(map[string]bool{"titles": true}, books) }
 }
 
 // Return only source names actually present on this edition for scan corrections.

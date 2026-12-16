@@ -41,7 +41,7 @@ CREATE TABLE favorites (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFEREN
     book_id INTEGER NOT NULL REFERENCES books(id), added_ms INTEGER, sequence INTEGER NOT NULL, UNIQUE(list_id, book_id));
 CREATE INDEX favorites_book ON favorites(book_id, list_id);
 ` + tagSchema + opdsKeySchema + renameSchema + governanceSchema + audioSchema + audioCollectionSchema + `
-PRAGMA user_version=16;
+PRAGMA user_version=17;
 `
 
 const renameSchema = `
@@ -122,7 +122,7 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 16:
+	case 17:
 		return nil
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
@@ -216,7 +216,18 @@ func initializeStorage(db *sql.DB) error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`PRAGMA user_version=16`); err != nil {
+		fallthrough
+	case 16:
+		var hasDeleted bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('metadata_changes') WHERE name='deleted')`).Scan(&hasDeleted); err != nil {
+			return err
+		}
+		if !hasDeleted {
+			if _, err := tx.Exec(`ALTER TABLE metadata_changes ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`PRAGMA user_version=17`); err != nil {
 			return err
 		}
 		return tx.Commit()
