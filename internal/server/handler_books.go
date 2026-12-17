@@ -450,6 +450,26 @@ func ignoredLibraryDir(dir string) bool {
 	return false
 }
 
+// 任务详情只显示书库内的相对路径，避免原始错误泄露主机路径。
+func scanReadError(rel string, err error) error {
+	entry := "部分目录或文件"
+	if filepath.IsLocal(rel) && rel != "." {
+		entry = "“" + filepath.ToSlash(rel) + "”"
+	}
+	reason := "读取失败，请检查存储连接"
+	switch {
+	case err == nil:
+		reason = "文件类型已改变"
+	case errors.Is(err, os.ErrPermission):
+		reason = "权限不足，请检查扫描进程的访问权限"
+	case errors.Is(err, os.ErrNotExist):
+		reason = "路径已不存在，请确认文件是否已移动或删除"
+	case os.IsTimeout(err):
+		reason = "读取超时，请检查存储连接"
+	}
+	return errors.New(entry + "无法读取（" + reason + "），已保留上次扫描结果")
+}
+
 // scanScope 仅提取指定书库的元数据，提交成功后替换该库的内存索引。
 func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(library, book string)) error {
 	ctx := stats.ctx
@@ -553,10 +573,14 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 		stats.walkErrors++
 		stats.logger.Warn("scan_walk", "library_id", lib.ID, "cause", errorKind(err))
 		var pathErr *os.PathError
-		if errors.As(err, &pathErr) && pathErr.Path == lib.Directory {
-			return errLibraryUnavailable
+		var rel string
+		if errors.As(err, &pathErr) {
+			rel, _ = filepath.Rel(lib.Directory, pathErr.Path)
+			if rel == "." {
+				return errLibraryUnavailable
+			}
 		}
-		return errors.New("部分目录或文件无法读取，已保留上次扫描结果")
+		return scanReadError(rel, err)
 	}
 	for dir, clip := range discFiles {
 		files = append(files, clip.name)
@@ -596,7 +620,12 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 		info, err := root.Lstat(rel)
 		if err != nil || !info.Mode().IsRegular() {
 			stats.walkErrors++
-			return errors.New("部分目录或文件无法读取，已保留上次扫描结果")
+			cause := "file_type_changed"
+			if err != nil {
+				cause = errorKind(err)
+			}
+			stats.logger.Warn("scan_stat", "library_id", lib.ID, "cause", cause)
+			return scanReadError(rel, err)
 		}
 		format := fileFormat(rel)
 		if transport := transportFormats[format]; transport != "" {

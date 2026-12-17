@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -111,6 +112,9 @@ func TestScanCountsBeforeProcessing(t *testing.T) {
 	if err == nil || stats.fileTotal != 4 || stats.fileIndex != 1 || len(s.home[1].editions["a"]) != 1 {
 		t.Fatal(err, stats)
 	}
+	if !strings.Contains(err.Error(), "a.TXT") || !strings.Contains(err.Error(), "路径已不存在") || strings.Contains(err.Error(), root) {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	stats = &scanStats{logger: slog.Default(), ctx: ctx}
@@ -213,5 +217,26 @@ func TestCanceledScanRollsBackIndex(t *testing.T) {
 	var tracks int
 	if err := s.db.QueryRow("SELECT count(*) FROM audio_tracks").Scan(&tracks); err != nil || tracks != 0 || len(s.books) != 1 || len(s.home[1].editions["original"]) != 1 {
 		t.Fatal("partial database index", err, tracks, s.books)
+	}
+}
+
+func TestScanReadError(t *testing.T) {
+	for _, tc := range []struct {
+		rel  string
+		err  error
+		want string
+	}{
+		{"sub/books", os.ErrPermission, "权限不足"},
+		{"sub/book.txt", nil, "文件类型已改变"},
+		{"../private", os.ErrPermission, "部分目录或文件"},
+	} {
+		err := tc.err
+		if err != nil {
+			err = &os.PathError{Op: "open", Path: "/private/data", Err: err}
+		}
+		msg := scanReadError(tc.rel, err).Error()
+		if !strings.Contains(msg, tc.want) || strings.Contains(msg, "private") || !strings.Contains(msg, "已保留上次扫描结果") || (filepath.IsLocal(tc.rel) && !strings.Contains(msg, tc.rel)) {
+			t.Fatal(msg)
+		}
 	}
 }
