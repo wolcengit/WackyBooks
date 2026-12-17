@@ -74,6 +74,7 @@ func (s *Server) groupedMedia(r *http.Request, session Session, query string, ar
 	items := []shelfBook{}
 	groups := []mediaGroup{}
 	positions := map[string]int{}
+	var total int64
 	err := readRowsContext(r.Context(), s.db, query, func(rows *sql.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
@@ -86,9 +87,8 @@ func (s *Server) groupedMedia(r *http.Request, session Session, query string, ar
 		g := b.mediaGroup(tab)
 		if key != "" {
 			if g.Key == key {
-				if offset > 0 {
-					offset--
-				} else if len(items) <= size {
+				total++
+				if total > offset && len(items) < size {
 					items = append(items, compactBook(b))
 				}
 			}
@@ -105,7 +105,8 @@ func (s *Server) groupedMedia(r *http.Request, session Session, query string, ar
 		return nil
 	}, args...)
 	if key != "" || err != nil {
-		return items[:min(size, len(items))], len(items) > size, err
+		extra["mediaTotal"] = total
+		return items, offset+int64(size) < total, err
 	}
 	slices.SortFunc(groups, func(a, b mediaGroup) int {
 		if tab == "time" {
@@ -115,6 +116,7 @@ func (s *Server) groupedMedia(r *http.Request, session Session, query string, ar
 	})
 	start := min(int64(len(groups)), offset)
 	end := min(int64(len(groups)), start+int64(size))
+	extra["mediaTotal"] = len(groups)
 	extra["mediaGroups"] = groups[start:end]
 	return items, end < int64(len(groups)), nil
 }

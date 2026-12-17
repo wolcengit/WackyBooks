@@ -1,13 +1,15 @@
 <script setup>
 import { videoFormats, imageFormats, videoLabel } from '../lib/media.js';
 import { computed, ref, watch } from 'vue';
-import { ChevronLeft, ChevronRight, Film, Images, FolderClosed, Play, Search } from '@lucide/vue';
+import { ChevronLeft, Film, Images, FolderClosed, Play, Search } from '@lucide/vue';
 import { useAppContext } from '../context.js';
 import { link, bookURL } from '../format.js';
 import { clock } from '../composables/useAudio.js';
+import MediaPagination from '../components/MediaPagination.vue';
 import MediaActions from '../components/MediaActions.vue';
 
 const {
+  listMode,
   session: { catalog, catalogLoaded, catalogError, loadCatalog, imageVersion, admin },
   routing: { parts, go, page: route },
 } = useAppContext();
@@ -32,6 +34,11 @@ const names = computed(() => new Map(libraries.value.map(l => [l.ID, l.Name])));
 function browse({ lib = library.value, view = tab.value, type = format.value, q = query.value, number = 1, selected = group.value } = {}) {
   go(route.value, lib, view, type, q, number, selected);
 }
+watch([catalogLoaded, catalog], () => {
+  if (!catalogLoaded.value || catalog.value.mediaTotal == null) return;
+  const last = Math.max(1, Math.ceil(catalog.value.mediaTotal / catalog.value.pageSizes.Video));
+  if (page.value > last) location.replace(link(route.value, library.value, tab.value, format.value, query.value, last, group.value));
+});
 </script>
 
 <template>
@@ -86,18 +93,15 @@ function browse({ lib = library.value, view = tab.value, type = format.value, q 
           <strong class="book-ellipsis">{{ item.Title }}</strong>
           <small class="book-ellipsis">{{ names.get(item.Library) }}<template v-if="!photos && catalog.reading[item.ID]?.Position"> · {{ catalog.reading[item.ID].Progress===100 ? '已看完' : '已看至 '+clock(catalog.reading[item.ID].Position) }}</template></small>
         </a>
-        <MediaActions :item="item" />
+        <MediaActions :item="item" :compact="listMode" />
         </article>
       </div>
       <div v-else class="empty">
         <p>{{ query || format ? '未找到匹配的' + label : tab==='recent' ? '暂无未看完的视频' : '暂无' + label }}</p>
         <button v-if="admin && !query && !format && tab==='all'" @click="go('admin-libraries')">管理书库</button>
       </div>
-      <nav v-if="page>1 || catalog.more" class="shelf-pagination" :aria-label="label + '分页'">
-        <button :disabled="page<=1" title="上一页" aria-label="上一页" @click="browse({ number:page-1 })"><ChevronLeft :size="18" /></button>
-        <span>第 {{ page }} 页</span>
-        <button :disabled="!catalog.more" title="下一页" aria-label="下一页" @click="browse({ number:page+1 })"><ChevronRight :size="18" /></button>
-      </nav>
+      <MediaPagination :label="label" :page="page" :limit="catalog.pageSizes.Video" :total="catalog.mediaTotal"
+        @turn="browse({ number: $event })" />
     </template>
   </main>
 </template>
@@ -138,5 +142,16 @@ function browse({ lib = library.value, view = tab.value, type = format.value, q 
   .play { width:25px; height:25px; bottom:6px; left:6px; }
   .play svg { width:13px; }
   .format { bottom:6px; right:6px; }
+}
+.list-mode .video-grid { display:block; }
+.list-mode article { display:flex; align-items:center; gap:8px; border-bottom:1px solid var(--line); }
+.list-mode article a { flex:1; min-width:0; display:grid; grid-template-columns:88px minmax(0,1fr); column-gap:14px; align-items:center; padding:10px 0; }
+.list-mode .poster { grid-row:1/3; margin:0; }
+.list-mode .poster svg { width:24px; }
+.list-mode .play { display:none; }
+.list-mode .format { right:3px; bottom:3px; padding:0 3px; }
+.list-mode small { font-size:12px; }
+@media(max-width:480px) {
+  .list-mode article a { grid-template-columns:66px minmax(0,1fr); column-gap:8px; }
 }
 </style>

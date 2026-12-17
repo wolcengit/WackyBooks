@@ -1,4 +1,5 @@
 <script setup>
+import { useStorage } from '@vueuse/core';
 import { provide } from 'vue';
 import AppHeader from './components/AppHeader.vue';
 import LibrarySidebar from './components/LibrarySidebar.vue';
@@ -43,7 +44,9 @@ const system = useAdmin(session, routing);
 const audio = useAudio(session);
 const reader = useReader(session, routing, audio);
 
+const listMode = useStorage('wackybooks-list-mode', false);
 provide(appContext, {
+  listMode,
   session, routing, searchState, shelves, dialogs, favorites, tags, libraryManager,
   userManager, system, reader, audio, tracks,
 });
@@ -59,7 +62,7 @@ const { page, standalone, parts } = routing;
   </p>
 
   <SignInView v-if="!signed" />
-  <div v-else class="layout" :class="{ wide: standalone, 'has-audio': audio.current.value }">
+  <div v-else class="layout" :class="{ wide: standalone, 'has-audio': audio.current.value, 'list-mode': listMode }">
     <LibrarySidebar v-if="!standalone" />
     <ReaderView v-if="page === 'read'" />
     <MediaView v-else-if="page === 'video' || page === 'images'" />

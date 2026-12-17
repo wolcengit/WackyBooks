@@ -79,4 +79,6 @@ watch([() => props.selected, selectedPage], () => {
   color: var(--accent-dark);
 }
 .group-grid a[aria-current] { font-weight: 700; }
+.list-mode .group-grid { grid-template-columns:1fr; gap:0; }
+.list-mode li + li { border-top:1px solid var(--line); }
 </style>

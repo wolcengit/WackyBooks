@@ -451,13 +451,13 @@ func (s *Server) mediaPage(r *http.Request, session Session, extra map[string]an
 	size := s.state.displaySettings().Video
 	params := r.URL.Query()
 	page, _ := strconv.ParseInt(params.Get("page"), 10, 32)
-	query := "SELECT b.id" + visibleBooks
+	query := visibleBooks
 	args := []any{session.Admin, session.readerID}
 	order := "b.title,b.id"
 	images := params.Get("view") == "images"
 	tab := params.Get("tab")
 	if !images && tab == "recent" {
-		query = `SELECT b.id FROM reading v JOIN books b ON b.id=v.book_id WHERE ` + bookAccess +
+		query = ` FROM reading v JOIN books b ON b.id=v.book_id WHERE ` + bookAccess +
 			` AND v.reader_id=(SELECT id FROM readers WHERE public_key=?) AND v.position>0 AND coalesce(v.progress,0)<100`
 		order = "v.opened_ms DESC,b.id"
 		args = append(args, session.readerID)
@@ -481,10 +481,15 @@ func (s *Server) mediaPage(r *http.Request, session Session, extra map[string]an
 	}
 	offset := max(0, page-1) * int64(size)
 	if tab == "folder" || images && (tab == "time" || tab == "region" || tab == "device") {
-		return s.groupedMedia(r, session, query+" ORDER BY "+order, args, offset, size, extra)
+		return s.groupedMedia(r, session, "SELECT b.id"+query+" ORDER BY "+order, args, offset, size, extra)
 	}
-	items := make([]shelfBook, 0, size+1)
-	err := readRowsContext(r.Context(), s.db, query+" ORDER BY "+order+" LIMIT ? OFFSET ?", func(rows *sql.Rows) error {
+	var total int64
+	if err := s.db.QueryRowContext(r.Context(), "SELECT count(*)"+query, args...).Scan(&total); err != nil {
+		return nil, false, err
+	}
+	extra["mediaTotal"] = total
+	items := make([]shelfBook, 0, size)
+	err := readRowsContext(r.Context(), s.db, "SELECT b.id"+query+" ORDER BY "+order+" LIMIT ? OFFSET ?", func(rows *sql.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return err
@@ -493,8 +498,8 @@ func (s *Server) mediaPage(r *http.Request, session Session, extra map[string]an
 			items = append(items, compactBook(book))
 		}
 		return nil
-	}, append(args, size+1, offset)...)
-	return items[:min(size, len(items))], len(items) > size, err
+	}, append(args, size, offset)...)
+	return items, offset+int64(size) < total, err
 }
 
 func limitAssociations(reader ReaderData, tags []tag, items []shelfBook) {

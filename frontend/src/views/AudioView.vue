@@ -1,18 +1,18 @@
 <script setup>
 import { audioFormats } from '../lib/media.js';
 import { computed, onUnmounted, ref, watch } from 'vue';
-import { Play, Search, ChevronLeft, ChevronRight, AudioLines } from '@lucide/vue';
+import { Play, Search, ChevronLeft } from '@lucide/vue';
 import { useAppContext } from '../context.js';
-import { clock } from '../composables/useAudio.js';
+import AudioTracks from '../components/AudioTracks.vue';
+import MediaPagination from '../components/MediaPagination.vue';
 import AudioArt from '../components/AudioArt.vue';
-import MediaActions from '../components/MediaActions.vue';
 
 const { session: { catalog, admin, scanPending }, routing: { parts, go }, audio } = useAppContext();
 const library = ref(parts.value[1] || ''), format = ref('');
 const libraries = computed(() => catalog.value.libraries.filter(l => l.Kind === 'music' || l.Kind === 'mixed' && l.Formats?.some(f => audioFormats.includes(f))));
 const tabs = { home: '概览', tracks: '歌曲', album: '专辑', artist: '歌手', genre: '流派', folder: '文件夹' };
 const tab = ref('home'), group = ref(null), search = ref(''), query = ref('');
-const data = ref(null), recent = ref([]), busy = ref(false), error = ref(''), offset = ref(0);
+const data = ref(null), recent = ref(null), busy = ref(false), error = ref(''), offset = ref(0);
 const filter = computed(() => {
   const f = { library: library.value, format: format.value, q: query.value };
   if (group.value) {
@@ -21,8 +21,15 @@ const filter = computed(() => {
   }
   return f;
 });
+async function fetchPage(view, offset, signal) {
+  const params = { ...filter.value, view, offset };
+  const result = await audio.list(params, signal);
+  // A scan or completed track can remove the last page.
+  if (offset && offset >= result.total) return audio.list({ ...params, offset: 0 }, signal);
+  return result;
+}
 let request;
-async function load(at = 0) {
+async function load(at = 0, resumeAt = 0) {
   request?.abort();
   const controller = request = new AbortController();
   const home = tab.value === 'home';
@@ -31,13 +38,13 @@ async function load(at = 0) {
   error.value = '';
   try {
     const [result, resume] = await Promise.all([
-      audio.list({ ...filter.value, view, offset: at }, controller.signal),
-      home ? audio.list({ ...filter.value, view: 'recent' }, controller.signal) : null,
+      fetchPage(view, at, controller.signal),
+      home ? fetchPage('recent', resumeAt, controller.signal) : null,
     ]);
     if (controller.signal.aborted) return;
     data.value = result;
-    recent.value = resume?.items || [];
-    offset.value = at;
+    recent.value = resume;
+    offset.value = result.offset;
   } catch (e) { if (!controller.signal.aborted) error.value = e.message; }
   finally { if (!controller.signal.aborted) busy.value = false; }
 }
@@ -51,7 +58,7 @@ function openTab(key, selected = null, at = 0) {
 }
 function name(g) { return g.Name === '.' ? '根目录' : g.Name; }
 function libraryName(id) { return libraries.value.find(l => l.ID === id)?.Name; }
-watch(scanPending, (pending, wasPending) => { if (wasPending && !pending) load(offset.value); });
+watch(scanPending, (pending, wasPending) => { if (wasPending && !pending) load(offset.value, recent.value?.offset); });
 onUnmounted(() => request?.abort());
 load();
 </script>
@@ -73,16 +80,11 @@ load();
     <p v-if="busy" class="empty" role="status">加载中…</p>
     <p v-else-if="error" class="error" role="alert">{{ error }} <button @click="load()">重试</button></p>
     <template v-else-if="data">
-      <section v-if="recent.length">
+      <section v-if="recent?.items.length">
         <h2>继续收听</h2>
-        <div class="art-grid">
-          <article v-for="t in recent" :key="t.ID">
-            <button @click="audio.playAlbumFrom(t)">
-              <AudioArt :id="t.Cover && t.ID" /><strong>{{ t.Title }}</strong><small>{{ clock(t.Position) }} / {{ clock(t.Duration) }}</small>
-            </button>
-            <MediaActions :item="t" />
-          </article>
-        </div>
+        <AudioTracks :items="recent.items" @play="audio.playAlbumFrom($event)" />
+        <MediaPagination label="继续收听" :page="recent.offset / recent.limit + 1" :total="recent.total" :limit="recent.limit"
+          @turn="load(offset, ($event - 1) * recent.limit)" />
       </section>
       <div class="section-heading">
         <button v-if="group" @click="openTab(tab,null,previous)" :title="'返回'+tabs[tab]"><ChevronLeft :size="16" />{{ tabs[tab] }}</button>
@@ -95,24 +97,11 @@ load();
           <AudioArt :id="g.Cover" /><strong>{{ name(g) }}</strong><small>{{ g.Count }} 首 {{ libraryName(g.Library) }}</small>
         </button>
       </div>
-      <div v-else-if="data.items.length" class="tracks">
-        <div v-for="(t,i) in data.items" :key="t.ID" class="track-row" :class="{ current:audio.current.value?.ID===t.ID }">
-        <button @click="tab==='home'?audio.playAlbumFrom(t):audio.select(filter,offset+i)" :title="t.Title">
-          <AudioArt :id="t.Cover && t.ID" />
-          <span><strong>{{ t.Title }}</strong><small>{{ t.Artist }} · {{ t.Album }}</small></span>
-          <small>{{ t.Format.toUpperCase() }}</small>
-          <small v-if="t.Duration" class="position">{{ clock(t.Position) }} / {{ clock(t.Duration) }}</small><small v-else class="position">{{ t.Seconds ? clock(t.Seconds) : '' }}</small>
-          <AudioLines v-if="audio.current.value?.ID===t.ID" :size="18" /><Play v-else :size="16" />
-        </button>
-        <MediaActions :item="t" compact />
-        </div>
-      </div>
+      <AudioTracks v-else-if="data.items.length" :items="data.items"
+        @play="(track, i) => tab==='home' ? audio.playAlbumFrom(track) : audio.select(filter, offset+i)" />
       <div v-else class="empty"><p>{{ scanPending ? '正在扫描书库…' : query ? '未找到匹配的音频' : '暂无音频' }}</p><button v-if="admin && !query && !scanPending" @click="go('admin-libraries')">管理书库</button></div>
-      <nav v-if="data.total > data.limit || offset" class="shelf-pagination">
-        <button :disabled="!offset" aria-label="上一页" @click="load(offset - data.limit)"><ChevronLeft :size="18" /></button>
-        <span>{{ offset / data.limit + 1 }} / {{ Math.ceil(data.total / data.limit) }}</span>
-        <button :disabled="offset + data.limit>=data.total" aria-label="下一页" @click="load(offset + data.limit)"><ChevronRight :size="18" /></button>
-      </nav>
+      <MediaPagination :label="tab==='home' ? '最近更新' : tabs[tab]" :page="offset / data.limit + 1" :total="data.total" :limit="data.limit"
+        @turn="load(($event - 1) * data.limit, recent?.offset)" />
     </template>
   </main>
 </template>
@@ -131,24 +120,16 @@ form button { min-height:2.5rem; }
 .section-heading button { gap:5px; }
 .section-heading .primary { margin-left:auto; }
 .art-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(142px,1fr)); gap:20px; margin-top:14px; }
-.art-grid article { min-width:0; }
 .art-grid button { display:block; background:none; border:0; padding:0; text-align:left; min-width:0; width:100%; }
 .art-grid strong { margin-top:6px; }
 .art-grid button:nth-child(3n+2) .audio-art { color:#7c5535; background:#f2e5d8; }
 .art-grid button:nth-child(3n) .audio-art { color:#375f7a; background:#e0eaf1; }
 small,strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 small { font-size:12px; color:var(--muted); font-weight:400; }
-.track-row { display:flex; align-items:center; gap:6px; border-bottom:1px solid var(--line); }
-.track-row>button { display:grid; flex:1; min-width:0; grid-template-columns:44px minmax(0,1fr) 45px 130px 20px; gap:16px; align-items:center; text-align:left; padding:10px; background:none; border:none; border-radius:0; font-size:15px; }
-.track-row.current { background:var(--active); color:var(--accent-dark); }
-@media(max-width:960px) {
-  .track-row>button { grid-template-columns:38px minmax(0,1fr) auto 18px; gap:9px; padding-inline:0; }
-  .position { display:none; }
-}
-@media(max-width:380px) {
-  .track-row>button { grid-template-columns:32px minmax(0,1fr) 18px; gap:6px; }
-  .track-row>button>small { display:none; }
-}
+.list-mode .art-grid { display:block; }
+.list-mode .art-grid button { display:grid; grid-template-columns:44px minmax(0,1fr) auto; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); }
+.list-mode .art-grid strong { margin:0; }
+.list-mode .art-grid small { max-width:30vw; }
 @media(max-width:720px) {
   form { flex-basis:100%; gap:5px; flex-wrap:wrap; }
   form select { flex:1 1 45%; max-width:100%; min-width:0; }

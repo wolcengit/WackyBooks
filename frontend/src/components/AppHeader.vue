@@ -1,7 +1,7 @@
 <script setup>
 import { ref, watch } from 'vue';
 import { onClickOutside, onKeyStroke } from '@vueuse/core';
-import { ArrowLeft, ChevronDown, Download, House, LogOut, Menu, Search, UserRound, Settings, Users, LibraryBig, Sparkles, X } from '@lucide/vue';
+import { LayoutGrid, List, ArrowLeft, ChevronDown, Download, House, LogOut, Menu, Search, UserRound, Settings, Users, LibraryBig, Sparkles, X } from '@lucide/vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useAppContext } from '../context.js';
@@ -11,6 +11,7 @@ import Brand from './Brand.vue';
 import LibrarySidebar from './LibrarySidebar.vue';
 
 const {
+  listMode,
   session: { identity, admin, query, logout },
   routing: { standalone, parts, page, book, adminPage, account, adminNavigation, back, go },
   searchState: { search },
@@ -58,6 +59,11 @@ watch(parts, closeMenus);
     </form>
     <div class="ml-auto flex shrink-0 items-center gap-2">
       <Button v-if="page==='read' && book" as="a" variant="ghost" :href="bookURL(book,'download')" download aria-label="下载原文件" size="sm"><Download /><span class="max-sm:hidden">下载</span></Button>
+      <Button v-if="!standalone || page==='search'" variant="ghost" size="icon-lg" class="rounded-full text-primary"
+        :title="listMode ? '切换到卡片视图' : '切换到表格视图'" :aria-label="listMode ? '切换到卡片视图' : '切换到表格视图'"
+        @click="listMode = !listMode">
+        <LayoutGrid v-if="listMode" class="size-5" /><List v-else class="size-5" />
+      </Button>
       <ThemeButton />
       <details v-if="page!=='read'" class="account" ref="account">
         <summary :aria-label="'账户菜单：' + identity?.username">

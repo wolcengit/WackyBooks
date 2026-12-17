@@ -13,6 +13,7 @@ import { useAppContext } from '../context.js';
 import { link, dateLabel } from '../format.js';
 
 const {
+  listMode,
   session: { catalog, admin, scanPending, catalogLoading, catalogLoaded, catalogError, loadCatalog, browsePage },
   routing: { page, parts, library, go },
   libraryManager: { editLibrary },
@@ -137,7 +138,7 @@ const grids = computed(() => home.value ? visibleSections.value.slice(1) : visib
             <small class="book-ellipsis">{{ t.Album }}</small>
             <small v-if="t.Added" class="book-ellipsis">收藏于 {{ dateLabel(t.Added) }}</small>
           </button>
-          <MediaActions :item="t" />
+          <MediaActions :item="t" :compact="listMode" />
         </article>
       </div>
       <p v-else-if="!subfolders.length" class="empty">{{ section.empty || '暂无内容' }}</p>
@@ -209,4 +210,17 @@ const grids = computed(() => home.value ? visibleSections.value.slice(1) : visib
 .saved-track button { display: block; border: 0; padding: 0; width: 100%; text-align: left; }
 .saved-track strong { margin-top: .6rem; }
 .saved-track small { color: var(--muted); }
+.list-mode .book-grid { display:block; }
+.list-mode .book-grid article { display:grid; grid-template-columns:44px minmax(0,1fr) minmax(140px,30%); gap:16px; align-items:center; padding:10px 0; border-bottom:1px solid var(--line); }
+.list-mode .book-label { padding:0; min-width:0; }
+.list-mode .book-options { margin:0; }
+.list-mode .book-grid .saved-track { grid-template-columns:minmax(0,1fr) auto; }
+.list-mode .saved-track button { display:grid; grid-template-columns:44px minmax(0,1fr); align-items:center; column-gap:16px; }
+.list-mode .saved-track .audio-art { grid-row:1/5; }
+.list-mode .saved-track strong { margin:0; }
+@media(max-width:600px) {
+  .list-mode .book-grid article { grid-template-columns:44px minmax(0,1fr); gap:4px 10px; }
+  .list-mode .book-grid .cover { grid-row:1/3; }
+  .list-mode .book-options { grid-column:2; }
+}
 </style>

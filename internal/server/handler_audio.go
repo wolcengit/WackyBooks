@@ -240,12 +240,14 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 				return
 			}
 		}
-		if view == "tracks" {
-			err = s.db.QueryRowContext(ctx, "SELECT count(*)"+from+where, args...).Scan(&total)
-			if err != nil {
-				storageError(w, err)
-				return
-			}
+		countFrom, countArgs := from, args
+		if view == "recent" {
+			countFrom += join
+			countArgs = append([]any{session.readerID}, args...)
+		}
+		if err := s.db.QueryRowContext(ctx, "SELECT count(*)"+countFrom+where, countArgs...).Scan(&total); err != nil {
+			storageError(w, err)
+			return
 		}
 		query := `SELECT a.id,a.library_id,a.title,a.artist,a.album,a.genre,a.folder,a.path,a.disc,a.track,a.artwork<>'',coalesce(p.position,0),coalesce(p.duration,0),a.codec,a.seconds,a.source<>''` + from + join + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
 		args = append([]any{session.readerID}, args...)
@@ -259,9 +261,6 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 			items = append(items, t)
 			return nil
 		}, append(args, limit, offset)...)
-		if view != "tracks" {
-			total = len(items)
-		}
 	}
 	if err != nil {
 		if ctx.Err() == nil {

@@ -253,3 +253,32 @@ func TestAudioNames(t *testing.T) {
 		t.Fatal("track order")
 	}
 }
+
+func TestAudioPageTotals(t *testing.T) {
+	db, err := openStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`INSERT INTO libraries(id,public_key,name,directory,sequence) VALUES(1,'music','music','/music',0);
+ INSERT INTO readers(id,public_key) VALUES(1,'reader');
+ INSERT INTO audio_tracks(id,library_id,path,stamp,kind,title,artist,album,genre,folder,disc,track,sort_key,search_text,modified,cover,artwork)
+ SELECT i,1,i||'.mp3','','music','track','artist',i,'genre','.',1,i,i,'track',i,'','' FROM (SELECT 1 i UNION ALL SELECT 2 UNION ALL SELECT 3);
+ INSERT INTO audio_playback(reader_id,track_id,position,duration,updated) VALUES(1,1,5,10,1),(1,2,7,10,2),(1,3,10,10,3);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Server{db: db}
+	for view, want := range map[string]int{"new": 3, "recent": 2, "tracks": 3, "album": 3} {
+		w := httptest.NewRecorder()
+		s.audioList(w, httptest.NewRequest("GET", "/api/audio?kind=music&limit=1&offset=1&view="+view, nil), Session{Admin: true, readerID: "reader"})
+		var result struct {
+			Total  int
+			Items  []audioItem
+			Groups []audioGroup
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Total != want || len(result.Items)+len(result.Groups) != 1 {
+			t.Fatal(view, w.Body.String())
+		}
+	}
+}

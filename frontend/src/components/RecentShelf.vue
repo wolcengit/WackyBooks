@@ -10,7 +10,7 @@ import { dateLabel, durationLabel, link } from '../format.js';
 import { useAppContext } from '../context.js';
 
 const props = defineProps({ books: { type: Array, required: true } });
-const { session: { catalog } } = useAppContext();
+const { listMode, session: { catalog } } = useAppContext();
 const rail = ref(null);
 const { arrivedState, measure } = useScroll(rail);
 useResizeObserver(rail, measure);
@@ -24,7 +24,7 @@ function scroll(direction) {
   <section class="shelf">
     <div class="section-heading">
       <h2><History :size="21" />最近阅读</h2>
-      <div v-if="!arrivedState.left || !arrivedState.right" class="flex gap-2">
+      <div v-if="!listMode && (!arrivedState.left || !arrivedState.right)" class="flex gap-2">
         <Button size="icon-sm" variant="outline" :disabled="arrivedState.left" aria-label="上一组" @click="scroll(-1)"><ChevronLeft /></Button>
         <Button size="icon-sm" variant="outline" :disabled="arrivedState.right" aria-label="下一组" @click="scroll(1)"><ChevronRight /></Button>
       </div>
@@ -77,4 +77,10 @@ p { font-size: 13px; color: var(--muted); }
 @media (prefers-reduced-motion: no-preference) { .recent-rail { scroll-behavior: smooth; } }
 @container (width < 980px) { .recent-rail { grid-auto-columns: calc((100% - 18px) / 2); } }
 @container (width < 650px) { .recent-rail { grid-auto-columns: 100%; } article { gap: 14px; padding: 14px; } }
+.list-mode .recent-rail { display:block; }
+.list-mode article { grid-template-columns:44px minmax(0,1fr); padding:10px 0; border:0; border-bottom:1px solid var(--line); border-radius:0; background:none; align-items:center; }
+@container (width > 600px) {
+  .list-mode article>div:last-child { display:grid; grid-template-columns:minmax(0,1fr) 30%; column-gap:16px; }
+  .list-mode article>div:last-child>div { grid-column:2; grid-row:1/4; align-self:center; padding:0; margin:0; }
+}
 </style>
