@@ -4,9 +4,15 @@
 
 ## Docker 与 NAS
 
-[快速开始](../README.md#快速开始)使用预构建镜像 `registry.cn-hangzhou.aliyuncs.com/wolcen/wackybooks`，支持 `linux/amd64` 和 `linux/arm64`。请指定已发布的日期标签或带后缀的日期标签。镜像内置前端、CA 证书和用于读取 PDF 信息及生成封面的 Poppler 工具。构建新版镜像时会安装 7-Zip，供 CHM 阅读使用。
+[快速开始](../README.md#快速开始)使用预构建镜像 `registry.cn-hangzhou.aliyuncs.com/wolcen/wackybooks`，支持 `linux/amd64` 和 `linux/arm64`。请指定已发布的日期标签或带后缀的日期标签。镜像内置前端、CA 证书和用于读取 PDF 信息及生成封面的 Poppler 工具。当前 Dockerfile 还会安装 7-Zip、FFmpeg、FluidSynth 和 TimGM6mb 音色库。
 
 如需从源码构建，在仓库根目录运行 `docker build -t wackybooks:local .`，然后跳过拉取步骤，使用 `wackybooks:local` 启动容器。
+
+如果没有默认基础镜像仓库的访问权限，可指定 Docker Hub 的官方基础镜像构建同一版本。
+
+```bash
+docker build --build-arg GO_IMAGE=golang:1.25-bookworm --build-arg RUNTIME_IMAGE=alpine:3.23 -t wackybooks:local .
+```
 
 在 NAS 的容器管理界面创建容器时，使用以下映射。宿主机路径仅为示例，请按实际目录替换。
 
@@ -15,7 +21,6 @@
 | 命名卷 `wackybooks-data` | `/data` | 读写 | 持久化应用数据 |
 | `/share/Books` | `/books` | 只读 | 图书库 |
 | `/share/Music` | `/music` | 只读 | 音乐库 |
-| `/share/Spoken` | `/spoken` | 只读 | 有声书库 |
 | `/share/Video` | `/video` | 只读 | 视频库 |
 
 只挂载需要的目录。在网页中填写**容器路径**。容器以 `10001:10001` 运行，需要能遍历媒体目录并读取文件。如用宿主机目录代替命名卷，先为这个专用数据目录设置权限，勿在媒体目录上执行：
@@ -52,20 +57,39 @@ WACKY_ADDR=127.0.0.1:8090 WACKY_DATA=./data ./wackybooks
 
 示例访问地址为 `http://127.0.0.1:8090`。如需 PDF 元数据和封面，请在运行主机上安装 Poppler 的 `pdfinfo` 和 `pdftoppm`。在线阅读 CHM 需要 Linux 的 `/proc` 文件系统和支持 CHM 的 7-Zip，确保运行服务的账号能通过 `PATH` 调用 `7zz` 或 `7z`。缺少该工具时仍可扫描和下载 CHM。
 
+## 媒体运行环境
+
+直接运行时，在 Linux 上为服务账号提供 `/proc/self/fd` 和可执行的 `ffmpeg`、`ffprobe`。兼容播放需要相应的解码器以及 libx264、AAC、FLAC、libmp3lame 编码器。HDR 转 SDR 依赖 zscale 和 tonemap 滤镜，图片字幕使用 overlay。ISO 还需要支持 UDF 和 ISO 9660 的 `7zz` 或 `7z`。MIDI 需要 `fluidsynth`、可读的 SoundFont 和可写的临时目录，每路最多占用约 256 MiB 临时空间。
+
+硬件加速用于完整转码的 H.264 编码，解码、字幕叠加和色调映射仍使用 CPU。服务首次检查时尝试编码一帧，结果缓存到重启。自动模式依次检查有设备的 VAAPI、QSV、NVENC。预检失败使用 CPU，播放时硬件编码失败，浏览器也会尝试软件转码。
+
+例如，Linux 上使用 VAAPI 时，可在 `docker run` 的镜像名前添加以下参数。请按实际设备调整路径，并确保镜像内安装了与显卡匹配的用户态驱动，FFmpeg 构建包含相应编码器。本次测试的 Alpine 3.23 软件包提供 VAAPI 和 QSV 编码器。使用 NVIDIA 时，需要换用含 h264_nvenc 的 FFmpeg，并配置容器 GPU 访问和视频编码能力。
+
+```bash
+--device=/dev/dri/renderD128 --group-add="$(stat -c '%g' /dev/dri/renderD128)" -e WACKY_VIDEO_ACCEL=vaapi
+```
+
 ## 环境变量
 
 | 变量 | 直接运行 | Docker | 说明 |
 | --- | --- | --- | --- |
 | `WACKY_ADDR` | `127.0.0.1:8080` | `0.0.0.0:8080` | HTTP 监听地址 |
 | `WACKY_DATA` | `data` | `/data` | 数据目录，相对路径以进程工作目录为准 |
+| `WACKY_VIDEO_ACCEL` | `auto` | `auto` | 可选 `auto`、`cpu`、`vaapi`、`qsv`、`nvenc` |
+| `WACKY_VIDEO_DEVICE` | `/dev/dri/renderD128` | 同左 | VAAPI 或 QSV 渲染设备路径 |
+| `WACKY_SOUNDFONT` | 自动查找 | 自动查找 TimGM6mb | 自定义 MIDI 音色库的绝对路径，容器中需只读挂载 |
 | `WACKY_LOG_LEVEL` | `INFO` | `INFO` | 日志级别，可选 `DEBUG`、`INFO`、`WARN`、`ERROR` |
 
 ## 备份、升级与恢复
 
 1. 停止服务。使用示例容器时执行 `docker stop wackybooks`。备份整个 `WACKY_DATA` 目录或对应的卷，包括 `state.sqlite`、`device-keys.key` 和可能存在的 WAL 文件。原始媒体、封面及同名 JSON 在书库目录中，需要单独备份。
 2. 记录当前版本、端口和挂载路径。直接部署时更新可执行文件；使用 Docker 时拉取新版本标签的镜像并重新创建容器，继续使用原数据卷和相同的容器内书库路径。
-3. 启动时应用会自动[迁移数据库](database-schema.md#结构迁移)。网页会话保存在内存中，重启后需重新登录。检查书库、授权和阅读进度。
+3. 启动时应用会自动[迁移数据库](database-schema.md#结构迁移)。网页会话保存在内存中，重启后需重新登录。检查书库、授权和阅读进度。升级到数据库版本 21 后，请按[音视频升级说明](audio-support.md#支持的文件格式)重扫媒体库。
 4. 如需回退，先停服，再恢复升级前的完整数据目录和对应程序版本。不要用旧版本直接打开新版数据库。
+
+**版本 21 升级提示**
+
+如果有已停用的专用音频库、相关曲目或包含已停用格式的综合库，服务会先在数据目录生成 `state-before-v21-*.sqlite`。请预留一份数据库副本所需的空间。备份失败会中止升级。升级会移除这些专用库、没有剩余可用格式的综合库及相关授权，并清理已停用曲目的进度、收藏和标签关联。原始媒体文件会保留。备份含敏感信息，请妥善保管。
 
 服务在数据目录中自动生成 `device-keys.key`，用于加密和解密设备密钥。恢复时请使用与数据库配套的文件。丢失该文件后，原设备仍可连接，再次复制时需补录原密钥。持有数据库和该文件的人可以还原已保存的设备密钥，请妥善保管备份。
 

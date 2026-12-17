@@ -26,7 +26,7 @@ import { useAdmin } from './composables/useAdmin.js';
 import { useReader } from './composables/useReader.js';
 import { useAudio } from './composables/useAudio.js';
 import AudioView from './views/AudioView.vue';
-import VideoView from './views/VideoView.vue';
+import MediaView from './views/MediaView.vue';
 import AudioPlayer from './components/AudioPlayer.vue';
 
 const session = useSession();
@@ -62,8 +62,8 @@ const { page, standalone, parts } = routing;
   <div v-else class="layout" :class="{ wide: standalone, 'has-audio': audio.current.value }">
     <LibrarySidebar v-if="!standalone" />
     <ReaderView v-if="page === 'read'" />
-    <VideoView v-else-if="page === 'video'" />
-    <AudioView v-else-if="page === 'music' || page === 'audiobook'" :key="parts.join('/')" />
+    <MediaView v-else-if="page === 'video' || page === 'images'" />
+    <AudioView v-else-if="page === 'music'" :key="parts.join('/')" />
     <LibraryAdminView v-else-if="page === 'admin-libraries' && admin" />
     <AIAdminView v-else-if="page === 'admin-ai' && admin" />
     <UserAdminView v-else-if="page === 'admin-users' && admin" />

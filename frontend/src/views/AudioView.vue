@@ -1,4 +1,5 @@
 <script setup>
+import { audioFormats } from '../lib/media.js';
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { Play, Search, ChevronLeft, ChevronRight, AudioLines } from '@lucide/vue';
 import { useAppContext } from '../context.js';
@@ -6,15 +7,14 @@ import { clock } from '../composables/useAudio.js';
 import AudioArt from '../components/AudioArt.vue';
 import MediaActions from '../components/MediaActions.vue';
 
-const { session: { catalog, admin, scanPending }, routing: { page, parts, go }, audio } = useAppContext();
-const kind = page.value, spoken = kind === 'audiobook';
-const library = ref(parts.value[1] || '');
-const libraries = computed(() => catalog.value.libraries.filter(l => l.Kind === kind || l.Kind === 'mixed' && l.Formats?.some(f => ['mp3','flac','wav','m4a','m4b','aac','ogg','opus'].includes(f))));
-const tabs = { home: '概览', tracks: spoken ? '章节' : '歌曲', album: spoken ? '作品' : '专辑', artist: spoken ? '演播者' : '歌手', genre: '流派', folder: '文件夹' };
+const { session: { catalog, admin, scanPending }, routing: { parts, go }, audio } = useAppContext();
+const library = ref(parts.value[1] || ''), format = ref('');
+const libraries = computed(() => catalog.value.libraries.filter(l => l.Kind === 'music' || l.Kind === 'mixed' && l.Formats?.some(f => audioFormats.includes(f))));
+const tabs = { home: '概览', tracks: '歌曲', album: '专辑', artist: '歌手', genre: '流派', folder: '文件夹' };
 const tab = ref('home'), group = ref(null), search = ref(''), query = ref('');
 const data = ref(null), recent = ref([]), busy = ref(false), error = ref(''), offset = ref(0);
 const filter = computed(() => {
-  const f = { kind, library: library.value, q: query.value };
+  const f = { library: library.value, format: format.value, q: query.value };
   if (group.value) {
     f[tab.value] = group.value.Name;
     if (group.value.Library) f.library = group.value.Library;
@@ -58,10 +58,14 @@ load();
 <template>
   <main class="content audio-view">
     <div class="page-heading">
-      <h1>{{ spoken ? '有声书' : '音乐' }}</h1>
+      <h1>音频</h1>
       <form @submit.prevent="openTab('tracks')">
         <select v-model="library" aria-label="音频书库" @change="openTab(tab)"><option value="">全部书库</option><option v-for="l in libraries" :key="l.ID" :value="String(l.ID)">{{ l.Name }}</option></select>
-        <input v-model="search" type="search" maxlength="240" :placeholder="spoken?'搜索作品、演播者…':'搜索歌曲、歌手、专辑…'" aria-label="搜索音频" @search="!search && openTab(tab)">
+        <select v-model="format" aria-label="音频格式" @change="openTab('tracks')">
+          <option value="">全部格式</option>
+          <option v-for="type in audioFormats" :key="type" :value="type">{{ type.toUpperCase() }}</option>
+        </select>
+        <input v-model="search" type="search" maxlength="240" placeholder="搜索歌曲、歌手、专辑…" aria-label="搜索音频" @search="!search && openTab(tab)">
         <button title="搜索音频" aria-label="搜索音频"><Search :size="17" /></button>
       </form>
     </div>
@@ -73,7 +77,7 @@ load();
         <h2>继续收听</h2>
         <div class="art-grid">
           <article v-for="t in recent" :key="t.ID">
-            <button @click="audio.playWork(t)">
+            <button @click="audio.playAlbumFrom(t)">
               <AudioArt :id="t.Cover && t.ID" /><strong>{{ t.Title }}</strong><small>{{ clock(t.Position) }} / {{ clock(t.Duration) }}</small>
             </button>
             <MediaActions :item="t" />
@@ -88,16 +92,16 @@ load();
       </div>
       <div v-if="data.groups.length" class="art-grid">
         <button v-for="g in data.groups" :key="g.Library+':'+g.Name" @click="openTab(tab,g)" :title="name(g)">
-          <AudioArt :id="g.Cover" /><strong>{{ name(g) }}</strong><small>{{ g.Count }} {{ spoken?'章':'首' }} {{ libraryName(g.Library) }}</small>
+          <AudioArt :id="g.Cover" /><strong>{{ name(g) }}</strong><small>{{ g.Count }} 首 {{ libraryName(g.Library) }}</small>
         </button>
       </div>
       <div v-else-if="data.items.length" class="tracks">
         <div v-for="(t,i) in data.items" :key="t.ID" class="track-row" :class="{ current:audio.current.value?.ID===t.ID }">
-        <button @click="tab==='home'?audio.playWork(t):audio.select(filter,offset+i)" :title="t.Title">
+        <button @click="tab==='home'?audio.playAlbumFrom(t):audio.select(filter,offset+i)" :title="t.Title">
           <AudioArt :id="t.Cover && t.ID" />
-          <span><strong>{{ t.Title }}</strong><small>{{ t.Artist }} · {{ spoken && group ? t.Folder : t.Album }}</small></span>
+          <span><strong>{{ t.Title }}</strong><small>{{ t.Artist }} · {{ t.Album }}</small></span>
           <small>{{ t.Format.toUpperCase() }}</small>
-          <small v-if="t.Duration" class="position">{{ clock(t.Position) }} / {{ clock(t.Duration) }}</small><span v-else class="position"></span>
+          <small v-if="t.Duration" class="position">{{ clock(t.Position) }} / {{ clock(t.Duration) }}</small><small v-else class="position">{{ t.Seconds ? clock(t.Seconds) : '' }}</small>
           <AudioLines v-if="audio.current.value?.ID===t.ID" :size="18" /><Play v-else :size="16" />
         </button>
         <MediaActions :item="t" compact />
@@ -115,8 +119,9 @@ load();
 <style scoped>
 .audio-view { min-width:0; }
 .page-heading,form,.tabs,.section-heading { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-form { flex:1; max-width:520px; flex-wrap:nowrap; }
-form select { max-width:38%; min-height:2.5rem; }
+form { flex:1; max-width:650px; flex-wrap:nowrap; }
+form input { min-width:0; }
+form select { max-width:32%; min-height:2.5rem; }
 form button { min-height:2.5rem; }
 .tabs { gap:6px; border-bottom:1px solid var(--line); margin-bottom:20px; }
 .tabs button { background:none; border:none; color:var(--muted); border-radius:0; padding:10px 14px; border-bottom:2px solid transparent; }
@@ -145,7 +150,9 @@ small { font-size:12px; color:var(--muted); font-weight:400; }
   .track-row>button>small { display:none; }
 }
 @media(max-width:720px) {
-  form { flex-basis:100%; gap:5px; }
+  form { flex-basis:100%; gap:5px; flex-wrap:wrap; }
+  form select { flex:1 1 45%; max-width:100%; min-width:0; }
+  form input { flex:1 1 75%; }
   .tabs { gap:0; justify-content:space-between; }
   .tabs button { padding:10px 4px; }
   .art-grid {grid-template-columns:repeat(auto-fill,minmax(115px,1fr)); gap:14px;}

@@ -1,3 +1,5 @@
+import { videoFormats, imageFormats, downloadFormats } from '../lib/media.js';
+import { playbackMode, preferredSubtitle } from '../lib/video.js';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useStorage } from '@vueuse/core';
 import { zoomText } from '../lib/readerZoom.js';
@@ -15,14 +17,35 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
   const imageReady = ref(false);
   const csvPageCount = computed(() => csvRows.value ? Math.max(1, Math.ceil((csvRows.value.length - 1) / csvPageSize)) : 0);
   const csvPageRows = computed(() => csvRows.value?.slice(position.value * csvPageSize + 1, (position.value + 1) * csvPageSize + 1));
-  const imageFormats = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'];
   const foliateFormats = ['mobi', 'azw', 'azw3', 'fb2', 'cbz'];
   const paginatedBook = computed(() => foliateFormats.includes(book.value?.Format) || ['epub', 'txt'].includes(book.value?.Format));
   const canZoom = computed(() => paginatedBook.value || ['md', 'chm'].includes(book.value?.Format));
   const zoom = useStorage('wackybooks-reader-zoom', 100);
   const applyZoom = doc => zoomText(doc, zoom.value);
   watch(zoom, () => readerView?.relayout?.());
-  const videoFormats = ['mp4', 'webm'];
+  const emptyVideo = () => ({ audio: [], subtitles: [], audioID: '', subtitleID: '', duration: 0, mode: '', delay: 0, delayDraft: 0, streaming: false, hdr: '', tone: false, bitmap: false });
+  const videoState = ref(emptyVideo()), videoReload = ref(0);
+  function retryVideo() { videoReload.value++; }
+  watch(audio.playing, playing => {
+    if (playing) videoSource.value?.querySelector('video')?.pause();
+  });
+  function restartVideo() { readerView?.restart?.(); }
+  function seekVideo(seconds) { readerView?.seek?.(seconds); }
+  function selectAudio(id) {
+    videoState.value.audioID = id;
+    readerView?.restart?.();
+  }
+  function selectSubtitle(id) {
+    videoState.value.subtitleID = id;
+    readerView?.selectSubtitle?.();
+  }
+  function delaySubtitle() {
+    const state = videoState.value;
+    state.delayDraft = Math.min(60, Math.max(-60, Number(state.delayDraft) || 0));
+    if (state.delayDraft === state.delay) return;
+    state.delay = state.delayDraft;
+    readerView?.setDelay?.();
+  }
   const compatibleVideo = ref(false), videoWarning = ref('');
 
   const previewBusy = ref(false), previewError = ref('');
@@ -98,10 +121,20 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
   }
   const txtEncoding = ref(''), detectedEncoding = ref('');
   const readingID = computed(() => signed.value && page.value === 'read' ? book.value?.ID : null);
-  watch(readingID, () => { txtEncoding.value = ''; compatibleVideo.value = false; });
-  watch([readingID, txtEncoding, compatibleVideo], async ([id, encoding, compatible]) => {
+  let retryPlayback;
+  watch(readingID, () => { txtEncoding.value = ''; compatibleVideo.value = false; retryPlayback = undefined; });
+  watch(compatibleVideo, async () => {
+    if (!readerView?.restart) return;
+    previewError.value = '';
+    const retry = retryPlayback;
+    retryPlayback = undefined;
+    const view = readerView;
+    await nextTick();
+    if (view === readerView) view?.restart?.(retry);
+  });
+  watch([readingID, txtEncoding, videoReload], async ([id, encoding]) => {
     videoWarning.value = '';
-    const originalDuration = compatible ? videoSource.value?.querySelector('video')?.duration : undefined;
+    videoState.value = emptyVideo();
     detectedEncoding.value = '';
     clearTimeout(scrollTimer);
     flushReading();
@@ -131,6 +164,10 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     const previous = catalog.value.reading[id];
     position.value = previous?.Position || 0;
     try {
+      if (downloadFormats.includes(item.Format)) {
+        previewError.value = '此格式暂不支持在线预览，请下载原文件查看。';
+        return;
+      }
       if (item.Format === 'pdf') {
         progress.value = previous?.Progress ?? null;
       } else if (item.Format === 'chm') {
@@ -260,33 +297,111 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
           }
           readerView = view;
         } else if (videoFormats.includes(item.Format)) {
-          const { openVideo } = await loadReaderModule('/vendor/readers/video.js');
+          const [{ openVideo }, info] = await Promise.all([
+            loadReaderModule('/vendor/readers/video.js'),
+            api(bookURL(item, 'video'), 'GET', undefined, false, controller.signal).then(r => r.json()),
+          ]);
           await nextTick();
           if (generation !== readerGeneration) return;
           progress.value = previous?.Progress ?? null;
-          const resume = progress.value === 100 ? 0 : position.value;
-          const source = compatible ? fileURL + '&compat=1&start=' + resume : fileURL;
-          readerView = openVideo(videoSource.value, source, code => {
-            if (generation !== readerGeneration) return;
-            previewError.value = compatible ? '兼容播放失败，请检查服务器 FFmpeg 是否可用或正在忙碌。'
-              : code === 2 ? '视频传输中断，请检查网络和代理的分段请求设置。'
-              : item.Format === 'mp4' ? '无法解码此 MP4，请尝试兼容播放。' : '视频无法播放，可能是编码不支持或文件已损坏。';
-          }, {
-            format: item.Format,
-            resume, compatible, originalDuration,
-            onNoVideo() {
-              if (generation === readerGeneration && item.Format === 'mp4' && !compatible) {
-                videoWarning.value = '未检测到画面，请尝试兼容播放。';
+          const state = videoState.value;
+          state.probeFailed = !info.Video;
+          state.duration = info.Duration || 0;
+          state.hdr = info.HDR || '';
+          state.tone = !!state.hdr && !window.matchMedia('(dynamic-range: high)').matches;
+          state.audio = info.Audio || [];
+          state.audioID = (state.audio.find(a => a.Default) || state.audio[0])?.ID ?? '';
+          state.subtitles = info.Subtitles || [];
+          const key = ['wackybooks-subtitles', identity.value?.source, identity.value?.username, id].join(':');
+          let saved;
+          try { saved = localStorage.getItem(key); } catch { /* storage disabled */ }
+          state.subtitleID = preferredSubtitle(state.subtitles, saved);
+          const bitmap = () => !!state.subtitles.find(t => t.ID === state.subtitleID)?.Bitmap;
+          const subtitleURL = () => state.subtitleID && !bitmap() ? bookURL(item, 'subtitle') + '?track=' + encodeURIComponent(state.subtitleID) : '';
+          let player, attempt = 0, software = false;
+          const resumeAt = () => progress.value === 100 || (state.duration && position.value >= state.duration) ? 0 : position.value;
+          function start(resume, autoplay) {
+            let requestedPlay = autoplay;
+            const current = ++attempt;
+            player?.destroy();
+            const active = () => generation === readerGeneration && current === attempt;
+            const track = state.audio.find(a => a.ID === state.audioID);
+            state.bitmap = bitmap();
+            const mode = compatibleVideo.value || state.bitmap || state.tone || (info.Streamed && resume > 0) ? '1' : playbackMode(item.Format, info.Video, track,
+              type => document.createElement('video').canPlayType(type));
+            state.mode = { '': '直接播放', remux: '无损转封装', audio: '音频转码', 1: '兼容播放' }[mode];
+            if (mode === '1') {
+              state.mode += ' · ' + (software ? 'CPU' : (info.Encoder || 'cpu').toUpperCase());
+              if (state.tone) state.mode += ' · SDR';
+            }
+            state.streaming = !!mode;
+            videoWarning.value = '';
+            previewError.value = '';
+            const params = new URLSearchParams({ compat: mode, start: resume });
+            if (track) params.set('audio', track.ID);
+            if (software) params.set('software', '1');
+            if (state.tone) params.set('tone', state.hdr);
+            if (state.bitmap) {
+              params.set('bitmap', state.subtitleID);
+              params.set('delay', state.delay);
+            }
+            const source = mode ? fileURL + '&' + params : fileURL;
+            const fallback = code => {
+              if (!active()) return;
+              if (mode === '1' && !software && info.Encoder && info.Encoder !== 'cpu') {
+                software = true;
+                nextTick(() => { if (active()) start(resumeAt(), requestedPlay); });
+                return;
               }
-            },
-            onPlay: () => audio.element.value?.pause(),
-            onPosition(seconds, percent, flush) {
-              if (generation !== readerGeneration) return;
+              if (mode !== '1' && code !== 2) {
+                // Metadata preloading can fail before the user has pressed play.
+                retryPlayback = requestedPlay;
+                compatibleVideo.value = true;
+                return;
+              }
+              previewError.value = mode === '1' ? '兼容播放失败，请检查服务器 FFmpeg 是否可用或正在忙碌。'
+                : '视频传输中断，请检查网络和代理的分段请求设置。';
+            };
+            player = openVideo(videoSource.value, source, fallback, {
+              format: item.Format, resume, autoplay, compatible: !!mode, originalDuration: state.duration,
+              onNoVideo: () => fallback(4),
+              onSubtitleError() { if (active()) videoWarning.value = '字幕加载失败，请切换字幕或检查文件格式。'; },
+              onPlay() {
+                if (!active()) return;
+                requestedPlay = true;
+                audio.element.value?.pause();
+              },
+              onPosition(seconds, percent, flush) {
+                if (!active()) return;
+                position.value = seconds;
+                // A replay without a known duration must clear the old completion flag.
+                progress.value = percent ?? (progress.value === 100 || progress.value === 0 ? 0 : null);
+                if (flush && activeReading) savePosition(activeReading);
+              },
+            });
+            player.setSubtitle(subtitleURL(), state.delay);
+          }
+          readerView = {
+            restart(autoplay = player.playing()) { start(resumeAt(), autoplay); },
+            seek(seconds) {
               position.value = seconds;
-              progress.value = percent;
-              if (flush && activeReading) savePosition(activeReading);
+              progress.value = Math.floor(seconds / state.duration * 100);
+              if (activeReading) savePosition(activeReading);
+              start(seconds, player.playing());
             },
-          });
+            selectSubtitle() {
+              videoWarning.value = '';
+              try { localStorage.setItem(key, state.subtitleID); } catch { /* storage disabled */ }
+              if (state.bitmap || bitmap()) this.restart();
+              else player.setSubtitle(subtitleURL(), state.delay);
+            },
+            setDelay() {
+              if (state.bitmap) this.restart();
+              else player.setDelay(state.delay);
+            },
+            destroy() { attempt++; player?.destroy(); },
+          };
+          start(resumeAt(), false);
         } else if (imageFormats.includes(item.Format)) {
           const { default: Viewer } = await loadReaderModule('/vendor/readers/viewer.js');
           await nextTick();
@@ -346,7 +461,7 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
       if (generation !== readerGeneration) return;
       previewBusy.value = false;
       if (imageFormats.includes(item.Format)) previewError.value = '图片过大或无法解码，请下载原文件查看。';
-      else if (videoFormats.includes(item.Format)) previewError.value = '视频播放器加载失败。';
+      else if (videoFormats.includes(item.Format)) previewError.value = error.status ? error.message : '视频播放器加载失败。';
       else previewError.value = error.message || '预览失败。';
     }
   });
@@ -370,5 +485,5 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     if (activeReading) clearInterval(activeReading.timer);
   });
 
-  return { zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
+  return { zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, seekVideo, selectAudio, selectSubtitle, delaySubtitle, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
 }

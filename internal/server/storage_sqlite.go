@@ -41,7 +41,7 @@ CREATE TABLE favorites (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFEREN
     book_id INTEGER NOT NULL REFERENCES books(id), added_ms INTEGER, sequence INTEGER NOT NULL, UNIQUE(list_id, book_id));
 CREATE INDEX favorites_book ON favorites(book_id, list_id);
 ` + tagSchema + opdsKeySchema + renameSchema + governanceSchema + audioSchema + audioCollectionSchema + `
-PRAGMA user_version=18;
+PRAGMA user_version=21;
 `
 
 const renameSchema = `
@@ -96,13 +96,20 @@ func openStorage(dir string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("无法启用 SQLite WAL，当前模式为 %s", journalMode)
 	}
+	if err = backupBeforeMediaRemoval(db, dir); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("升级前备份数据库失败: %w", err)
+	}
 	if err = initializeStorage(db); err != nil {
 		db.Close()
 		return nil, err
 	}
 	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS reading_recent ON reading(reader_id,opened_ms DESC,book_id);
 CREATE INDEX IF NOT EXISTS books_active_title ON books(title,id) WHERE active=1;
-CREATE INDEX IF NOT EXISTS videos_title ON books(title,id,library_id) WHERE active=1 AND format IN ('mp4','webm');
+DROP INDEX IF EXISTS videos_title;
+DROP INDEX IF EXISTS videos_title_v2;
+DROP INDEX IF EXISTS videos_title_v3;
+CREATE INDEX IF NOT EXISTS videos_title_v4 ON books(title,id,library_id) WHERE active=1 AND format IN ` + videoSQL + `;
 CREATE INDEX IF NOT EXISTS books_library_title ON books(library_id,title,id) WHERE active=1;`); err != nil {
 		db.Close()
 		return nil, err
@@ -110,7 +117,7 @@ CREATE INDEX IF NOT EXISTS books_library_title ON books(library_id,title,id) WHE
 	return db, nil
 }
 
-// initializeStorage 仅创建空数据库结构，不导入旧格式数据。
+// initializeStorage 在同一事务中创建或升级数据库。
 func initializeStorage(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -122,7 +129,7 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 18:
+	case 21:
 		return nil
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
@@ -239,7 +246,34 @@ func initializeStorage(db *sql.DB) error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`PRAGMA user_version=18`); err != nil {
+		fallthrough
+	case 18:
+		var hasCodec bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('audio_tracks') WHERE name='codec')").Scan(&hasCodec); err != nil {
+			return err
+		}
+		if !hasCodec {
+			if _, err := tx.Exec("ALTER TABLE audio_tracks ADD COLUMN codec TEXT NOT NULL DEFAULT ''; ALTER TABLE audio_tracks ADD COLUMN seconds REAL NOT NULL DEFAULT 0"); err != nil {
+				return err
+			}
+		}
+		fallthrough
+	case 19:
+		var hasSource bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('audio_tracks') WHERE name='source')").Scan(&hasSource); err != nil {
+			return err
+		}
+		if !hasSource {
+			if _, err := tx.Exec("ALTER TABLE audio_tracks ADD COLUMN source TEXT NOT NULL DEFAULT ''; ALTER TABLE audio_tracks ADD COLUMN cue_start REAL NOT NULL DEFAULT 0"); err != nil {
+				return err
+			}
+		}
+		fallthrough
+	case 20:
+		if err := retireAudiobooks(tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("PRAGMA user_version=21"); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -382,8 +416,8 @@ func loadSettings(db *sql.DB) (State, error) {
 			return err
 		}
 		lib.Formats = normalizeLibraryFormats(strings.Split(formats, ","))
-		if lib.Kind == "books" && !slices.Contains(lib.Formats, "chm") {
-			lib.Formats = normalizeLibraryFormats(append(lib.Formats, "chm"))
+		if formats, ok := libraryFormats[lib.Kind]; ok {
+			lib.Formats = filterLibraryFormats(formats)
 		}
 		state.Libraries = append(state.Libraries, lib)
 		return nil

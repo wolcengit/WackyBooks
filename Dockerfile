@@ -1,5 +1,6 @@
-#FROM golang:1.25-bookworm AS build
-FROM registry.cn-hangzhou.aliyuncs.com/wolcen/library-golang:1.25-bookworm AS build
+ARG GO_IMAGE=registry.cn-hangzhou.aliyuncs.com/wolcen/library-golang:1.25-bookworm
+ARG RUNTIME_IMAGE=registry.cn-hangzhou.aliyuncs.com/wolcen/library-alpine:3.23
+FROM ${GO_IMAGE} AS build
 WORKDIR /src
 
 COPY go.mod go.sum ./
@@ -12,9 +13,8 @@ RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/wack
 FROM scratch AS binary
 COPY --from=build /out/wackybooks /wackybooks
 
-#FROM alpine:3.23 AS runtime
-FROM registry.cn-hangzhou.aliyuncs.com/wolcen/library-alpine:3.23 AS runtime
-RUN apk add --no-cache ca-certificates-bundle poppler-utils 7zip ffmpeg \
+FROM ${RUNTIME_IMAGE} AS runtime
+RUN apk add --no-cache ca-certificates-bundle poppler-utils 7zip ffmpeg fluidsynth soundfont-timgm \
     && mkdir -m 0700 /data \
     && chown 10001:10001 /data
 

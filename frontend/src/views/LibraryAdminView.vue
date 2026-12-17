@@ -30,14 +30,14 @@ watch(pages, total => { page.value = Math.min(page.value, total); });
     </div>
     <div class="table-wrap">
       <table class="library-list" aria-label="书库">
-        <thead><tr><th>书库</th><th>目录</th><th class="quantity">书籍 / 音频 / 视频</th><th class="operations">操作</th></tr></thead>
+        <thead><tr><th>书库</th><th>目录</th><th class="quantity">书籍 / 音频 / 视频 / 图片</th><th class="operations">操作</th></tr></thead>
         <tbody>
           <tr v-for="lib in libraries" :key="lib.ID">
             <td>{{ lib.Name }}</td>
             <td class="path">{{ lib.Directory }}</td>
             <td class="quantity">
-              <span class="media-label">书籍 / 音频 / 视频</span>
-              <span v-if="catalogLoaded">{{ catalog.libraryCounts?.[lib.ID] ?? 0 }} / {{ catalog.audioCounts?.[lib.ID] ?? 0 }} / {{ catalog.videoCounts?.[lib.ID] ?? 0 }}</span>
+              <span class="media-label">书籍 / 音频 / 视频 / 图片</span>
+              <span v-if="catalogLoaded">{{ catalog.libraryCounts?.[lib.ID] ?? 0 }} / {{ catalog.audioCounts?.[lib.ID] ?? 0 }} / {{ catalog.videoCounts?.[lib.ID] ?? 0 }} / {{ catalog.imageCounts?.[lib.ID] ?? 0 }}</span>
               <span v-else>…</span>
             </td>
             <td><div class="actions">

@@ -254,7 +254,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/book/") {
 			operation = "/api/book/"
 			switch action := r.PathValue("action"); action {
-			case "file", "download", "cover", "manifest", "chapters", "chapter", "resource":
+			case "file", "download", "cover", "video", "subtitle", "manifest", "chapters", "chapter", "resource":
 				operation += action
 			}
 		}

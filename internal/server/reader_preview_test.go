@@ -47,7 +47,7 @@ func TestFileFormat(t *testing.T) {
 		"book.CHM":      true,
 		"movie.MP4":     true,
 		"movie.mp4":     true,
-		"movie.mov":     false,
+		"movie.mov":     true,
 		"movie.mp4.tmp": false,
 	}
 	for name, want := range formats {

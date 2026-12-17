@@ -30,6 +30,7 @@ type Metadata struct {
 	Publisher, Series                       string
 	Subjects                                []string
 	Description, Language, Identifier, Date string
+	Region, Device                          string `json:",omitempty"`
 }
 
 // Book 是扫描后可展示和阅读的书籍记录，root 等字段仅供服务端使用。
@@ -63,20 +64,23 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "POST" {
-		switch lib.Kind {
-		case "music", "audiobook":
-			lib.Formats = slices.Clone(audioFormats)
-		case "video":
-			lib.Formats = []string{"mp4", "webm"}
-		case "books":
-			lib.Formats = []string{"azw", "azw3", "cbz", "chm", "epub", "fb2", "md", "mobi", "pdf", "txt"}
-		case "", "mixed":
+		if formats, ok := libraryFormats[lib.Kind]; ok {
+			lib.Formats = formats
+		} else if lib.Kind == "" || lib.Kind == "mixed" {
 			lib.Kind = "mixed"
-		default:
+		} else {
 			fail(w, 400, "书库类型无效")
 			return
 		}
-		lib.Formats = normalizeLibraryFormats(lib.Formats)
+		if len(lib.Formats) == 0 {
+			lib.Formats = slices.Concat(supportedFormats, audioFormats)
+		} else {
+			lib.Formats = filterLibraryFormats(lib.Formats)
+			if len(lib.Formats) == 0 {
+				fail(w, 400, "请至少选择一种支持的格式")
+				return
+			}
+		}
 		lib.Name = strings.TrimSpace(lib.Name)
 		lib.Directory = strings.TrimSpace(lib.Directory)
 		if lib.Name == "" || !filepath.IsAbs(lib.Directory) {
@@ -162,6 +166,14 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 }
 
 func normalizeLibraryFormats(formats []string) []string {
+	result := filterLibraryFormats(formats)
+	if len(result) == 0 {
+		return slices.Clone(supportedFormats)
+	}
+	return result
+}
+
+func filterLibraryFormats(formats []string) []string {
 	allowed := make(map[string]bool, len(supportedFormats))
 	for _, format := range supportedFormats {
 		allowed[format] = true
@@ -170,13 +182,10 @@ func normalizeLibraryFormats(formats []string) []string {
 	result := []string{}
 	for _, format := range formats {
 		format = strings.ToLower(strings.TrimSpace(format))
-		if (allowed[format] || audioMIME[format] != "") && !seen[format] {
+		if (allowed[format] || isAudioFormat(format)) && !seen[format] {
 			seen[format] = true
 			result = append(result, format)
 		}
-	}
-	if len(result) == 0 {
-		return slices.Clone(supportedFormats)
 	}
 	slices.Sort(result)
 	return result
@@ -470,10 +479,13 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 		return errLibraryUnavailable
 	}
 	started := time.Now()
-	hasAudio := slices.ContainsFunc(lib.Formats, func(f string) bool { return audioMIME[f] != "" })
+	hasAudio := slices.ContainsFunc(lib.Formats, isAudioFormat)
 	// Keep only relative paths so counting and processing use the same files
 	// without a second directory walk on network storage.
-	var files []string
+	var files, cueFiles []string
+	discFiles := map[string]videoPart{}
+	discTitles := map[string]string{}
+	scanDiscs := len(lib.Formats) == 0 || slices.Contains(lib.Formats, "bdmv")
 	err = filepath.WalkDir(lib.Directory, func(file string, d os.DirEntry, err error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -485,7 +497,7 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 			if file != lib.Directory && ignoredLibraryDir(d.Name()) {
 				return filepath.SkipDir
 			}
-			if rel, err := filepath.Rel(lib.Directory, file); err == nil && rel != "." && lib.Kind != "music" && lib.Kind != "audiobook" {
+			if rel, err := filepath.Rel(lib.Directory, file); err == nil && rel != "." && lib.Kind != "music" {
 				directories = append(directories, filepath.ToSlash(rel))
 			}
 			return nil
@@ -494,11 +506,37 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 			return nil
 		}
 		format := fileFormat(file)
-		isAudio := audioMIME[format] != "" && hasAudio
+		if format == "bdmv" {
+			return nil
+		}
+		if scanDiscs && format == "m2ts" && discStream.MatchString(filepath.ToSlash(file)) {
+			rel, err := filepath.Rel(lib.Directory, file)
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			dir := filepath.Dir(filepath.Dir(rel))
+			if info.Size() > discFiles[dir].size {
+				discFiles[dir] = videoPart{name: rel, size: info.Size()}
+			}
+			return nil
+		}
+		if hasAudio && format == "cue" {
+			rel, err := filepath.Rel(lib.Directory, file)
+			if err != nil {
+				return err
+			}
+			cueFiles = append(cueFiles, rel)
+			return nil
+		}
+		isAudio := isAudioFormat(format) && hasAudio
 		if !isAudio && !slices.Contains(supportedFormats, format) {
 			return nil
 		}
-		if len(lib.Formats) > 0 && !slices.Contains(lib.Formats, format) {
+		if len(lib.Formats) > 0 && !slices.Contains(lib.Formats, format) && !slices.Contains(lib.Formats, transportFormats[format]) {
 			return nil
 		}
 		rel, err := filepath.Rel(lib.Directory, file)
@@ -520,6 +558,14 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 		}
 		return errors.New("部分目录或文件无法读取，已保留上次扫描结果")
 	}
+	for dir, clip := range discFiles {
+		files = append(files, clip.name)
+		title := filepath.Base(filepath.Dir(filepath.Join(lib.Directory, dir)))
+		if dir == "." {
+			title = filepath.Base(filepath.Dir(lib.Directory))
+		}
+		discTitles[clip.name] = title
+	}
 	stats.fileTotal, stats.filesCounted = len(files), true
 	if progress != nil {
 		progress(lib.Name, "")
@@ -532,6 +578,9 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 	if hasAudio {
 		audio, err = s.startAudioScan(ctx, lib, root)
 		if err != nil {
+			return err
+		}
+		if err := audio.loadCues(ctx, cueFiles, files); err != nil {
 			return err
 		}
 	}
@@ -550,12 +599,42 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 			return errors.New("部分目录或文件无法读取，已保留上次扫描结果")
 		}
 		format := fileFormat(rel)
-		if audio != nil && audioMIME[format] != "" {
-			audio.add(lib, rel, info, sidecars)
+		if transport := transportFormats[format]; transport != "" {
+			if transportStream(root, rel) {
+				format = transport
+			}
+			if len(lib.Formats) > 0 && !slices.Contains(lib.Formats, format) {
+				continue
+			}
+		}
+		if audio != nil && isAudioFormat(format) {
+			audio.add(ctx, lib, rel, info, sidecars)
 			continue
 		}
 		b := Book{Library: lib.ID, Path: filepath.ToSlash(rel), Format: format, Added: info.ModTime(), root: lib.Directory}
 		b.Title = filepath.Base(base)
+		if title, ok := discTitles[rel]; ok {
+			b.Title = title
+			b.Format = "bdmv"
+		}
+		if format == "m3u8" {
+			p, err := localHLS(root, rel, 0)
+			if err != nil {
+				if !errors.Is(err, errPlaylist) && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				continue
+			}
+			for _, part := range p.parts {
+				sidecars[bookKey(lib.key, part.name)] = true
+			}
+			for _, child := range p.children {
+				sidecars[bookKey(lib.key, child)] = true
+			}
+			if p.init != "" {
+				sidecars[bookKey(lib.key, p.init)] = true
+			}
+		}
 		if opdsMedia[format] != "" {
 			b.DisplayName = b.Title
 		}
@@ -565,13 +644,28 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 		if format == "pdf" {
 			b.loadPDF()
 		}
+		if format == "jpg" || format == "jpeg" {
+			b.loadPhoto(root)
+		}
 		if format != "json" {
-			if f, err := root.Open(base + ".json"); err == nil {
+			for _, prefix := range b.sidecarBases() {
+				f, err := root.Open(prefix + ".json")
+				if err != nil {
+					continue
+				}
 				var override Metadata
 				if json.NewDecoder(io.LimitReader(f, 65536)).Decode(&override) == nil {
-					if override.Title != "" || override.Authors != nil || override.Publisher != "" || override.Series != "" || override.Subjects != nil ||
+					if imageFormats[format] {
+						if override.Region != "" {
+							b.Region = override.Region
+						}
+						if override.Device != "" {
+							b.Device = override.Device
+						}
+					}
+					if imageFormats[format] && (override.Region != "" || override.Device != "") || override.Title != "" || override.Authors != nil || override.Publisher != "" || override.Series != "" || override.Subjects != nil ||
 						override.Description != "" || override.Language != "" || override.Identifier != "" || override.Date != "" {
-						sidecars[bookKey(lib.key, base+".json")] = true
+						sidecars[bookKey(lib.key, prefix+".json")] = true
 					}
 					if override.Title != "" {
 						b.Title = override.Title
@@ -604,13 +698,10 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 				f.Close()
 			}
 		}
-		if !imageFormats[format] {
-			for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp"} {
-				if info, err := root.Stat(base + ext); err == nil && info.Mode().IsRegular() {
-					b.cover = base + ext
-					sidecars[bookKey(lib.key, b.cover)] = true
-					break
-				}
+		if format != "json" && !imageFormats[format] {
+			b.cover = b.sidecarCover(root)
+			if b.cover != "" {
+				sidecars[bookKey(lib.key, b.cover)] = true
 			}
 		}
 		books[bookKey(lib.key, rel)] = b
@@ -684,6 +775,28 @@ func (s *Server) publishScan(plan *scanIndex, books map[string]Book, libraryID i
 		s.directories = make(map[int64][]string)
 	}
 	s.directories[libraryID] = plan.directories
+}
+
+// Apply the movie's metadata after the representative stream's defaults.
+func (b Book) sidecarBases() []string {
+	base := strings.TrimSuffix(b.Path, filepath.Ext(b.Path))
+	if movie := b.discSidecarBase(); movie != "" {
+		return []string{base, movie}
+	}
+	return []string{base}
+}
+
+func (b Book) sidecarCover(root *os.Root) string {
+	bases := b.sidecarBases()
+	slices.Reverse(bases)
+	for _, base := range bases {
+		for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp"} {
+			if info, err := root.Stat(base + ext); err == nil && info.Mode().IsRegular() {
+				return base + ext
+			}
+		}
+	}
+	return ""
 }
 
 func (b Book) open() (*os.File, error) {
@@ -932,13 +1045,7 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 	}
 	if action == "cover" && b.cover == "" && !imageFormats[b.Format] {
 		if root, err := os.OpenRoot(b.root); err == nil {
-			base := strings.TrimSuffix(b.Path, filepath.Ext(b.Path))
-			for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp"} {
-				if info, err := root.Stat(base + ext); err == nil && info.Mode().IsRegular() {
-					b.cover = base + ext
-					break
-				}
-			}
+			b.cover = b.sidecarCover(root)
 			root.Close()
 		}
 	}
@@ -958,7 +1065,7 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 			}
 		}
 	}
-	if action == "cover" && (b.Format == "mp4" || b.Format == "webm") {
+	if action == "cover" && isVideo(b.Format) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -979,6 +1086,16 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 		serveCHM(w, r, b, f, info)
 		return
 	}
+	if isVideo(b.Format) {
+		switch action {
+		case "video":
+			serveVideoInfo(w, r, b, f)
+			return
+		case "subtitle":
+			serveSubtitle(w, r, b, f)
+			return
+		}
+	}
 	switch action {
 	case "download":
 		kind := "application/octet-stream"
@@ -990,8 +1107,19 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 		http.ServeContent(w, r, filepath.Base(b.Path), info.ModTime(), f)
 	case "file":
 		logFields(w, slog.Int64("file_bytes", info.Size()))
-		if b.Format == "mp4" && r.URL.Query().Get("compat") == "1" {
-			serveCompatibleMP4(w, r, f)
+		if isVideo(b.Format) {
+			if r.URL.Query().Has("compat") {
+				serveCompatibleMP4(w, r, f, b)
+				return
+			}
+			w.Header().Set("Content-Type", media.Video[b.Format].MIME)
+			http.ServeContent(w, r, filepath.Base(b.Path), info.ModTime(), f)
+			return
+		}
+		if downloadOnly(b.Format) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", "attachment")
+			http.ServeContent(w, r, filepath.Base(b.Path), info.ModTime(), f)
 			return
 		}
 		if r.URL.Query().Has("preview") && previewFile(w, r, f, b.Format, info.Size()) {
@@ -1006,10 +1134,6 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 		case "chm":
 			w.Header().Set("Content-Type", opdsMedia["chm"])
 			w.Header().Set("Content-Disposition", "attachment")
-		case "mp4":
-			w.Header().Set("Content-Type", "video/mp4")
-		case "webm":
-			w.Header().Set("Content-Type", "video/webm")
 		case "mobi", "azw", "azw3":
 			w.Header().Set("Content-Type", "application/octet-stream")
 		case "fb2":

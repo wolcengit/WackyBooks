@@ -15,11 +15,11 @@ func compactBook(b Book) shelfBook {
 }
 
 type homeLibrary struct {
-	bookCount, videoCount int
-	formats               map[string]bool
-	groups                map[string]map[string][]int64
-	editions              map[string][]int64
-	added                 []homeEntry
+	bookCount, videoCount, imageCount int
+	formats                           map[string]bool
+	groups                            map[string]map[string][]int64
+	editions                          map[string][]int64
+	added                             []homeEntry
 }
 
 type homeEntry struct {

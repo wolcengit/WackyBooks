@@ -42,7 +42,7 @@ func TestAudioMigration(t *testing.T) {
 		t.Fatal(state.Libraries)
 	}
 	var v int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 18 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 21 {
 		t.Fatal(v, err)
 	}
 }
@@ -123,9 +123,12 @@ func TestAudioLibrary(t *testing.T) {
 		}
 		return result.Items
 	}
+	call("reader", "?kind=audiobook&view=tracks", "", 400)
+	call("reader", "?kind=audiobook&view=collections&ids=1", "", 400)
+	call("reader", "?kind=music&view=tracks&format=m4b", "", 400)
 	tracks := "kind=music&view=tracks"
 	items := list("reader", tracks)
-	if len(items) != 1 || items[0].Artist != "测试" || items[0].Title != "三体" || !items[0].Cover || len(list("other", tracks)) != 0 || len(list("reader", "kind=audiobook&view=tracks")) != 1 {
+	if len(items) != 1 || items[0].Artist != "测试" || items[0].Title != "三体" || !items[0].Cover || len(list("other", tracks)) != 0 {
 		t.Fatal(items)
 	}
 	id := strconv.FormatInt(items[0].ID, 10)
@@ -136,6 +139,19 @@ func TestAudioLibrary(t *testing.T) {
 	}
 	call("", "/file?id="+id, "", 401)
 	call("other", "/file?id="+id, "", 404)
+	call("other", "/file?id="+id+"&info=1", "", 404)
+	call("other", "/file?id="+id+"&compat=mp3&start=0", "", 404)
+	for _, query := range []string{"compat=wav&start=0", "compat=mp3&start=-1", "compat=flac&start=NaN", "compat=mp3&start=Inf"} {
+		call("reader", "/file?id="+id+"&"+query, "", 400)
+	}
+	call("reader", "?"+tracks+"&format=mp4", "", 400)
+	if len(list("reader", tracks+"&format=mp3")) != 1 || len(list("reader", tracks+"&format=wv")) != 0 {
+		t.Fatal("format filter")
+	}
+	download := call("reader", "/file?id="+id+"&download&compat=flac&start=0", "", 206)
+	if download.Body.Len() != 10 || !strings.HasPrefix(download.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatal(download.Header())
+	}
 	call("other", "/cover?id="+id, "", 404)
 	w := call("reader", "/file?id="+id, "", 206)
 	if w.Body.Len() != 10 || w.Header().Get("Content-Type") != "audio/mpeg" || w.Header().Get("Content-Range") != "bytes 1073741814-1073741823/1073741824" {
@@ -171,19 +187,19 @@ func TestAudioLibrary(t *testing.T) {
 	scan()
 	call("reader", "/file?id="+id, "", 404)
 	for i := 1; i <= 56; i++ {
-		write(fmt.Sprintf("第%d章.mp3", i), "no-tags")
+		write(fmt.Sprintf("第%d首.mp3", i), "no-tags")
 	}
 	scan()
 	items = list("reader", tracks+"&limit=1000")
-	if len(items) != 50 || items[1].Title != "第2章" || items[49].Title != "第50章" {
+	if len(items) != 50 || items[1].Title != "第2首" || items[49].Title != "第50首" {
 		t.Fatal(len(items))
 	}
 	tail := list("reader", tracks+"&offset=50")
-	if len(tail) != 6 || tail[0].Title != "第51章" {
+	if len(tail) != 6 || tail[0].Title != "第51首" {
 		t.Fatal(tail)
 	}
 	located := list("reader", tracks+"&limit=1&locate="+strconv.FormatInt(tail[4].ID, 10))
-	if len(located) != 1 || located[0].Title != "第55章" {
+	if len(located) != 1 || located[0].Title != "第55首" {
 		t.Fatal(located)
 	}
 }
@@ -233,7 +249,7 @@ func TestAudioNames(t *testing.T) {
 			}
 		}
 	}
-	if audioSortKey("第二卷/第二章") >= audioSortKey("第十卷/第十二章") || normalizeOrdinal("第一百零三章") != "第103章" {
-		t.Fatal("chapter order")
+	if audioSortKey("第二碟/第二首") >= audioSortKey("第十碟/第十二首") || normalizeOrdinal("第一百零三首") != "第103首" {
+		t.Fatal("track order")
 	}
 }

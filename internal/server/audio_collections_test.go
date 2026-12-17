@@ -23,7 +23,7 @@ func TestMediaCollections(t *testing.T) {
  INSERT INTO books(id,public_key,library_id,active,format) VALUES(1,'video',1,1,'mp4');
  INSERT INTO audio_tracks(id,library_id,path,stamp,kind,title,artist,album,genre,folder,disc,track,sort_key,search_text,modified,cover,artwork) VALUES
  (1,1,'a.mp3','','music','A','artist','album','','.',1,1,'','',1,'',''),
- (2,1,'b.m4b','','audiobook','B','reader','work','','.',1,2,'','',1,'',''),
+ (2,1,'b.m4a','','music','B','artist','album','','.',1,2,'','',1,'',''),
  (3,2,'c.mp3','','music','C','private','hidden','','.',1,3,'','',1,'','');`)
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +124,7 @@ func TestMediaCollections(t *testing.T) {
 	assertTracks(associations, 2)
 	toggle(1, 404)
 	assign(1, false, 404)
-	if raw := get("catalog?view=favorites"); strings.Contains(raw, "a.mp3") || strings.Contains(raw, `"Kind":"music"`) {
+	if raw := get("catalog?view=favorites"); strings.Contains(raw, `"Title":"A"`) || !strings.Contains(raw, `"Title":"B"`) {
 		t.Fatal(raw)
 	}
 	if _, err = db.Exec("UPDATE audio_tracks SET active=1 WHERE id=1"); err != nil {

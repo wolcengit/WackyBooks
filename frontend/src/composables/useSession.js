@@ -99,19 +99,19 @@ export function useSession() {
       catalogParams = new URLSearchParams({ view: 'read', name: route[1] });
       return;
     }
-    const view = ['home', 'publishers', 'authors', 'series', 'library', 'favorites', 'tags', 'search', 'read', 'video'].includes(page) ? page : 'meta';
+    const view = ['home', 'publishers', 'authors', 'series', 'library', 'favorites', 'tags', 'search', 'read', 'video', 'images'].includes(page) ? page : 'meta';
     const params = new URLSearchParams({ view });
     if (page === 'admin-libraries') params.set('audioCounts', '1');
-    if (view === 'video') {
-      const [, library = '', tab = 'all', format = '', q = '', number = '1'] = route;
-      Object.entries({ library, tab, format, q, page: number }).forEach(([key, value]) => params.set(key, value));
+    if (['video', 'images'].includes(view)) {
+      const [, library = '', tab = 'all', format = '', q = '', number = '1', group = ''] = route;
+      Object.entries({ library, tab, format, q, page: number, group }).forEach(([key, value]) => params.set(key, value));
     } else if (view === 'library') {
       params.set('library', route[1] || '');
       params.set('name', route.slice(2).join('/'));
     } else if (['publishers', 'authors', 'series', 'tags', 'read'].includes(view)) {
       params.set('name', route[1] || '');
     }
-    const keys = view === 'video' ? ['view','library','tab','format','q','page'] : ['view','library','name','audioCounts'];
+    const keys = ['video', 'images'].includes(view) ? ['view','library','tab','format','q','page','group'] : ['view','library','name','audioCounts'];
     if ((catalogLoaded.value || catalogLoading.value) && keys.every(key => params.get(key) === catalogParams.get(key))) return;
     catalogParams = params;
     catalogLoaded.value = false;

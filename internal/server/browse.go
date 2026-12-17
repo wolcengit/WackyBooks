@@ -32,7 +32,7 @@ func (s *Server) titleOrder() func(int64, int64) int {
 
 // Each group stores one matching edition per work. Expand formats only after paging.
 func (s *Server) indexGroups(lib *homeLibrary) {
-	lib.bookCount, lib.videoCount = 0, 0
+	lib.bookCount, lib.videoCount, lib.imageCount = 0, 0, 0
 	lib.formats = make(map[string]bool)
 	lib.groups = map[string]map[string][]int64{"authors": {}, "publishers": {}, "series": {}, "library": {}}
 	// Reuse each title's collation key across groups, only while indexing this library.
@@ -75,8 +75,10 @@ func (s *Server) indexGroups(lib *homeLibrary) {
 		hasBook := false
 		for _, id := range ids {
 			b := s.books[id]
-			if b.Format == "mp4" || b.Format == "webm" {
+			if isVideo(b.Format) {
 				lib.videoCount++
+			} else if imageFormats[b.Format] {
+				lib.imageCount++
 			} else {
 				hasBook = true
 			}

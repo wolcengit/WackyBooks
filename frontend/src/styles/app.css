@@ -145,7 +145,7 @@ tr:last-child td { border-bottom: 0; }
 .library-admin .table-wrap { border-radius: .5rem; }
 .library-admin table { table-layout: fixed; min-width: 0; }
 .library-admin .library-list th:first-child { width: 22%; }
-.library-admin .library-list .quantity { width: 12rem; }
+.library-admin .library-list .quantity { width: 15rem; }
 .library-admin .media-label { display: none; }
 .scan-tasks :is(th,td):last-child { width: 6rem; }
 .scan-tasks :is(th,td):nth-child(3) { white-space: nowrap; }
@@ -418,4 +418,15 @@ body:has(.drawer[open]) { overflow: hidden; }
 @media (max-width: 370px) {
   .reader-tools:has(> select) { column-gap: 4px; padding-inline: 4px; }
   .reader-tools .reader-zoom .zoom-reset { width: 2.8rem; }
+}
+
+.reader-tools .subtitle-delay input { width: 5rem; padding: .2rem .35rem; }
+.reader-tools > select[aria-label="字幕"], .reader-tools > select[aria-label="音轨"] { max-width: min(16rem, 46vw); }
+.reader .video-seek { flex: none; width: 100%; height: 1rem; margin: 0; cursor: pointer; accent-color: var(--accent); }
+@media (max-width: 600px) {
+  .reader-tools > select:is([aria-label="音轨"], [aria-label="字幕"]) {
+    order: 2; flex: 1 1 43%; padding-inline: .4rem; font-size: .85rem;
+  }
+  .reader-tools .subtitle-delay input { width: 4rem; }
+  .reader-tools:has(.subtitle-delay) .reader-status { order: 3; flex-direction: row; }
 }

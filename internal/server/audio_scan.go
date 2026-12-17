@@ -18,15 +18,14 @@ import (
 	audiotag "github.com/dhowden/tag"
 )
 
-var audioFormats = []string{"aac", "flac", "m4a", "m4b", "mp3", "ogg", "opus", "wav"}
-var audioMIME = map[string]string{"mp3": "audio/mpeg", "flac": "audio/flac", "wav": "audio/wav", "m4a": "audio/mp4", "m4b": "audio/mp4", "aac": "audio/aac", "ogg": "audio/ogg", "opus": "audio/ogg; codecs=opus"}
-
 const audioSchema = `
 CREATE TABLE IF NOT EXISTS audio_tracks (
  id INTEGER PRIMARY KEY AUTOINCREMENT, library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
  path TEXT NOT NULL, stamp TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL,
  album TEXT NOT NULL, genre TEXT NOT NULL, folder TEXT NOT NULL, disc INTEGER NOT NULL, track INTEGER NOT NULL,
  sort_key TEXT NOT NULL, search_text TEXT NOT NULL, modified INTEGER NOT NULL, cover TEXT NOT NULL, artwork TEXT NOT NULL,
+ codec TEXT NOT NULL DEFAULT '', seconds REAL NOT NULL DEFAULT 0,
+ source TEXT NOT NULL DEFAULT '', cue_start REAL NOT NULL DEFAULT 0,
  active INTEGER NOT NULL DEFAULT 1, UNIQUE(library_id,path));
 CREATE INDEX IF NOT EXISTS audio_order ON audio_tracks(kind,library_id,album,disc,track,sort_key,id) WHERE active=1;
 CREATE INDEX IF NOT EXISTS audio_new ON audio_tracks(kind,modified DESC,id) WHERE active=1;
@@ -46,12 +45,18 @@ type audioTags struct {
 }
 
 type audioEntry struct {
+	source   string
+	cueStart float64
 	audioTags
-	path, stamp, kind, folder, cover, artwork string
-	modified                                  int64
+	codec                               string
+	seconds                             float64
+	path, stamp, folder, cover, artwork string
+	modified                            int64
 }
 
 type audioScan struct {
+	cues      map[string][]cueTrack
+	sources   map[string]string
 	root      *os.Root
 	remaining map[string]string
 	changed   []audioEntry
@@ -61,13 +66,16 @@ type audioScan struct {
 }
 
 func (s *Server) startAudioScan(ctx context.Context, lib Library, root *os.Root) (*audioScan, error) {
-	a := &audioScan{root: root, remaining: map[string]string{}}
-	err := readRowsContext(ctx, s.db, `SELECT path,stamp FROM audio_tracks WHERE library_id=? AND active=1`, func(rows *sql.Rows) error {
-		var path, stamp string
-		if err := rows.Scan(&path, &stamp); err != nil {
+	a := &audioScan{root: root, remaining: map[string]string{}, cues: map[string][]cueTrack{}, sources: map[string]string{}}
+	err := readRowsContext(ctx, s.db, `SELECT path,stamp,source FROM audio_tracks WHERE library_id=? AND active=1`, func(rows *sql.Rows) error {
+		var path, stamp, source string
+		if err := rows.Scan(&path, &stamp, &source); err != nil {
 			return err
 		}
 		a.remaining[path] = stamp
+		if source != "" {
+			a.sources[path] = source
+		}
 		return nil
 	}, lib.ID)
 	if err != nil {
@@ -158,7 +166,7 @@ func audioText(s string) string {
 }
 
 var audioDigits = regexp.MustCompile(`[0-9]+`)
-var chineseOrdinal = regexp.MustCompile(`第([一二三四五六七八九十百千零〇两]+)(卷|章|集|回|部|册)`)
+var chineseOrdinal = regexp.MustCompile(`第([一二三四五六七八九十百千零〇两]+)(碟|盘|首|曲|集|卷)`)
 
 func normalizeOrdinal(s string) string {
 	return chineseOrdinal.ReplaceAllStringFunc(s, func(part string) string {
@@ -181,7 +189,7 @@ func normalizeOrdinal(s string) string {
 	})
 }
 
-var audioVolume = regexp.MustCompile(`(?i)^(cd|disc|disk|vol\.?|分卷|第) *[0-9一二三四五六七八九十百]+(卷|部|册)?$`)
+var audioVolume = regexp.MustCompile(`(?i)^(cd|disc|disk|vol\.?|第) *[0-9一二三四五六七八九十百]+(碟|盘|集|卷)?$`)
 
 func audioSortKey(path string) string {
 	return audioDigits.ReplaceAllStringFunc(normalizeOrdinal(strings.ToLower(path)), func(n string) string {
@@ -190,7 +198,7 @@ func audioSortKey(path string) string {
 	})
 }
 
-func (a *audioScan) add(lib Library, rel string, info os.FileInfo, sidecars map[string]bool) {
+func (a *audioScan) add(ctx context.Context, lib Library, rel string, info os.FileInfo, sidecars map[string]bool) {
 	a.count++
 	dir := filepath.Dir(rel)
 	base := strings.TrimSuffix(rel, filepath.Ext(rel))
@@ -208,11 +216,8 @@ func (a *audioScan) add(lib Library, rel string, info os.FileInfo, sidecars map[
 			f.Close()
 		}
 	}
-	e := audioEntry{path: filepath.ToSlash(rel), folder: filepath.ToSlash(dir), kind: "music", modified: info.ModTime().UnixMilli()}
-	if lib.Kind == "audiobook" || lib.Kind == "mixed" && fileFormat(rel) == "m4b" {
-		e.kind = "audiobook"
-	}
-	e.stamp = fmt.Sprintf("%s:%d:%d", e.kind, info.Size(), info.ModTime().UnixNano())
+	e := audioEntry{path: filepath.ToSlash(rel), folder: filepath.ToSlash(dir), modified: info.ModTime().UnixMilli()}
+	e.stamp = fmt.Sprintf("music:%d:%d", info.Size(), info.ModTime().UnixNano())
 	auxiliary := func(name string) bool {
 		if a.names != nil && !a.names[filepath.Base(name)] {
 			return false
@@ -247,12 +252,55 @@ func (a *audioScan) add(lib Library, rel string, info os.FileInfo, sidecars map[
 			break
 		}
 	}
+	tracks := a.cues[rel]
+	if len(tracks) > 0 {
+		auxiliary(tracks[0].sheet)
+		same := true
+		for _, t := range tracks {
+			if a.remaining[cueKey(e.path, t.Track)] != e.stamp {
+				same = false
+				break
+			}
+		}
+		if same {
+			for _, t := range tracks {
+				delete(a.remaining, cueKey(e.path, t.Track))
+			}
+			a.count += len(tracks) - 1
+			return
+		}
+	}
 	old := a.remaining[e.path]
 	delete(a.remaining, e.path)
-	if old == e.stamp {
+	if old == e.stamp && len(tracks) == 0 {
 		return
 	}
-	tags, picture := embeddedAudio(a.root, rel)
+	var tags audioTags
+	var picture []byte
+	format := fileFormat(rel)
+	if isMIDI(format) {
+		e.codec = "midi"
+	} else if media.Audio[format].NativeTags && len(tracks) == 0 {
+		tags, picture = embeddedAudio(a.root, rel)
+	} else {
+		var probe audioProbe
+		if f, err := a.root.Open(rel); err == nil {
+			probe = probeAudio(ctx, f, format)
+			f.Close()
+		}
+		// Retry on rescan if ffprobe was missing or the file could not be read.
+		if probe.Codec == "" {
+			e.stamp += "|unprobed"
+			if old == e.stamp && len(tracks) == 0 {
+				return
+			}
+		}
+		tags = probe.audioTags
+		e.codec, e.seconds = probe.Codec, probe.Seconds
+		if e.cover == "" && probe.Picture {
+			e.artwork = bookKey(lib.key, e.path+"|"+e.stamp)
+		}
+	}
 	e.audioTags = tags
 	if e.cover == "" && len(picture) > 0 && detectImage(picture) != "" {
 		e.artwork = fmt.Sprintf("%x", sha256.Sum256(picture))
@@ -281,9 +329,6 @@ func (a *audioScan) add(lib Library, rel string, info os.FileInfo, sidecars map[
 		e.Album = filepath.Base(albumDir)
 		if albumDir == "." {
 			e.Album = "未知专辑"
-			if e.kind == "audiobook" {
-				e.Album = e.Title
-			}
 		}
 	}
 	if e.Artist == "" {
@@ -295,23 +340,30 @@ func (a *audioScan) add(lib Library, rel string, info os.FileInfo, sidecars map[
 	if e.Genre == "" {
 		e.Genre = "未分类"
 	}
+	if len(tracks) > 0 && tracks[len(tracks)-1].start < e.seconds {
+		a.splitCue(e, tracks)
+		if old != "" {
+			a.remaining[e.path] = old
+		}
+		return
+	}
 	a.changed = append(a.changed, e)
 }
 
-const audioColumns = "library_id,path,stamp,kind,title,artist,album,genre,folder,disc,track,sort_key,search_text,modified,cover,artwork"
+const audioColumns = "library_id,path,stamp,kind,title,artist,album,genre,folder,disc,track,sort_key,search_text,modified,cover,artwork,codec,seconds,source,cue_start"
 
 func (a *audioScan) stage(ctx context.Context, tx *sql.Tx, id int64) error {
 	if _, err := tx.ExecContext(ctx, "CREATE TEMP TABLE scan_audio("+audioColumns+")"); err != nil {
 		return err
 	}
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO scan_audio VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO scan_audio VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, e := range a.changed {
 		terms := strings.ToLower(strings.Join([]string{e.Title, e.Album, e.Artist, e.Genre, e.path}, "\n"))
-		if _, err := stmt.ExecContext(ctx, id, e.path, e.stamp, e.kind, e.Title, e.Artist, e.Album, e.Genre, e.folder, e.Disc, e.Track, audioSortKey(e.path), terms, e.modified, e.cover, e.artwork); err != nil {
+		if _, err := stmt.ExecContext(ctx, id, e.path, e.stamp, "music", e.Title, e.Artist, e.Album, e.Genre, e.folder, e.Disc, e.Track, audioSortKey(e.path), terms, e.modified, e.cover, e.artwork, e.codec, e.seconds, e.source, e.cueStart); err != nil {
 			return err
 		}
 	}
@@ -334,6 +386,6 @@ func (a *audioScan) commit(ctx context.Context, tx *sql.Tx, id int64) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO audio_tracks(`+audioColumns+`)
  SELECT * FROM temp.scan_audio WHERE true ON CONFLICT(library_id,path) DO UPDATE SET stamp=excluded.stamp,kind=excluded.kind,title=excluded.title,
  artist=excluded.artist,album=excluded.album,genre=excluded.genre,folder=excluded.folder,disc=excluded.disc,track=excluded.track,
- sort_key=excluded.sort_key,search_text=excluded.search_text,modified=excluded.modified,cover=excluded.cover,artwork=excluded.artwork,active=1`)
+ sort_key=excluded.sort_key,search_text=excluded.search_text,modified=excluded.modified,cover=excluded.cover,artwork=excluded.artwork,codec=excluded.codec,seconds=excluded.seconds,source=excluded.source,cue_start=excluded.cue_start,active=1`)
 	return err
 }

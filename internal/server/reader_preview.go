@@ -41,7 +41,7 @@ func previewFile(w http.ResponseWriter, r *http.Request, f *os.File, format stri
 			fail(w, 422, "文本读取失败，请检查文件或切换编码。")
 		}
 		return true
-	case "pdf", "mp4", "webm", "chm":
+	case "pdf", "chm":
 		return false
 	case "epub", "cbz":
 		if size <= 128<<20 {
@@ -69,7 +69,7 @@ func previewFile(w http.ResponseWriter, r *http.Request, f *os.File, format stri
 			return false
 		}
 	default:
-		if imageFormats[format] || size <= textBlock {
+		if isVideo(format) || imageFormats[format] || size <= textBlock {
 			return false
 		}
 		count := (size-1)/textBlock + 1
@@ -124,16 +124,6 @@ func fitsImage(reader io.Reader, kind string, limit int64) bool {
 		width, height = int64(config.Width), int64(config.Height)
 	}
 	return width > 0 && height > 0 && width <= limit/height
-}
-
-var supportedFormats = strings.Fields(`
-	pdf mp4 webm epub txt mobi azw azw3 fb2 cbz chm md csv json jsonl yaml toml ini properties png jpg jpeg gif bmp webp
-	java c h cc cpp cxx hpp hh hxx cs go py pyi js mjs cjs jsx ts mts cts tsx rs
-	sh bash zsh sql html htm css
-`)
-
-var imageFormats = map[string]bool{
-	"png": true, "jpg": true, "jpeg": true, "gif": true, "bmp": true, "webp": true,
 }
 
 func fileFormat(name string) string {

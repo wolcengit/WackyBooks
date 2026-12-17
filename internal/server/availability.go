@@ -106,7 +106,11 @@ func (s *Server) checkAvailability(libraryID int64, stats *scanStats, progress f
 		}
 	}
 	for path := range audio.remaining {
-		ok, err := available(path, false)
+		name := path
+		if source := audio.sources[path]; source != "" {
+			name = source
+		}
+		ok, err := available(name, false)
 		if err != nil {
 			return err
 		}

@@ -1,4 +1,5 @@
 <script setup>
+import { audioFormats, videoFormats, imageFormats } from '../lib/media.js';
 import { computed } from 'vue';
 import { BookPlus, LibraryBig, Plus, BookOpen, ArrowRight, FolderClosed, ChevronsRight } from '@lucide/vue';
 import { Button } from '@/components/ui/button';
@@ -42,8 +43,9 @@ const grids = computed(() => home.value ? visibleSections.value.slice(1) : visib
     <div v-else class="page-heading">
       <h1>{{ title }}</h1>
       <div v-if="page==='library' && library" class="library-media">
-        <a v-if="library.Formats?.some(f => ['mp4','webm'].includes(f))" :href="link('video',library.ID)">视频</a>
-        <template v-if="library.Formats?.includes('mp3')"><a :href="link('music',library.ID)">音乐</a><a :href="link('audiobook',library.ID)">有声书</a></template>
+        <a v-if="library.Formats?.some(f => videoFormats.includes(f))" :href="link('video',library.ID)">视频</a>
+        <a v-if="library.Formats?.some(f => audioFormats.includes(f))" :href="link('music',library.ID)">音频</a>
+        <a v-if="library.Formats?.some(f => imageFormats.includes(f))" :href="link('images',library.ID)">图片</a>
       </div>
       <Button v-if="page==='tags' && catalogLoaded" @click="editTag()"><Plus />新建标签</Button>
       <Button v-if="page==='favorites'" @click="editList"><Plus />新建清单</Button>
@@ -128,10 +130,10 @@ const grids = computed(() => home.value ? visibleSections.value.slice(1) : visib
           </div>
         </article>
         <article v-for="t in section.tracks" :key="'track:'+t.ID" class="saved-track">
-          <button type="button" :aria-label="'播放 '+t.Title" :title="t.Title" @click="audio.playWork(t)">
+          <button type="button" :aria-label="'播放 '+t.Title" :title="t.Title" @click="audio.playAlbumFrom(t)">
             <AudioArt :id="t.Cover && t.ID" />
             <strong class="book-ellipsis">{{ t.Title }}</strong>
-            <small class="book-ellipsis">{{ t.Kind==='music' ? '音乐' : '有声书' }} · {{ t.Format.toUpperCase() }} · {{ t.Artist }}</small>
+            <small class="book-ellipsis">音频 · {{ t.Format.toUpperCase() }} · {{ t.Artist }}</small>
             <small class="book-ellipsis">{{ t.Album }}</small>
             <small v-if="t.Added" class="book-ellipsis">收藏于 {{ dateLabel(t.Added) }}</small>
           </button>

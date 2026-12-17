@@ -1,5 +1,5 @@
 <script setup>
-import { BookOpen, Star, Tags, UsersRound, LibraryBig, Building2, Music, Headphones, Film, Plus, FolderClosed, Settings2 } from '@lucide/vue';
+import { BookOpen, Star, Tags, UsersRound, LibraryBig, Building2, Music, Images, Film, Plus, FolderClosed, Settings2 } from '@lucide/vue';
 import { Button } from '@/components/ui/button';
 import { useAppContext } from '../context.js';
 import { link } from '../format.js';
@@ -12,13 +12,13 @@ const {
 const groups = [
   ['阅读', [['home', '我的书架', BookOpen], ['favorites', '我的收藏', Star], ['tags', '标签', Tags]]],
   ['分类浏览', [['authors', '作者', UsersRound], ['publishers', '出版社', Building2], ['series', '系列', LibraryBig]]],
-  ['多媒体', [['audiobook', '有声书', Headphones], ['music', '音乐', Music], ['video', '视频', Film]]],
+  ['多媒体', [['music', '音频', Music], ['video', '视频', Film], ['images', '图片', Images]]],
 ];
 function libraryRoute(lib) {
-  return ['music','audiobook','video'].includes(lib.Kind) ? lib.Kind : 'library';
+  return ['music','video','images'].includes(lib.Kind) ? lib.Kind : 'library';
 }
 function selected(key) {
-  return page.value === key && (!['music','audiobook','video'].includes(key) || !parts.value[1]);
+  return page.value === key && (!['music','video','images'].includes(key) || !parts.value[1]);
 }
 </script>
 

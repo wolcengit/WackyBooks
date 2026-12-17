@@ -1,19 +1,17 @@
+import { formatGroups } from '../lib/media.js';
 import { ref, watch } from 'vue';
 
 export function useLibraryManager({ api, task, notice, loadCatalog, watchScan }, { dialog, dialogMode, dialogError, showDialog }) {
   const libraryForm = ref({});
-  const supportedFormats = ['pdf','epub','txt','mobi','azw','azw3','fb2','chm','cbz','md','csv','json','jsonl','yaml','toml','ini','properties','java','c','h','cc','cpp','cxx','hpp','hh','hxx','cs','go','py','pyi','js','mjs','cjs','jsx','ts','mts','cts','tsx','rs','sh','bash','zsh','sql','html','htm','css','png','jpg','jpeg','gif','bmp','webp','mp4','webm'];
-  const formatGroups = [
-    { key: 'ebook', name: '电子书', formats: ['pdf','epub','txt','mobi','azw','azw3','fb2','chm'] },
-    { key: 'comic', name: '漫画', formats: ['cbz'] },
-    { key: 'code', name: '配置和源码', formats: ['json','jsonl','yaml','toml','ini','properties','java','c','h','cc','cpp','cxx','hpp','hh','hxx','cs','go','py','pyi','js','mjs','cjs','jsx','ts','mts','cts','tsx','rs','sh','bash','zsh','sql','html','htm','css'] },
-    { key: 'image', name: '图片', formats: ['png','jpg','jpeg','gif','bmp','webp'] },
-    { key: 'video', name: '视频', formats: ['mp4','webm'] },
-    { key: 'audio', name: '音频', formats: ['aac','flac','m4a','m4b','mp3','ogg','opus','wav'] },
-    { key: 'other', name: '其他', formats: ['csv', 'md'] },
-  ];
-
-  const selectedFormatGroups = ref([]);
+  const supportedFormats = formatGroups.flatMap(group => group.formats);
+  function groupState(group) {
+    const count = group.formats.filter(f => libraryForm.value.Formats.includes(f)).length;
+    return count === group.formats.length ? 'all' : count ? 'partial' : 'none';
+  }
+  function toggleGroup(group, enabled) {
+    const others = libraryForm.value.Formats.filter(f => !group.formats.includes(f));
+    libraryForm.value.Formats = enabled ? [...others, ...group.formats] : others;
+  }
 
   const directoryBrowser = ref(null), directoryBusy = ref(false), directoryError = ref('');
 
@@ -26,8 +24,7 @@ export function useLibraryManager({ api, task, notice, loadCatalog, watchScan },
   }
 
   function editLibrary(lib) {
-    const formats = lib?.Formats?.length ? lib.Formats : supportedFormats;
-    selectedFormatGroups.value = formatGroups.filter(group => group.formats.every(format => formats.includes(format))).map(group => group.key);
+    const formats = lib?.Kind && lib.Kind !== 'mixed' ? supportedFormats : lib?.Formats?.length ? lib.Formats : supportedFormats;
     libraryForm.value = lib ? { ...lib, Kind: lib.Kind || 'mixed', Formats: [...formats] } : { Name: '', Directory: '', Kind: 'mixed', Formats: [...supportedFormats] };
     directoryBrowser.value = null;
     directoryError.value = '';
@@ -55,11 +52,7 @@ export function useLibraryManager({ api, task, notice, loadCatalog, watchScan },
   }
   function saveLibrary() {
     return task(async () => {
-      const formats = formatGroups.flatMap(group => {
-        if (selectedFormatGroups.value.includes(group.key)) return group.formats;
-        const subset = group.formats.filter(f => libraryForm.value.Formats.includes(f));
-        return subset.length < group.formats.length ? subset : [];
-      });
+      const formats = libraryForm.value.Formats;
       if (!formats.length && libraryForm.value.Kind === 'mixed') throw new Error('请至少选择一种格式');
       await api('/api/library', 'POST', { ...libraryForm.value, Formats: formats });
       await loadCatalog();
@@ -81,5 +74,5 @@ export function useLibraryManager({ api, task, notice, loadCatalog, watchScan },
     }
   });
 
-  return { libraryForm, supportedFormats, formatGroups, selectedFormatGroups, directoryBrowser, directoryBusy, directoryError, scanLibrary, editLibrary, browseDirectory, selectDirectory, saveLibrary, deleteLibrary };
+  return { libraryForm, supportedFormats, formatGroups, groupState, toggleGroup, directoryBrowser, directoryBusy, directoryError, scanLibrary, editLibrary, browseDirectory, selectDirectory, saveLibrary, deleteLibrary };
 }

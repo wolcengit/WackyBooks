@@ -7,7 +7,7 @@ const {
   session: { catalog, busy },
   dialogs: { dialog, dialogMode, dialogError, setDialogElement, closeDialog },
   userManager: { userForm, accessForm, saveUser, saveAccess },
-  libraryManager: { libraryForm, formatGroups, selectedFormatGroups, directoryBrowser, directoryBusy, directoryError, browseDirectory, selectDirectory, saveLibrary },
+  libraryManager: { libraryForm, formatGroups, groupState, toggleGroup, directoryBrowser, directoryBusy, directoryError, browseDirectory, selectDirectory, saveLibrary },
   tags: { book, selectedTags, editionID, editingTag, tagName, saveTag, assignTag },
   favorites: { selectedBook, selectedLists, favoriteID, listName, createList, editList, toggleList },
 } = useAppContext();
@@ -53,13 +53,13 @@ watchEffect(cleanup => {
         <span class="directory-input"><input v-model="libraryForm.Directory" placeholder="/books/library1" required><button type="button" :disabled="directoryBusy" @click="browseDirectory()">浏览</button></span>
       </label>
       <label>书库类型<select v-model="libraryForm.Kind">
-        <option value="mixed">综合库</option><option value="books">图书库</option><option value="music">音乐库</option>
-        <option value="audiobook">有声书库</option><option value="video">视频库</option>
+        <option value="mixed">综合库</option>
+        <option v-for="group in formatGroups.filter(g => g.key !== 'other')" :key="group.key" :value="group.key">{{ group.name }}库</option>
       </select></label>
       <fieldset v-if="libraryForm.Kind==='mixed'" class="library-options format-options">
         <legend>支持的文件格式</legend>
-        <label v-for="group in formatGroups" :key="group.name" class="format-group checkbox">
-          <input v-model="selectedFormatGroups" type="checkbox" :value="group.key">{{ group.name }}
+        <label v-for="group in formatGroups" :key="group.name" class="format-group checkbox" :title="group.formats.join('、')">
+          <input type="checkbox" :checked="groupState(group)==='all'" :indeterminate="groupState(group)==='partial'" @change="toggleGroup(group, $event.target.checked)">{{ group.name }}
         </label>
       </fieldset>
       <section v-if="directoryBrowser || directoryBusy || directoryError" class="directory-picker" aria-label="选择服务器目录">

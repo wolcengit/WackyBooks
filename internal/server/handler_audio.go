@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"image"
@@ -19,15 +20,17 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-const audioAccess = ` a.active=1 AND (? OR a.library_id IN (SELECT g.library_id FROM grants g JOIN users u ON u.id=g.reader_id JOIN readers r ON r.id=u.id WHERE r.public_key=? AND u.disabled=0))`
+const audioAccess = ` a.active=1 AND a.kind='music' AND (? OR a.library_id IN (SELECT g.library_id FROM grants g JOIN users u ON u.id=g.reader_id JOIN readers r ON r.id=u.id WHERE r.public_key=? AND u.disabled=0))`
 
 type audioItem struct {
+	Cue                                         bool
 	Kind                                        string
 	ID, Library                                 int64
 	Title, Artist, Album, Genre, Folder, Format string
 	Disc, Track                                 int
 	Cover                                       bool
-	Position, Duration                          float64
+	Position, Duration, Seconds                 float64
+	Codec                                       string
 }
 type audioGroup struct {
 	Name           string
@@ -41,8 +44,9 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request, session Session) 
 		return
 	}
 	id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
-	var dir, path, cover, hash string
-	err := s.db.QueryRowContext(r.Context(), `SELECT l.directory,a.path,a.cover,a.artwork FROM audio_tracks a JOIN libraries l ON l.id=a.library_id WHERE a.id=? AND `+audioAccess, id, session.Admin, session.readerID).Scan(&dir, &path, &cover, &hash)
+	var dir, path, cover, hash, source, codec string
+	var offset, seconds float64
+	err := s.db.QueryRowContext(r.Context(), `SELECT l.directory,a.path,a.cover,a.artwork,a.source,a.cue_start,a.seconds,a.codec FROM audio_tracks a JOIN libraries l ON l.id=a.library_id WHERE a.id=? AND `+audioAccess, id, session.Admin, session.readerID).Scan(&dir, &path, &cover, &hash, &source, &offset, &seconds, &codec)
 	if errors.Is(err, sql.ErrNoRows) {
 		fail(w, 404, "音频不存在")
 		return
@@ -50,6 +54,9 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request, session Session) 
 	if err != nil {
 		storageError(w, err)
 		return
+	}
+	if source != "" {
+		path = source
 	}
 	if r.URL.Path == "/api/audio/progress" {
 		s.audioProgress(w, r, session, id)
@@ -71,7 +78,35 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request, session Session) 
 		fail(w, 404, "音频不可用")
 		return
 	}
-	w.Header().Set("Content-Type", audioMIME[fileFormat(path)])
+	format := fileFormat(path)
+	if !isAudioFormat(format) {
+		fail(w, 404, "不支持的音频格式")
+		return
+	}
+	q := r.URL.Query()
+	if !q.Has("download") {
+		if q.Has("info") && source != "" {
+			reply(w, map[string]any{"Codec": codec, "Seconds": seconds})
+			return
+		}
+		if isMIDI(format) {
+			serveMIDI(w, r, f)
+			return
+		}
+		if q.Has("info") {
+			probe := probeAudio(r.Context(), f, format)
+			reply(w, map[string]any{"Codec": probe.Codec, "Seconds": probe.Seconds})
+			return
+		}
+		if q.Has("compat") || source != "" {
+			if source == "" {
+				seconds = 0
+			}
+			serveCompatibleAudio(w, r, f, format, offset, seconds)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", media.Audio[format].MIME)
 	if r.URL.Query().Has("download") {
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(path)}))
 	}
@@ -110,14 +145,17 @@ func (s *Server) audioProgress(w http.ResponseWriter, r *http.Request, session S
 
 func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Session) {
 	q := r.URL.Query()
-	kind := q.Get("kind")
 	view := q.Get("view")
+	if kind := q.Get("kind"); kind != "music" && !(view == "collections" && kind == "") {
+		fail(w, 400, "音频查询无效")
+		return
+	}
 	if view == "collections" {
 		s.audioCollections(w, r, session)
 		return
 	}
 	groups := map[string]string{"album": "a.album", "artist": "a.artist", "genre": "a.genre", "folder": "a.folder"}
-	if (kind != "music" && kind != "audiobook") || len(q.Get("q")) > 1024 || (groups[view] == "" && view != "tracks" && view != "new" && view != "recent") {
+	if len(q.Get("q")) > 1024 || (groups[view] == "" && view != "tracks" && view != "new" && view != "recent") {
 		fail(w, 400, "音频查询无效")
 		return
 	}
@@ -134,8 +172,8 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 	}
 	offset = max(0, offset)
 	from := ` FROM audio_tracks a`
-	where := ` WHERE ` + audioAccess + ` AND a.kind=?`
-	args := []any{session.Admin, session.readerID, kind}
+	where := ` WHERE ` + audioAccess
+	args := []any{session.Admin, session.readerID}
 	for _, field := range []string{"library", "album", "artist", "genre", "folder"} {
 		if val := q.Get(field); val != "" {
 			column := groups[field]
@@ -145,6 +183,14 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 			where += " AND " + column + "=?"
 			args = append(args, val)
 		}
+	}
+	if format := q.Get("format"); format != "" {
+		if !isAudioFormat(format) {
+			fail(w, 400, "音频格式无效")
+			return
+		}
+		where += " AND lower(substr(a.path,-?))=?"
+		args = append(args, len(format)+1, "."+format)
 	}
 	if term := strings.TrimSpace(q.Get("q")); term != "" {
 		where += " AND instr(a.search_text,?)>0"
@@ -183,7 +229,7 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 			order = "p.updated DESC,a.id"
 		}
 		if view == "tracks" && q.Has("locate") {
-			// Resume in the work's normal order, even when the chapter is beyond page one.
+			// Locate the track in album order, including tracks beyond the first page.
 			err = s.db.QueryRowContext(ctx, "SELECT n FROM (SELECT a.id,row_number() OVER(ORDER BY "+order+")-1 AS n"+from+where+") WHERE id=?", append(args, q.Get("locate"))...).Scan(&offset)
 			if errors.Is(err, sql.ErrNoRows) {
 				fail(w, 404, "曲目已变化，请刷新")
@@ -201,12 +247,12 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 				return
 			}
 		}
-		query := `SELECT a.id,a.library_id,a.title,a.artist,a.album,a.genre,a.folder,a.path,a.disc,a.track,a.artwork<>'',coalesce(p.position,0),coalesce(p.duration,0)` + from + join + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
+		query := `SELECT a.id,a.library_id,a.title,a.artist,a.album,a.genre,a.folder,a.path,a.disc,a.track,a.artwork<>'',coalesce(p.position,0),coalesce(p.duration,0),a.codec,a.seconds,a.source<>''` + from + join + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
 		args = append([]any{session.readerID}, args...)
 		err = readRowsContext(ctx, s.db, query, func(rows *sql.Rows) error {
-			t := audioItem{Kind: kind}
+			t := audioItem{Kind: "music"}
 			var path string
-			if err := rows.Scan(&t.ID, &t.Library, &t.Title, &t.Artist, &t.Album, &t.Genre, &t.Folder, &path, &t.Disc, &t.Track, &t.Cover, &t.Position, &t.Duration); err != nil {
+			if err := rows.Scan(&t.ID, &t.Library, &t.Title, &t.Artist, &t.Album, &t.Genre, &t.Folder, &path, &t.Disc, &t.Track, &t.Cover, &t.Position, &t.Duration, &t.Codec, &t.Seconds, &t.Cue); err != nil {
 				return err
 			}
 			t.Format = fileFormat(path)
@@ -242,7 +288,7 @@ func (s *Server) audioCover(w http.ResponseWriter, r *http.Request, dir, path, c
 	}
 	err := s.db.QueryRowContext(r.Context(), "SELECT jpeg FROM audio_covers WHERE hash=?", hash).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
-		data = audioThumbnail(dir, path, cover)
+		data = audioThumbnail(r.Context(), dir, path, cover)
 		if len(data) > 0 {
 			_, _ = s.db.ExecContext(r.Context(), "INSERT OR IGNORE INTO audio_covers(hash,jpeg) VALUES(?,?)", hash, data)
 		}
@@ -258,7 +304,7 @@ func (s *Server) audioCover(w http.ResponseWriter, r *http.Request, dir, path, c
 	http.ServeContent(w, r, "cover.jpg", time.Time{}, bytes.NewReader(data))
 }
 
-func audioThumbnail(dir, path, cover string) []byte {
+func audioThumbnail(ctx context.Context, dir, path, cover string) []byte {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil
@@ -280,7 +326,14 @@ func audioThumbnail(dir, path, cover string) []byte {
 			return nil
 		}
 	} else {
-		_, raw = embeddedAudio(root, path)
+		if media.Audio[fileFormat(path)].NativeTags {
+			_, raw = embeddedAudio(root, path)
+		} else if f, err := root.Open(path); err == nil {
+			defer f.Close()
+			args := append([]string{"-nostdin", "-v", "error"}, audioInput(f, fileFormat(path))...)
+			args = append(args, "-i", "/proc/self/fd/0", "-map", "0:v:0", "-frames:v", "1", "-c:v", "copy", "-f", "image2pipe", "pipe:1")
+			raw, _ = mediaOutput(ctx, 8*time.Second, 8<<20, f, "ffmpeg", args...)
+		}
 	}
 	if !fitsImage(bytes.NewReader(raw), detectImage(raw), 12000000) {
 		return nil

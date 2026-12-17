@@ -136,7 +136,7 @@ func TestIgnoreTemporaryLibraryDirectories(t *testing.T) {
 					t.Fatal(err)
 				}
 				if fileFormat(name) == "mp3" {
-					audio.changed = append(audio.changed, audioEntry{path: name, kind: "music"})
+					audio.changed = append(audio.changed, audioEntry{path: name})
 				} else {
 					books[bookKey(lib.key, filepath.FromSlash(name))] = Book{Library: lib.ID, Path: name, Format: fileFormat(name)}
 				}

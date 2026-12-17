@@ -6,6 +6,8 @@ export function useNavigation({ signed, admin, catalog, query, ensureCatalog }) 
   const returnRoutes = new Map();
   const page = computed(() => parts.value[0] || 'home');
   const adminNavigation = [['admin-libraries', '书库管理'], ['admin-ai', 'AI 书目治理'], ['admin-users', '用户管理'], ['admin', '后台管理']];
+  const pages = new Set(['home', 'favorites', 'tags', 'authors', 'publishers', 'series', 'library', 'search', 'read',
+    'music', 'video', 'images', 'profile', ...adminNavigation.map(([route]) => route)]);
   const adminPage = computed(() => adminNavigation.find(([route]) => route === page.value)?.[1]);
   const standalone = computed(() => !!adminPage.value || ['search','read','profile'].includes(page.value));
   const book = computed(() => catalog.value.books.find(b => String(b.ID) === parts.value[1]));
@@ -19,6 +21,10 @@ export function useNavigation({ signed, admin, catalog, query, ensureCatalog }) 
       parts.value = (location.hash.slice(1) || 'home').split('/').map(decodeURIComponent);
     } catch {
       parts.value = ['home'];
+    }
+    if (!pages.has(page.value)) {
+      parts.value = ['home'];
+      history.replaceState(history.state, '', link('home'));
     }
     const current = link(...parts.value);
     const prior = link(...before);

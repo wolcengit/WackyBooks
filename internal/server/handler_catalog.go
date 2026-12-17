@@ -41,7 +41,7 @@ func (book Book) indexMetadata() (string, error) {
 
 func (book Book) indexFields() (string, string, error) {
 	metadata, err := book.indexMetadata()
-	terms := []string{book.Title, book.Path, book.Publisher, book.Series, book.Format, book.Description, book.Language, book.Identifier, book.Date}
+	terms := []string{book.Title, book.Path, book.Publisher, book.Series, book.Format, book.Description, book.Language, book.Identifier, book.Date, book.Device, book.Region}
 	if book.DisplayName != "" && book.DisplayName != book.Title && !strings.Contains(book.Path, book.DisplayName) {
 		terms = append(terms, book.DisplayName)
 	}
@@ -214,7 +214,7 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 	params := r.URL.Query()
 	view := params.Get("view")
 	paged := view == "authors" || view == "publishers" || view == "series" || view == "library"
-	light := view == "meta" || view == "read" || view == "search" || view == "video" || view == "favorites" || view == "tags" || paged
+	light := view == "meta" || view == "read" || view == "search" || view == "video" || view == "images" || view == "favorites" || view == "tags" || paged
 	compact := view == "shelf" || view == "home" || light
 	if compact {
 		logFields(w, slog.String("view", view))
@@ -253,13 +253,13 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 		switch {
 		case paged:
 			items, page = s.browse(params, visible)
-		case view == "video":
+		case view == "video" || view == "images":
 			if len(params.Get("q")) > 1024 {
 				fail(w, 400, "搜索关键词过长")
 				return
 			}
 			var more bool
-			items, more, err = s.videoPage(r, session)
+			items, more, err = s.mediaPage(r, session, extra)
 			if err != nil {
 				if r.Context().Err() == nil {
 					storageError(w, err)
@@ -405,14 +405,17 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 	if view == "meta" && session.Admin {
 		counts := make(map[int64]int, len(libraries))
 		videos := make(map[int64]int, len(libraries))
+		images := make(map[int64]int, len(libraries))
 		for _, lib := range libraries {
 			if index := s.home[lib.ID]; index != nil {
 				counts[lib.ID] = index.bookCount
 				videos[lib.ID] = index.videoCount
+				images[lib.ID] = index.imageCount
 			}
 		}
 		result["libraryCounts"] = counts
 		result["videoCounts"] = videos
+		result["imageCounts"] = images
 		result["scanningLibraries"] = s.activeScans()
 	}
 	if view == "meta" && session.Admin && params.Has("audioCounts") {
@@ -444,20 +447,26 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 	reply(w, result)
 }
 
-func (s *Server) videoPage(r *http.Request, session Session) ([]shelfBook, bool, error) {
+func (s *Server) mediaPage(r *http.Request, session Session, extra map[string]any) ([]shelfBook, bool, error) {
 	size := s.state.displaySettings().Video
 	params := r.URL.Query()
 	page, _ := strconv.ParseInt(params.Get("page"), 10, 32)
 	query := "SELECT b.id" + visibleBooks
 	args := []any{session.Admin, session.readerID}
 	order := "b.title,b.id"
-	if params.Get("tab") == "recent" {
+	images := params.Get("view") == "images"
+	tab := params.Get("tab")
+	if !images && tab == "recent" {
 		query = `SELECT b.id FROM reading v JOIN books b ON b.id=v.book_id WHERE ` + bookAccess +
 			` AND v.reader_id=(SELECT id FROM readers WHERE public_key=?) AND v.position>0 AND coalesce(v.progress,0)<100`
 		order = "v.opened_ms DESC,b.id"
 		args = append(args, session.readerID)
 	}
-	query += " AND b.format IN ('mp4','webm')"
+	if images {
+		query += " AND b.format IN " + imageSQL
+	} else {
+		query += " AND b.format IN " + videoSQL
+	}
 	if library := params.Get("library"); library != "" {
 		query += " AND b.library_id=?"
 		args = append(args, library)
@@ -470,6 +479,10 @@ func (s *Server) videoPage(r *http.Request, session Session) ([]shelfBook, bool,
 		query += " AND instr(b.search_text,?)>0"
 		args = append(args, strings.ToLower(term))
 	}
+	offset := max(0, page-1) * int64(size)
+	if tab == "folder" || images && (tab == "time" || tab == "region" || tab == "device") {
+		return s.groupedMedia(r, session, query+" ORDER BY "+order, args, offset, size, extra)
+	}
 	items := make([]shelfBook, 0, size+1)
 	err := readRowsContext(r.Context(), s.db, query+" ORDER BY "+order+" LIMIT ? OFFSET ?", func(rows *sql.Rows) error {
 		var id int64
@@ -480,7 +493,7 @@ func (s *Server) videoPage(r *http.Request, session Session) ([]shelfBook, bool,
 			items = append(items, compactBook(book))
 		}
 		return nil
-	}, append(args, size+1, max(0, page-1)*int64(size))...)
+	}, append(args, size+1, offset)...)
 	return items[:min(size, len(items))], len(items) > size, err
 }
 
