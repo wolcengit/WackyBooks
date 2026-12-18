@@ -40,8 +40,14 @@ CREATE TABLE lists (id INTEGER PRIMARY KEY, reader_id INTEGER NOT NULL REFERENCE
 CREATE TABLE favorites (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
     book_id INTEGER NOT NULL REFERENCES books(id), added_ms INTEGER, sequence INTEGER NOT NULL, UNIQUE(list_id, book_id));
 CREATE INDEX favorites_book ON favorites(book_id, list_id);
-` + tagSchema + opdsKeySchema + renameSchema + governanceSchema + audioSchema + audioCollectionSchema + `
-PRAGMA user_version=21;
+` + tagSchema + opdsKeySchema + renameSchema + governanceSchema + audioSchema + audioCollectionSchema + directorySchema + `
+PRAGMA user_version=22;
+`
+
+const directorySchema = `
+CREATE TABLE IF NOT EXISTS library_directories (
+    library_id INTEGER PRIMARY KEY REFERENCES libraries(id) ON DELETE CASCADE,
+    paths TEXT NOT NULL);
 `
 
 const renameSchema = `
@@ -129,7 +135,7 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 21:
+	case 22:
 		return nil
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
@@ -273,7 +279,9 @@ func initializeStorage(db *sql.DB) error {
 		if err := retireAudiobooks(tx); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("PRAGMA user_version=21"); err != nil {
+		fallthrough
+	case 21:
+		if _, err := tx.Exec(directorySchema + "PRAGMA user_version=22"); err != nil {
 			return err
 		}
 		return tx.Commit()

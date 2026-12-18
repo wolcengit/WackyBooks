@@ -63,13 +63,19 @@ func TestBrowsePaging(t *testing.T) {
 	if len(p.Names) != 3 || p.GroupPages != 2 || p.Pages != 1 || len(books) != 2 {
 		t.Fatalf("authors: %+v %v", p, books)
 	}
-	books, p = s.browse(url.Values{"view": {"library"}, "library": {"1"}, "name": {"dir"}}, visible)
-	if len(books) != 2 || p.Pages != 27 {
+	db, err := openStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s.db = db
+	books, p, err = s.libraryPage(t.Context(), url.Values{"view": {"library"}, "library": {"1"}, "name": {"dir"}}, visible)
+	if err != nil || len(books) != 2 || p.Pages != 27 {
 		t.Fatalf("directory: %+v %v", p, books)
 	}
-	books, _ = s.browse(url.Values{"view": {"library"}, "library": {"2"}}, visible)
-	if len(books) != 0 {
-		t.Fatal("private library returned books")
+	books, _, err = s.libraryPage(t.Context(), url.Values{"view": {"library"}, "library": {"2"}}, visible)
+	if err != nil || len(books) != 0 {
+		t.Fatal("private library returned books", err)
 	}
 }
 

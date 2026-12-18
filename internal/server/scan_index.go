@@ -158,6 +158,10 @@ func (p *scanIndex) stage(ctx context.Context, conn *sql.Conn, books map[string]
 }
 
 func (s *Server) commitScan(ctx context.Context, plan *scanIndex, books map[string]Book, libraryID int64, audio *audioScan, beforeCommit func() error) error {
+	paths, err := json.Marshal(plan.directories)
+	if err != nil {
+		return err
+	}
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -176,6 +180,12 @@ func (s *Server) commitScan(ctx context.Context, plan *scanIndex, books map[stri
 		return err
 	}
 	defer tx.Rollback()
+	if libraryID != 0 {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO library_directories(library_id,paths) VALUES(?,?)
+ ON CONFLICT(library_id) DO UPDATE SET paths=excluded.paths WHERE paths<>excluded.paths`, libraryID, string(paths)); err != nil {
+			return err
+		}
+	}
 	if len(plan.removed) > 0 {
 		ids, err := json.Marshal(plan.removed)
 		if err != nil {

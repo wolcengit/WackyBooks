@@ -20,6 +20,7 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
+const audioTrackOrder = "a.library_id,a.album,a.disc,a.track,a.sort_key,a.id"
 const audioAccess = ` a.active=1 AND a.kind='music' AND (? OR a.library_id IN (SELECT g.library_id FROM grants g JOIN users u ON u.id=g.reader_id JOIN readers r ON r.id=u.id WHERE r.public_key=? AND u.disabled=0))`
 
 type audioItem struct {
@@ -219,7 +220,7 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 		}, append(args, limit, offset)...)
 	} else {
 		join := ` LEFT JOIN audio_playback p ON p.track_id=a.id AND p.reader_id=(SELECT id FROM readers WHERE public_key=?)`
-		order := `a.library_id,a.album,a.disc,a.track,a.sort_key,a.id`
+		order := audioTrackOrder
 		if view == "new" {
 			order = "a.modified DESC,a.id"
 		}

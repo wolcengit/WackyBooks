@@ -66,7 +66,7 @@ func TestRetireAudiobooksOnUpgrade(t *testing.T) {
 			t.Fatalf("%s: got %d, want %d, err %v", query, got, want, err)
 		}
 	}
-	check(db, "PRAGMA user_version", 21)
+	check(db, "PRAGMA user_version", 22)
 	check(db, "SELECT count(*) FROM pragma_foreign_key_check", 0)
 	check(db, "SELECT count(*) FROM libraries WHERE instr(lower(formats),'m4b')>0", 0)
 	check(db, "SELECT count(*) FROM audio_covers WHERE hash='shared'", 1)

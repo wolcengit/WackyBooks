@@ -92,7 +92,48 @@ func (s *Server) restoreBookIndex() error {
 	}
 	s.books = make(map[int64]Book)
 	s.directories = make(map[int64][]string)
+	if err := readRows(s.db, "SELECT library_id,paths FROM library_directories", func(rows *sql.Rows) error {
+		var id int64
+		var data []byte
+		if err := rows.Scan(&id, &data); err != nil {
+			return err
+		}
+		var dirs []string
+		if err := json.Unmarshal(data, &dirs); err != nil {
+			return err
+		}
+		s.directories[id] = dirs
+		return nil
+	}); err != nil {
+		return err
+	}
+	// Older databases have no directory snapshot until the first successful scan.
 	seen := make(map[int64]map[string]bool)
+	for id := range roots {
+		if _, ok := s.directories[id]; !ok {
+			seen[id] = make(map[string]bool)
+		}
+	}
+	addParents := func(id int64, dir string) {
+		dirs := seen[id]
+		for dir != "." && dir != "/" && dir != "" && !dirs[dir] {
+			dirs[dir] = true
+			s.directories[id] = append(s.directories[id], dir)
+			dir = path.Dir(dir)
+		}
+	}
+	for id := range seen {
+		if err := readRows(s.db, "SELECT DISTINCT folder FROM audio_tracks WHERE library_id=? AND active=1 AND kind='music'", func(rows *sql.Rows) error {
+			var folder string
+			if err := rows.Scan(&folder); err != nil {
+				return err
+			}
+			addParents(id, folder)
+			return nil
+		}, id); err != nil {
+			return err
+		}
+	}
 	var legacy, legacySeries []int64
 	// Read in rowid order to avoid random table lookups through the title index.
 	const query = `SELECT id,library_id,CAST(metadata AS BLOB),0 FROM books
@@ -107,20 +148,15 @@ func (s *Server) restoreBookIndex() error {
 		}
 		book.root = roots[book.Library]
 		s.books[book.ID] = book
-		if seen[book.Library] == nil {
-			seen[book.Library] = make(map[string]bool)
-		}
-		dirs := seen[book.Library]
-		for dir := path.Dir(book.Path); dir != "." && dir != "/" && !dirs[dir]; dir = path.Dir(dir) {
-			dirs[dir] = true
-			s.directories[book.Library] = append(s.directories[book.Library], dir)
+		if seen[book.Library] != nil {
+			addParents(book.Library, path.Dir(book.Path))
 		}
 	})
 	if err != nil {
 		return err
 	}
-	for _, dirs := range s.directories {
-		slices.Sort(dirs)
+	for id := range seen {
+		slices.Sort(s.directories[id])
 	}
 	logStartupStage("read_books", started, "indexed_books", len(s.books), "legacy_names", len(legacy), "legacy_series", len(legacySeries))
 	started = time.Now()
@@ -251,6 +287,12 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, session Session
 	if view == "home" || light {
 		items := []shelfBook{}
 		switch {
+		case view == "library":
+			items, page, err = s.libraryPage(r.Context(), params, visible)
+			if err != nil {
+				storageError(w, err)
+				return
+			}
 		case paged:
 			items, page = s.browse(params, visible)
 		case view == "video" || view == "images":

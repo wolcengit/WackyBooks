@@ -14,9 +14,6 @@ const groups = [
   ['分类浏览', [['authors', '作者', UsersRound], ['publishers', '出版社', Building2], ['series', '系列', LibraryBig]]],
   ['多媒体', [['music', '音频', Music], ['video', '视频', Film], ['images', '图片', Images]]],
 ];
-function libraryRoute(lib) {
-  return ['music','video','images'].includes(lib.Kind) ? lib.Kind : 'library';
-}
 function selected(key) {
   return page.value === key && (!['music','video','images'].includes(key) || !parts.value[1]);
 }
@@ -35,7 +32,7 @@ function selected(key) {
         我的书库
         <Button v-if="admin" variant="ghost" size="icon-xs" @click="go('admin-libraries')" title="管理书库" aria-label="管理书库"><Plus class="size-4" /></Button>
       </div>
-      <a v-for="lib in catalog.libraries" :key="lib.ID" :href="link(libraryRoute(lib),lib.ID)" :aria-current="page===libraryRoute(lib) && parts[1]===String(lib.ID) ? 'page' : null">
+      <a v-for="lib in catalog.libraries" :key="lib.ID" :href="link('library',lib.ID)" :aria-current="page==='library' && parts[1]===String(lib.ID) ? 'page' : null">
         <FolderClosed :size="18" />{{ lib.Name }}
       </a>
       <a v-if="admin && !catalog.libraries.length" href="#admin-libraries"><Settings2 :size="18" />书库管理</a>

@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md) · [备份与恢复](deployment.md#备份升级与恢复) · [贡献指南](../CONTRIBUTING.md)
 
-SQLite 文件位于 `WACKY_DATA` 目录下的 `state.sqlite`。当前结构版本为 `PRAGMA user_version = 21`，共 24 张业务表。服务启用外键检查和 WAL，繁忙等待时间为 5 秒。原始媒体文件不存入数据库。
+SQLite 文件位于 `WACKY_DATA` 目录下的 `state.sqlite`。当前结构版本为 `PRAGMA user_version = 22`，共 25 张业务表。服务启用外键检查和 WAL，繁忙等待时间为 5 秒。原始媒体文件不存入数据库。
 
 ## 表关系
 
@@ -11,6 +11,7 @@ erDiagram
     readers ||--o| users : "共享主键"
     users ||--o{ grants : "拥有授权"
     libraries ||--o{ grants : "授予访问权限"
+    libraries ||--o| library_directories : "保存目录列表"
     libraries o|--o{ books : "收录"
     libraries ||--o{ audio_tracks : "收录音频"
     audio_tracks ||--o{ audio_playback : "播放进度"
@@ -47,6 +48,7 @@ erDiagram
 | 账号与身份 | `readers`、`users` | 共享整数主键。阅读数据归属读者身份；用户记录保存登录来源、用户名、角色、密码哈希和停用状态。内置管理员有读者身份，无普通用户记录。 |
 | 授权与设备 | `grants`、`opds_keys` | 用户和书库的授权组合唯一。设备密钥关联读者，使用 SHA-256 摘要认证。新建或补录的密钥另存 AES-256-GCM 密文，供本人再次复制。 |
 | 书库 | `libraries` | 保存稳定标识、名称、绝对路径、类型、格式及排序。删除书库会级联删除对应授权和音轨。 |
+| 目录 | `library_directories` | 每个书库保存一份相对目录列表，包含空目录。扫描或可用性检查成功时与文件索引一起提交，删除书库时级联清理。 |
 | 书目与视频 | `books` | 每个文件对应一条索引，含元数据、检索文本、格式和在线状态。移除书库时 `library_id` 置空，离线记录可保留关联数据。 |
 | 阅读与观看 | `reading` | 每位读者对每个文件有一条记录。`position` 随阅读器表示页、章节、滚动位置、CSV 数据行偏移量或视频秒数；`opened_ms` 和 `duration_ms` 分别为最近打开时间和累计时长，单位均为毫秒。 |
 | 收藏与标签 | `lists`、`favorites`、`tags`、`book_tags` | 清单与标签归属读者。清单内和标签内分别按书籍去重；收藏人数按读者去重。 |
@@ -66,7 +68,7 @@ erDiagram
 
 | 启动时版本 | 处理方式 |
 | --- | --- |
-| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `21` |
+| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `22` |
 | `4` | 为 `settings` 增加 `books_per_page`，默认值为 `10`，随后执行版本 `5` 的步骤 |
 | `5` | 将当时允许格式列表以外的在线书目置为离线，所用列表排除 `md`，随后执行版本 `6` 的步骤 |
 | `6` | 若 `libraries.formats` 尚不存在，则添加该列，随后执行版本 `7` 的步骤 |
@@ -84,7 +86,8 @@ erDiagram
 | `18` | 为音轨增加 `codec` 和 `seconds`，随后执行版本 `19` 的步骤 |
 | `19` | 为音轨增加 `source` 和 `cue_start`，升级为 `20` |
 | `20` | 移除已停用的音频库和曲目，清理对应授权、进度、收藏和标签关联，升级为 `21` |
-| `21` | 使用现有结构 |
+| `21` | 创建 `library_directories`，升级为 `22`。首次重扫前通过书目和音轨恢复已有目录 |
+| `22` | 使用现有结构 |
 | 其他 | 启动时返回不支持的数据库版本错误 |
 
-从版本 `4` 至 `20` 启动时，后续迁移按顺序在同一事务内完成，直至版本 `21`。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。
+从版本 `4` 至 `21` 启动时，后续迁移按顺序在同一事务内完成，直至版本 `22`。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。

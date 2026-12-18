@@ -29,6 +29,10 @@ const {
 const home = computed(() => page.value === 'home');
 const recentBooks = computed(() => home.value ? visibleSections.value[0].books : []);
 const grids = computed(() => home.value ? visibleSections.value.slice(1) : visibleSections.value);
+function playTrack(track) {
+  if (page.value !== 'library') return audio.playAlbumFrom(track);
+  return audio.select({ library: track.Library, folder: catalog.value.browse.selected || '.' }, 0, track.ID);
+}
 </script>
 
 <template>
@@ -131,7 +135,7 @@ const grids = computed(() => home.value ? visibleSections.value.slice(1) : visib
           </div>
         </article>
         <article v-for="t in section.tracks" :key="'track:'+t.ID" class="saved-track">
-          <button type="button" :aria-label="'播放 '+t.Title" :title="t.Title" @click="audio.playAlbumFrom(t)">
+          <button type="button" :aria-label="'播放 '+t.Title" :title="t.Title" @click="playTrack(t)">
             <AudioArt :id="t.Cover && t.ID" />
             <strong class="book-ellipsis">{{ t.Title }}</strong>
             <small class="book-ellipsis">音频 · {{ t.Format.toUpperCase() }} · {{ t.Artist }}</small>

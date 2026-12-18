@@ -517,7 +517,7 @@ func (s *Server) scanScope(libraryID int64, stats *scanStats, progress func(libr
 			if file != lib.Directory && ignoredLibraryDir(d.Name()) {
 				return filepath.SkipDir
 			}
-			if rel, err := filepath.Rel(lib.Directory, file); err == nil && rel != "." && lib.Kind != "music" {
+			if rel, err := filepath.Rel(lib.Directory, file); err == nil && rel != "." {
 				directories = append(directories, filepath.ToSlash(rel))
 			}
 			return nil

@@ -228,6 +228,9 @@ func TestCatalogRespondsWhileScanWaitsForSQLiteWriter(t *testing.T) {
 		"admin": {Admin: true, Expires: time.Now().Add(time.Minute)},
 	}}
 	s.state.Libraries = []Library{{ID: 1, Directory: t.TempDir()}}
+	if _, err := db.Exec("INSERT INTO libraries(id,public_key,name,directory,sequence) VALUES(1,'one','test',?,0)", s.state.Libraries[0].Directory); err != nil {
+		t.Fatal(err)
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -140,12 +141,16 @@ func (s *Server) personalPage(ctx context.Context, session Session, ids []int64,
 			return personalPage{}, err
 		}
 	}
-	p, offset := s.personalBooks(ids, requested, tracks)
+	return s.pageWithTracks(ctx, s.sortedWorks(slices.Clone(ids)), requested, tracks, from, "a.title,a.id", args)
+}
+
+func (s *Server) pageWithTracks(ctx context.Context, works []int64, requested string, tracks int, from, order string, args []any) (personalPage, error) {
+	p, offset := s.pageWorks(works, requested, tracks)
 	limit := s.state.pageSize() - len(p.IDs)
 	if limit == 0 || tracks <= offset {
 		return p, nil
 	}
-	query := "SELECT a.id,a.library_id,a.title,a.kind,a.album,a.artist,a.path,a.artwork<>''," + from + " ORDER BY a.title,a.id LIMIT ? OFFSET ?"
+	query := "SELECT a.id,a.library_id,a.title,a.kind,a.album,a.artist,a.path,a.artwork<>''," + from + " ORDER BY " + order + " LIMIT ? OFFSET ?"
 	err := readRowsContext(ctx, s.db, query, func(rows *sql.Rows) error {
 		var item savedTrack
 		var path string

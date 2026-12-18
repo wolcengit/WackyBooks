@@ -2,6 +2,7 @@ package server
 
 import (
 	"cmp"
+	"context"
 	"net/url"
 	"path"
 	"slices"
@@ -133,8 +134,7 @@ func (s *Server) sortedWorks(ids []int64) []int64 {
 }
 
 // Input IDs have already passed the reader's visibility checks.
-func (s *Server) personalBooks(ids []int64, requested string, tracks int) (personalPage, int) {
-	works := s.sortedWorks(slices.Clone(ids))
+func (s *Server) pageWorks(works []int64, requested string, tracks int) (personalPage, int) {
 	size := s.state.pageSize()
 	pages := max(1, (len(works)+tracks-1)/size+1)
 	n, _ := strconv.Atoi(requested)
@@ -162,34 +162,51 @@ func (s *Server) expandEditions(ids []int64) []shelfBook {
 }
 
 type browsePage struct {
-	Names      []string `json:"names"`
-	Selected   string   `json:"selected"`
-	GroupPage  int      `json:"groupPage"`
-	GroupPages int      `json:"groupPages"`
-	Page       int      `json:"page"`
-	Pages      int      `json:"pages"`
+	Tracks     []savedTrack `json:"tracks,omitempty"`
+	Names      []string     `json:"names"`
+	Selected   string       `json:"selected"`
+	GroupPage  int          `json:"groupPage"`
+	GroupPages int          `json:"groupPages"`
+	Page       int          `json:"page"`
+	Pages      int          `json:"pages"`
+}
+
+// Directory groups already contain one sorted ID per work. Audio-only libraries
+// have no home index, so resolve visibility independently of the book list.
+func (s *Server) libraryPage(ctx context.Context, params url.Values, visible map[int64]bool) ([]shelfBook, browsePage, error) {
+	id, err := strconv.ParseInt(params.Get("library"), 10, 64)
+	p := browsePage{Selected: params.Get("name"), Names: []string{}, Page: 1, Pages: 1}
+	if err != nil || !visible[id] {
+		return []shelfBook{}, p, nil
+	}
+	var works []int64
+	if lib := s.home[id]; lib != nil {
+		works = lib.groups["library"][p.Selected]
+	}
+	const from = " FROM audio_tracks a WHERE a.active=1 AND a.kind='music' AND a.library_id=? AND a.folder=?"
+	args := []any{id, cmp.Or(p.Selected, ".")}
+	var count int
+	if err := s.db.QueryRowContext(ctx, "SELECT count(*)"+from, args...).Scan(&count); err != nil {
+		return nil, p, err
+	}
+	page, err := s.pageWithTracks(ctx, works, params.Get("page"), count, "NULL"+from, audioTrackOrder, args)
+	p.Page, p.Pages, p.Tracks = page.Page, page.Pages, page.Tracks
+	return s.expandEditions(page.IDs), p, err
 }
 
 func (s *Server) browse(params url.Values, visible map[int64]bool) ([]shelfBook, browsePage) {
 	kind := params.Get("view")
-	library, _ := strconv.ParseInt(params.Get("library"), 10, 64)
 	p := browsePage{Selected: params.Get("name"), Names: []string{}}
 	groups := map[string][][]int64{}
 	for id, lib := range s.home {
 		if !visible[id] {
 			continue
 		}
-		if kind == "library" {
-			if id == library {
-				groups[p.Selected] = [][]int64{lib.groups[kind][p.Selected]}
-			}
-			continue
-		}
 		for name, ids := range lib.groups[kind] {
 			groups[name] = append(groups[name], ids)
 		}
 	}
-	if kind != "library" && len(groups) > 0 {
+	if len(groups) > 0 {
 		size := s.state.displaySettings().Groups
 		names := make([]string, 0, len(groups))
 		for name := range groups {
