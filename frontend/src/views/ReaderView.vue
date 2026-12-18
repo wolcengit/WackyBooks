@@ -83,7 +83,7 @@ const {
       :duration="Math.max(0, Math.ceil(videoState.duration)-1)" :position="position" @seek="seekVideo" />
     <Progress v-else-if="progress != null && book?.Format !== 'pdf'" class="h-0.5 shrink-0 rounded-none" :model-value="progress" aria-label="阅读进度" />
     <p v-if="previewBusy" class="reader-message" role="status">正在读取文件…</p>
-    <p v-if="previewError" class="reader-message preview-placeholder" role="alert">{{ previewError }} <a v-if="book" :href="bookURL(book,'file')" :download="book.Path.split('/').pop()">下载原文件</a></p>
+    <p v-if="previewError" class="reader-message preview-placeholder" role="alert">{{ previewError }} <a v-if="book" :href="bookURL(book,'download')" :download="book.Path.split('/').pop()">下载原文件</a></p>
     <p v-else-if="videoState.probeFailed" class="reader-message" role="status">
       未能读取完整视频信息，时长、音轨或内嵌字幕可能缺失。<button type="button" @click="retryVideo">重新读取</button>
     </p>

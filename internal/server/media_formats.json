@@ -1,7 +1,7 @@
 {
   "books": ["pdf", "epub", "txt", "mobi", "azw", "azw3", "fb2", "chm"],
   "comics": ["cbz", "cbr", "cb7", "cbt"],
-  "images": ["png", "jpg", "jpeg", "gif", "bmp", "webp"],
+  "images": ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff", "tif", "heic", "heif", "avif", "svg"],
   "office": ["rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp"],
   "text": ["md", "markdown", "adoc", "asciidoc", "asc", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "ini", "properties", "xml", "java", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "cs", "go", "py", "pyi", "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "rs", "sh", "bash", "zsh", "sql", "html", "htm", "css", "scss", "sass", "less", "vue", "svelte", "php", "rb", "swift", "kt", "kts", "scala", "lua", "pl", "dart", "r", "ex", "exs", "erl", "hs", "fs", "clj", "groovy", "ps1", "bat", "cmd", "zig", "asm", "sol", "tex", "log"],
   "video": {

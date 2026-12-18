@@ -1223,6 +1223,10 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 }
 
 func serveImage(w http.ResponseWriter, r *http.Request, f *os.File, b Book, info os.FileInfo) bool {
+	switch b.Format {
+	case "tif", "tiff", "heic", "heif", "avif", "svg":
+		return serveConvertedImage(w, r, f, info)
+	}
 	header, err := previewHeader(f)
 	if err != nil {
 		return false
@@ -1243,5 +1247,41 @@ func serveImage(w http.ResponseWriter, r *http.Request, f *os.File, b Book, info
 	}
 	w.Header().Set("Content-Type", kind)
 	http.ServeContent(w, r, filepath.Base(b.Path), info.ModTime(), f)
+	return true
+}
+
+// Bound concurrent decoders when a gallery loads many thumbnails at once.
+var imageConversions = make(chan struct{}, 2)
+
+func serveConvertedImage(w http.ResponseWriter, r *http.Request, f *os.File, info os.FileInfo) bool {
+	if info.Size() > 32<<20 {
+		return false
+	}
+	select {
+	case imageConversions <- struct{}{}:
+		defer func() { <-imageConversions }()
+	case <-r.Context().Done():
+		return false
+	}
+	edge := 4096
+	if r.PathValue("action") == "cover" {
+		edge = 420
+	}
+	// Render only the first image, never expose active SVG content to the browser.
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "vips", "thumbnail", "/proc/self/fd/3", ".webp[strip,Q=92]", strconv.Itoa(edge), "--size", "down")
+	cmd.ExtraFiles = []*os.File{f}
+	cmd.Env = append(os.Environ(), "VIPS_CONCURRENCY=2")
+	data, err := cmd.Output()
+	if err != nil {
+		logFailure(w, "vips_preview", err)
+		return false
+	}
+	if detectImage(data) != "image/webp" || !fitsImage(bytes.NewReader(data), "image/webp", int64(edge*edge)) {
+		return false
+	}
+	w.Header().Set("Content-Type", "image/webp")
+	http.ServeContent(w, r, "preview.webp", info.ModTime(), bytes.NewReader(data))
 	return true
 }

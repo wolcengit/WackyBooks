@@ -59,6 +59,8 @@ WACKY_ADDR=127.0.0.1:8090 WACKY_DATA=./data ./wackybooks
 
 ## 媒体运行环境
 
+TIFF/TIF、HEIC/HEIF、AVIF 和 SVG 的缩略图与预览依赖可执行的 `vips`，需启用 TIFF、libheif（HEVC 和 AV1 解码）、librsvg 和 WebP 输出。Docker 镜像已包含这些依赖。
+
 直接运行时，在 Linux 上为服务账号提供 `/proc/self/fd` 和可执行的 `ffmpeg`、`ffprobe`。兼容播放需要相应的解码器以及 libx264、AAC、FLAC、libmp3lame 编码器。HDR 转 SDR 依赖 zscale 和 tonemap 滤镜，图片字幕使用 overlay。ISO 还需要支持 UDF 和 ISO 9660 的 `7zz` 或 `7z`。MIDI 需要 `fluidsynth`、可读的 SoundFont 和可写的临时目录，每路最多占用约 256 MiB 临时空间。
 
 硬件加速用于完整转码的 H.264 编码，解码、字幕叠加和色调映射仍使用 CPU。服务首次检查时尝试编码一帧，结果缓存到重启。自动模式依次检查有设备的 VAAPI、QSV、NVENC。预检失败使用 CPU，播放时硬件编码失败，浏览器也会尝试软件转码。

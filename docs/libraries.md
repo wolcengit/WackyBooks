@@ -15,7 +15,9 @@
 
 [完整音视频格式和升级说明](audio-support.md#支持的文件格式)列出了可收录的 39 种视频类型和 34 种音频扩展名，以及 CUE 分轨规则。专用媒体库升级后重扫即可。综合库如需增加格式，请编辑书库并勾选对应格式组，保存后重新为普通读者授权。
 
-综合库支持 PNG、JPG、JPEG、GIF、BMP、WebP 图片，以及 JSON、JSONL、YAML、TOML、INI、Properties 和常见编程语言的源码。完整扩展名见[格式列表](../internal/server/reader_preview.go)。不支持 Office 文档和 CBR 漫画包。
+图片库和综合库支持 PNG、JPG、JPEG、GIF、BMP、WebP、TIFF/TIF、HEIC/HEIF、AVIF 和 SVG。后四类由服务端生成静态 WebP 预览，源文件最大 32 MiB，缩略图最长边 420 像素，大图最长边 4096 像素。多页或动态图仅显示首张。升级后请重扫图片库，已有综合库请先在书库设置中勾选新增图片格式。
+
+综合库还支持 JSON、JSONL、YAML、TOML、INI、Properties 和常见编程语言的源码。完整扩展名见[格式列表](../internal/server/media_formats.json)。Office 文档和 CBR 漫画包可列出和下载。
 
 扫描会跳过书库内任意层级以 `.` 或 `@` 开头的子目录（如 `.cache`、`@eaDir`）及其全部内容。已收录的临时目录和其中的书目、视频、音轨会在下次「重扫」或「可用性检查」成功后从索引下架，磁盘原文件会保留。此规则只匹配子目录名，书库根目录和文件名不受影响。
 
