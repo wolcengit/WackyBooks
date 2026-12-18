@@ -25,6 +25,8 @@ import (
 	"wackybooks/internal/webui"
 )
 
+const appVersion = "0.0.1"
+
 // Library 表示一项书库配置；内部 key 用于稳定识别其中的书籍文件。
 type Library struct {
 	ID              int64
@@ -303,9 +305,13 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.Method == "GET" && r.URL.Path == "/api/session" {
-		reply(w, map[string]any{"authenticated": authenticated, "setup": s.state.Password == "",
+		info := map[string]any{"authenticated": authenticated, "setup": s.state.Password == "",
 			"ldapEnabled": s.state.LDAP.Enabled, "oidcEnabled": s.state.OIDC.Enabled,
-			"username": session.Username, "source": session.Source, "admin": authenticated && session.Admin})
+			"username": session.Username, "source": session.Source, "admin": authenticated && session.Admin}
+		if authenticated {
+			info["version"] = appVersion
+		}
+		reply(w, info)
 		return
 	}
 	if r.URL.Path == "/api/oidc/login" && r.Method == http.MethodGet {

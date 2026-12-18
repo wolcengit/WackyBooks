@@ -106,5 +106,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	session.Expires = now.Add(24 * time.Hour)
 	s.sessions[id] = session
 	cookie(w, r, id, 86400, false)
-	reply(w, session)
+	reply(w, struct {
+		Session
+		Version string
+	}{session, appVersion})
 }

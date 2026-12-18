@@ -71,6 +71,8 @@ WackyBooks 内置只读 MCP 服务，支持分页浏览电子书、搜索书目�
 
 ## 参与项目
 
+登录后，打开右上角的账户菜单，选择「关于」即可查看当前版本、使用文档、项目源码和许可证。
+
 欢迎通过 [GitHub Issues](https://github.com/wolcengit/WackyBooks/issues) 反馈问题或提出建议。开发环境、构建和测试步骤见[贡献指南](CONTRIBUTING.md)。参与讨论请遵守[行为准则](CODE_OF_CONDUCT.md)，安全问题请按[安全政策](SECURITY.md)私下报告。
 
 ## 许可证

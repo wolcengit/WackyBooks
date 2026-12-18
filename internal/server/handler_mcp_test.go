@@ -51,8 +51,9 @@ func TestMCPCatalog(t *testing.T) {
 	post("/mcp", "Authorization", "Basic "+key.Secret, init, 401)
 	post("/mcp", "Authorization", "Bearer invalid", init, 401)
 	post("/mcp", "Origin", "https://other.example", init, 403)
-	if !strings.Contains(post("/mcp", "Authorization", bearer, init, 200), "WackyBooks") {
-		t.Fatal("missing server information")
+	info := post("/mcp", "Authorization", bearer, init, 200)
+	if !strings.Contains(info, "WackyBooks") || !strings.Contains(info, `"version":"`+appVersion+`"`) {
+		t.Fatal("missing server name or application version")
 	}
 	post("/mcp", "Authorization", bearer, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, 202)
 	list := post("/mcp", "Authorization", bearer, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, 200)

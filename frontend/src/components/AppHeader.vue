@@ -1,7 +1,7 @@
 <script setup>
 import { ref, watch } from 'vue';
 import { onClickOutside, onKeyStroke } from '@vueuse/core';
-import { LayoutGrid, List, ArrowLeft, ChevronDown, Download, House, LogOut, Menu, Search, UserRound, Settings, Users, LibraryBig, Sparkles, X } from '@lucide/vue';
+import { LayoutGrid, List, ArrowLeft, ChevronDown, Download, House, Info, LogOut, Menu, Search, UserRound, Settings, Users, LibraryBig, Sparkles, X } from '@lucide/vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useAppContext } from '../context.js';
@@ -39,6 +39,7 @@ watch(parts, closeMenus);
       <Button variant="outline" size="sm" @click="back"><ArrowLeft />返回</Button>
       <Button variant="ghost" size="sm" as="a" href="#home" aria-label="首页"><House /><span class="max-sm:hidden">首页</span></Button>
       <strong v-if="page==='read'" class="truncate">{{ book?.DisplayName || book?.Title }}</strong>
+      <strong v-else-if="page==='about'">关于</strong>
       <strong v-else-if="adminPage || page==='profile'" class="truncate">{{ adminPage || '个人中心' }}</strong>
     </template>
     <template v-else>
@@ -75,6 +76,7 @@ watch(parts, closeMenus);
           <template v-if="admin">
             <Button variant="ghost" v-for="[route, label] in adminNavigation" :key="route" @click="go(route)"><component :is="adminIcons[route]" />{{ label }}</Button>
           </template>
+          <Button variant="ghost" @click="go('about')"><Info />关于</Button>
           <Button variant="ghost" class="text-destructive" @click="logout"><LogOut />退出登录</Button>
         </div>
       </details>

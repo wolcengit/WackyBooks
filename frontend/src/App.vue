@@ -11,6 +11,7 @@ import AIAdminView from './views/AIAdminView.vue';
 import UserAdminView from './views/UserAdminView.vue';
 import SystemAdminView from './views/SystemAdminView.vue';
 import ProfileView from './views/ProfileView.vue';
+import AboutView from './views/AboutView.vue';
 import BookshelfView from './views/BookshelfView.vue';
 import { appContext } from './context.js';
 import { useSession } from './composables/useSession.js';
@@ -72,6 +73,7 @@ const { page, standalone, parts } = routing;
     <UserAdminView v-else-if="page === 'admin-users' && admin" />
     <SystemAdminView v-else-if="page === 'admin' && admin" />
     <ProfileView v-else-if="page === 'profile'" />
+    <AboutView v-else-if="page === 'about'" />
     <BookshelfView v-else />
   </div>
   <AudioPlayer v-if="signed" />

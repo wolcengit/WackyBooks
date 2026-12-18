@@ -172,7 +172,7 @@ export function useSession() {
       const user = await (await api('/api/login', 'POST', { username: username.value, password: password.value })).json();
       password.value = '';
       setup.value = false;
-      identity.value = { username: user.Username, admin: user.Admin, source: user.Source };
+      identity.value = { username: user.Username, admin: user.Admin, source: user.Source, version: user.Version };
       catalogLoaded.value = false;
       signed.value = true;
     });

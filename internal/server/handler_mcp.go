@@ -34,7 +34,7 @@ type mcpCatalog struct {
 }
 
 func (s *Server) registerMCP(mux *http.ServeMux) {
-	server := mcp.NewServer(&mcp.Implementation{Name: "WackyBooks", Version: "1.0.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "WackyBooks", Version: appVersion}, nil)
 	tool := func(name, description string) *mcp.Tool {
 		return &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}
 	}
