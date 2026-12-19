@@ -79,8 +79,11 @@ function merge(e,p){
     e.record=latest;e.outdated=false;
   }
   const patch={};
-  if(!read(collectionKey(e))){patch.favorite=p.favorite;patch.tags=p.tags;}
-  if(e.kind==='book'){
+  if(!read(collectionKey(e))){
+    if(typeof p.favorite==='boolean')patch.favorite=p.favorite;
+    if(Array.isArray(p.tags))patch.tags=p.tags;
+  }
+  if(e.kind==='book'&&Array.isArray(p.marks)){
     const marks=new Map(p.marks.map(m=>[m.UID,m]));
     for(const k of Object.keys(localStorage).filter(k=>k.startsWith(extraKey(e,'note-')))){
       const m=read(k);if(m?.ID===e.id){if(m.Delete)marks.delete(m.UID);else marks.set(m.UID,m);}

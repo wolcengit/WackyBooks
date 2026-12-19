@@ -38,7 +38,7 @@ class PlaybackService : MediaSessionService() {
             val owner=service ?: return
             val t=owner.track ?: return
             if(t.reader==reader && t.site.origin==site.origin && t.queue!=null) {
-                t.cookie=site.cookie().orEmpty();t.expires=0;owner.save()
+                owner.save()
             }
         }
         // Wait behind the last persisted playback snapshot before reporting logout losses.
@@ -65,11 +65,18 @@ class PlaybackService : MediaSessionService() {
         var offset=0.0
         var output="direct"
         var ticket=""
-        @Volatile var expires=0L
+        private var expires=0L
         @Volatile var conflict: JSONObject?=null
         @Volatile var pending: JSONObject?=null
         var lastPosition = -1.0
         @Synchronized fun authorize(): String {
+            if (queue != null) {
+                val currentCookie = checkNotNull(site.cookie())
+                if (currentCookie != cookie) {
+                    cookie = currentCookie
+                    expires = 0L
+                }
+            }
             if (SystemClock.elapsedRealtime()>=expires) {
                 check(cookie==site.cookie())
                 val grant=site.json("/api/audio/ticket",JSONObject(),cookie=cookie)
@@ -317,8 +324,8 @@ class PlaybackService : MediaSessionService() {
                 val entry=JSONObject().put("id",t.id).put("kind","track").put("title",t.item.optString("Title")).put("data",body)
                 if(previous!=null && previous!==body) entry.put("parent",previous.getString("MutationID"))
                 pendingStore.edit().putString(t.storageKey,entry.toString()).commit()
-                // The short-lived ticket is bound to the reader even while the offline shelf is open.
-                if (t.queue!=null && t.cookie.isEmpty()) return@execute
+                // Offline writes stay queued until this reader can obtain a playback ticket.
+                if (t.queue != null && t.site.cookie() == null) return@execute
                 if(previous!=null && previous!==body) {
                     val latest=t.site.json("/api/progress?kind=track&id="+t.id,ticket=t.authorize())
                     if(latest.optString("MutationID")==previous.getString("MutationID")) {

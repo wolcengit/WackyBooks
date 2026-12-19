@@ -641,14 +641,20 @@ class MainActivity : Activity() {
                         val result=runCatching {
                             check(cookie!=null && prefs.getString("reader",null)==key && cookie==target.cookie())
                             val session=target.json("/api/session",cookie=cookie)
-                            check(session.optString("readerKey")==key && session.optInt("offlineSync")>=2)
-                            val item=target.json("/api/offline/item?kind=$kind&id=$id",cookie=cookie)
-                            check(cookie==target.cookie() && prefs.getString("reader",null)==key)
+                            check(session.optString("readerKey")==key)
+                            val item = if (session.optInt("offlineSync") >= 2) {
+                                target.json("/api/offline/item?kind=$kind&id=$id", cookie=cookie)
+                            } else {
+                                check(session.optInt("progressProtocol") >= 1)
+                                JSONObject()
+                            }
                             check(item.optString("reader",key)==key)
                             val latest=item.optJSONObject("progress") ?: target.json("/api/progress?kind=$kind&id=$id",cookie=cookie)
-                            check(latest.getString("ContentVersion")==item.getString("version"))
+                            val version=latest.getString("ContentVersion")
+                            check(cookie==target.cookie() && prefs.getString("reader",null)==key)
+                            check(item.optString("version",version)==version)
                             shelf.update("$kind-$id",latest)
-                            item.put("progress",latest)
+                            item.put("reader",key).put("version",version).put("progress",latest)
                         }.getOrNull()
                         val answer=JSONObject().put("action","pulled").put("request",d.optLong("request")).put("key","$kind-$id").put("record",result)
                         runOnUiThread {if(view===web)reply.postMessage(answer.toString())}

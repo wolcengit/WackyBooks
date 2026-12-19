@@ -2,11 +2,17 @@ package org.wackybooks.app
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.Intent
 import android.os.Bundle
 import android.webkit.CookieManager
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /** Self-contained instrumentation smoke test. No real server or account required. */
@@ -14,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, chunk checkpoints, range resume, content version and reader isolation") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, chunk checkpoints, range resume, content version, reader isolation and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     private fun exercise() {
@@ -26,18 +32,39 @@ class OfflineChecks:Instrumentation() {
         val other=OfflineShelf(targetContext,site,"b".repeat(32))
         var resumed=false
         val requests=java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val audioSynced = CountDownLatch(1)
+        val samples = ByteArray(20 * 8000 * 2)
+        val wave = ByteBuffer.allocate(44 + samples.size).order(ByteOrder.LITTLE_ENDIAN)
+            .put("RIFF".toByteArray()).putInt(36 + samples.size).put("WAVEfmt ".toByteArray())
+            .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000)
+            .putShort(2).putShort(16).put("data".toByteArray()).putInt(samples.size).put(samples).array()
         val responder=thread(isDaemon=true) {
             while(!server.isClosed) {
                 val socket=runCatching {server.accept()}.getOrNull() ?: break
                 runCatching {socket.use {
-                    val input=it.getInputStream().bufferedReader()
-                    val url=input.readLine().split(' ')[1]
-                    val headers=generateSequence {input.readLine()}.takeWhile {h->h.isNotEmpty()}.toList()
+                    val input=it.getInputStream().buffered()
+                    fun line()=generateSequence { input.read().takeIf { b->b>=0 && b!=10 } }
+                        .map { b->b.toChar() }.joinToString("").trimEnd('\r')
+                    val url=line().split(' ')[1]
+                    val headers=generateSequence {line()}.takeWhile {h->h.isNotEmpty()}.toList()
                     val range=headers.firstOrNull {h->h.startsWith("Range:",true)}?.substringAfter("bytes=")?.substringBefore('-')?.toInt() ?: 0
                     val payload=when {
                         url=="/device.xml"->"""<root><device><friendlyName>TV</friendlyName><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/control</controlURL></service></device></root>""".toByteArray()
                         url=="/control"->"""<root><RelTime>00:12:34</RelTime></root>""".toByteArray()
                         url=="/api/session"->"""{"readerKey":"$reader"}""".toByteArray()
+                        url=="/api/audio/ticket" -> {
+                            check(headers.any { h -> h.equals("Cookie: wacky_session=renewed", true) })
+                            """{"readerKey":"$reader","token":"fixture-ticket"}""".toByteArray()
+                        }
+                        url.startsWith("/api/audio/progress") -> {
+                            check(headers.any { h -> h.equals("Authorization: Bearer fixture-ticket", true) })
+                            val size=headers.first { h->h.startsWith("Content-Length:", true) }.substringAfter(':').trim().toInt()
+                            val body=JSONObject(ByteArray(size) { input.read().toByte() }.decodeToString())
+                            check(body.getString("ReaderKey")==reader && body.getDouble("Position")>0)
+                            audioSynced.countDown()
+                            body.put("Revision",2).toString().toByteArray()
+                        }
+                        url.startsWith("/api/audio/file") -> wave
                         url.startsWith("/api/progress")->"""{"Revision":1,"Position":0,"ContentVersion":"v1"}""".toByteArray()
                         url.startsWith("/api/book/2/file")-> {
                             val part=url.substringAfterLast('=').toInt();requests.add(part);"part-$part".toByteArray()
@@ -119,9 +146,43 @@ class OfflineChecks:Instrumentation() {
             check(archive.read(backup.inputStream()){true}==1)
             check(archive.read(backup.inputStream()){true}==0)
             check(shelf.open("local-123").bufferedReader().use {it.readText()}=="portable")
+            checkAudioReconnect(shelf, audioSynced)
         } finally {
             server.close();responder.join(1000);shelf.clear()
             runOnMainSync { CookieManager.getInstance().setCookie(site.origin,"wacky_session=; Max-Age=0; Path=/") }
+        }
+    }
+
+    private fun checkAudioReconnect(shelf: OfflineShelf, audioSynced: CountDownLatch) {
+        val site = shelf.site
+        shelf.download(JSONObject("""{"kind":"track","id":8,"format":"wav","title":"Reconnect"}""")) { _, _ -> }
+        val sites = targetContext.getSharedPreferences("sites", 0)
+        val previousOrigin = sites.getString("origin", null)
+        val previousReader = sites.getString("reader", null)
+        val pending = targetContext.getSharedPreferences("pending-audio", 0)
+        val storageKey = "${site.origin}|${shelf.reader}|8"
+        val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        try {
+            runOnMainSync {
+                sites.edit().putString("origin", site.origin).putString("reader", shelf.reader).commit()
+                SiteProfiles.manager(site.origin).setCookie(site.origin, "wacky_session=; Max-Age=0; Path=/")
+                check(site.cookie() == null)
+                PlaybackService.dispatch(activity, site, JSONObject().put("action", "load").put("reader", shelf.reader)
+                    .put("id", 8).put("local", true).put("queue", JSONArray().put(8)))
+            }
+            val end = android.os.SystemClock.elapsedRealtime() + 15000
+            while (!pending.contains(storageKey) && android.os.SystemClock.elapsedRealtime() < end) Thread.sleep(100)
+            check(pending.contains(storageKey)) { "Missing progress recorded offline" }
+            runOnMainSync { SiteProfiles.manager(site.origin).setCookie(site.origin, "wacky_session=renewed; Path=/") }
+            check(audioSynced.await(15, TimeUnit.SECONDS)) { "Offline progress was not uploaded after the cookie returned" }
+        } finally {
+            runOnMainSync {
+                activity.stopService(Intent(activity, PlaybackService::class.java))
+                activity.finish()
+                sites.edit().putString("origin", previousOrigin).putString("reader", previousReader).commit()
+                SiteProfiles.manager(site.origin).setCookie(site.origin, "wacky_session=; Max-Age=0; Path=/")
+            }
+            pending.edit().remove(storageKey).commit()
         }
     }
 }

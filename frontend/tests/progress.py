@@ -1,4 +1,5 @@
 """Run from the repository root with Python Playwright and Chromium installed."""
+import json
 import os
 from pathlib import Path
 import secrets
@@ -19,6 +20,76 @@ def wait_for(fetch, condition):
             return value
         time.sleep(0.1)
     raise AssertionError(value)
+
+
+def offline_pdf_handoff(browser, base, directory, book_id, reader, current, send, fetch):
+    root = Path(__file__).resolve().parents[2]
+    assets = root / "android/app/src/main/assets"
+    page = browser.new_page(viewport={"width": 390, "height": 860})
+    try:
+        page.route("**/offline.html", lambda route: route.fulfill(path=assets / "offline.html"))
+        page.route("**/offline.js", lambda route: route.fulfill(path=assets / "offline.js"))
+        page.route("**/readingTools.js", lambda route: route.fulfill(
+            path=root / "frontend/src/lib/readingTools.js"))
+        page.route(f"**/local/book-{book_id}", lambda route: route.fulfill(path=directory / "demo.pdf"))
+        item = {"key": f"book-{book_id}", "kind": "book", "id": book_id, "reader": reader,
+                "format": "pdf", "title": "Offline PDF", "tags": [], "record": current}
+        page.add_init_script(script=f"window.entry = {json.dumps(item)};" + """
+          window.sent = [];
+          window.connected = true;
+          Object.defineProperty(navigator, 'onLine', {get: () => connected});
+          window.deliver = data => OfflineHost.onmessage({data: JSON.stringify(data)});
+          window.OfflineHost = {postMessage(raw) {
+            const message = JSON.parse(raw);
+            sent.push(message);
+            if (message.action === 'list') queueMicrotask(() => deliver({items: [entry], used: 1, free: 100}));
+          }};
+        """)
+        page.goto(base + "/offline.html", wait_until="networkidle")
+        page.get_by_text("Offline PDF", exact=True).wait_for()
+        pull = page.evaluate("sent.find(message => message.action === 'pull')")
+        latest = fetch()
+        # A progress-only server supplies no bookmarks, tags or favorites.
+        page.evaluate("p => deliver(p)", {"action": "pulled", "request": pull["request"],
+            "key": item["key"], "record": {"version": latest["ContentVersion"], "progress": latest}})
+        page.evaluate("connected = false")
+        page.get_by_text("Offline PDF", exact=True).click()
+        page.wait_for_function("""() => document.querySelector('iframe')?.contentWindow
+            .PDFViewerApplication?.isInitialViewSet""")
+        frame = page.frames[1]
+        assert frame.evaluate("PDFViewerApplication.page") == latest["Position"] + 1
+        frame.evaluate("PDFViewerApplication.page += 1")
+        next_position = latest["Position"] + 1
+        page.wait_for_function("""position => Object.keys(localStorage).some(k =>
+            k.includes(':offline-book-') && JSON.parse(localStorage.getItem(k)).data.Position === position)""",
+            arg=next_position)
+        page.locator("#back").click()
+        page.get_by_text("Offline PDF", exact=True).wait_for()
+        assert fetch()["Revision"] == latest["Revision"]
+        assert not page.evaluate("sent.some(message => message.action === 'sync')")
+        page.evaluate("connected = true; window.dispatchEvent(new Event('online'))")
+        # Relay the host requests to the real service, including any preceding time receipt.
+        seen = 0
+        for _ in range(4):
+            page.wait_for_function("n => sent.filter(m => m.action === 'sync').length > n", arg=seen)
+            message = page.evaluate("n => sent.filter(m => m.action === 'sync')[n]", seen)
+            seen += 1
+            payload = message["data"]
+            is_time = "Visit" in payload
+            result = send("/api/offline/time" if is_time else "/api/reading?sync=1", payload)
+            assert result.ok, result.text()
+            page.evaluate("p => deliver(p)", {"action": "synced", "key": message["key"],
+                "request": message["request"], "record": result.json()})
+            if not is_time:
+                assert payload["BaseRevision"] == latest["Revision"]
+                assert payload["Position"] == next_position
+                break
+        else:
+            raise AssertionError("missing offline PDF position upload")
+        assert fetch()["Position"] == next_position
+        page.wait_for_function("!Object.keys(localStorage).some(k => k.includes(':offline-book-'))")
+    finally:
+        page.close()
 
 
 def exercise(browser, base, directory):
@@ -177,6 +248,12 @@ def exercise(browser, base, directory):
     pc.get_by_text("跳到最新").click()
     pc.wait_for_function("""() => document.querySelector('iframe')?.contentWindow
         .PDFViewerApplication?.page === 8""")
+    offline_pdf_handoff(browser, base, directory, ids["pdf"],
+        pc.request.get(base + "/api/session").json()["readerKey"],
+        {**progress("pdf"), "Position": 4, "Revision": 1},
+        lambda path, payload: pc.request.post(base + path, data=payload), lambda: progress("pdf"))
+    mobile.goto(base + "/#home")
+    assert pdf(mobile).evaluate("PDFViewerApplication.page") == 9
     pc.goto(f"{base}/#read/{ids['txt']}")
     pc.get_by_text("下一页", exact=True).first.click()
     saved = wait_for(lambda: progress("txt"), lambda p: bool(p["Locator"]))
@@ -222,7 +299,7 @@ def exercise(browser, base, directory):
     assert pc.locator(".sync-choice").count() == 0
     assert [v["Position"] for v in rejected if not v.get("Heartbeat")] == [2], rejected
     print("Rejected stale heartbeats", sum(bool(v.get("Heartbeat")) for v in rejected))
-    print("PASS desktop/mobile PDF conflict, EPUB cross-chapter search and resume, TXT CFI, offline retry, audio progress, subscription deduplication")
+    print("PASS desktop/mobile PDF conflict, Android offline PDF handoff, EPUB cross-chapter search and resume, TXT CFI, offline retry, audio progress, subscription deduplication")
 
 
 if __name__ == "__main__":
