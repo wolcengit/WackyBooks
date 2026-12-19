@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, chunk checkpoints, range resume, content version, reader isolation, paused video seek and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     private fun exercise() {
@@ -33,6 +33,7 @@ class OfflineChecks:Instrumentation() {
         var resumed=false
         val requests=java.util.concurrent.CopyOnWriteArrayList<Int>()
         val audioSynced = CountDownLatch(1)
+        val fileVersion=java.util.concurrent.atomic.AtomicReference("v1")
         val video=context.assets.open("resume.webm").use { it.readBytes() }
         val samples = ByteArray(20 * 8000 * 2)
         val wave = ByteBuffer.allocate(44 + samples.size).order(ByteOrder.LITTLE_ENDIAN)
@@ -66,6 +67,7 @@ class OfflineChecks:Instrumentation() {
                             body.put("Revision",2).toString().toByteArray()
                         }
                         url.startsWith("/api/audio/file") -> wave
+                        url=="/api/progress?kind=book&id=1"->"""{"Revision":4,"Position":0,"ContentVersion":"${fileVersion.get()}"}""".toByteArray()
                         url.startsWith("/api/progress")->"""{"Revision":1,"Position":0,"ContentVersion":"v1"}""".toByteArray()
                         url.startsWith("/api/book/2/file")-> {
                             val part=url.substringAfterLast('=').toInt();requests.add(part);"part-$part".toByteArray()
@@ -99,7 +101,7 @@ class OfflineChecks:Instrumentation() {
             check(runCatching {shelf.encryptExisting("book-1"){true}}.isFailure)
             java.io.RandomAccessFile(plain,"rw").use { it.write(0) }
             check(other.list().length()==0 && other.file("book-1")==null)
-            shelf.update("book-1",JSONObject("""{"Revision":2,"Position":8,"ContentVersion":"v1"}"""))
+            shelf.update("book-1",JSONObject("""{"Revision":5,"Position":8,"ContentVersion":"v1"}"""))
             shelf.update("book-1",JSONObject("""{"Revision":1,"Position":3,"ContentVersion":"v1"}"""))
             check(shelf.entry("book-1")!!.getJSONObject("record").getInt("Position")==8)
             shelf.update("book-1",JSONObject("""{"Revision":3,"Position":1,"ContentVersion":"v2"}"""))
@@ -112,6 +114,16 @@ class OfflineChecks:Instrumentation() {
             check(!plain.exists() && shelf.verify("book-1")=="ok")
             check(shelf.open("book-1").use{it.readBytes()}.contentEquals(bytes))
             check(shelf.entry("book-1")!!.getJSONObject("record").getInt("Position")==8)
+            fileVersion.set("v2")
+            val active=requireNotNull(shelf.file("book-1"))
+            var complete=0
+            val failed=runCatching {shelf.download(item){n,total->if(n==total && total>0 && ++complete==2)fileVersion.set("v3")}}
+            check(failed.exceptionOrNull()?.message=="下载期间源文件已变更，请重新下载")
+            check(shelf.file("book-1")==active && shelf.open("book-1").use{it.readBytes()}.contentEquals(bytes))
+            check(shelf.entry("book-1")!!.getJSONObject("record").getString("ContentVersion")=="v1")
+            shelf.download(item){_,_->}
+            check(shelf.entry("book-1")!!.getJSONObject("record").getString("ContentVersion")=="v3")
+            fileVersion.set("v1")
             shelf.remove("book-1");check(shelf.list().length()==0)
             val roots=shelf.destinations()
             if(roots.length()>1)shelf.selectVolume(roots.getJSONObject(1).getString("id"))

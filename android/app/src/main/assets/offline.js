@@ -136,9 +136,9 @@ function pullNext(){
 function pull(){pullQueue=entries.filter(e=>e.kind!=='local');pullNext();}
 function merge(e,p){
   if(!p || p.reader && p.reader!==e.reader)return;
-  if(p.version!==e.record.ContentVersion){e.outdated=true;if(!opened)drawShelf?.();return;}
+  if(p.version!==e.record.ContentVersion){e.outdated=true;if(!opened)drawShelf?.();}
   const latest=p.progress;
-  if(latest?.ContentVersion===p.version && latest.Revision>=e.record.Revision){
+  if(latest?.ContentVersion===e.record.ContentVersion && latest.Revision>=e.record.Revision){
     // Never change the base revision of a local edit or jump in an open reader.
     e.record=latest;e.outdated=false;
   }
@@ -257,6 +257,11 @@ function render(result) {
       const card=node('article'),open=button('',()=>show(e),'cover');
       open.append(artwork(e),node('b',e.title),node('small',[e.artist,e.album,...(local.tags||[])].filter(Boolean).join(' · ')),node('small',`${e.format.toUpperCase()} · ${percent}% · ${size(e.bytes||0)}`));
       const actions=node('div','','actions');
+      const changeKey=collectionKey(e),pendingCollection=read(changeKey);
+      const reviewCollection=read(storeKey(e)+':collection-version');
+      if(pendingCollection && reviewCollection && pendingCollection.ContentVersion!==reviewCollection){
+        actions.append(button('处理收藏与标签',()=>collectionConflict(e,changeKey,pendingCollection,reviewCollection)));
+      }
       if(e.kind!=='local'&&Object.keys(local.lists||{}).length)actions.append(button('收藏清单',()=>{
         const choices=Object.entries(local.lists).sort(([a],[b])=>a.localeCompare(b)).map(([name,member])=>{
           const checkbox=Object.assign(node('input'),{type:'checkbox',checked:member});
@@ -312,6 +317,31 @@ function render(result) {
 }
 let syncing, syncStamp=0;
 const blocked=new Set(), retryAfter=new Map();
+function collectionConflict(e,key,value,version){
+  const review=storeKey(e)+':collection-version';
+  const choose=apply=>{
+    if(JSON.stringify(read(key))!==JSON.stringify(value)||read(review)!==version)return;
+    if(!apply && !confirm('放弃此文件未同步的收藏和标签修改？'))return;
+    if(apply){
+      write(key,{...value,ContentVersion:version});
+      if(read(key)?.ContentVersion!==version)return;
+    }else{
+      localStorage.removeItem(key);
+      const {favorite,tags,lists,...rest}=prefs(e);
+      write(storeKey(e),rest);
+    }
+    localStorage.removeItem(review);blocked.delete(key);retryAfter.delete(key);dialog.close();syncNow();pull();drawShelf?.();
+  };
+  const changes=[
+    value.Favorite==null?'':value.Favorite?'加入我的收藏':'移出我的收藏',
+    ...Object.entries(value.ListMembership||{}).map(([name,member])=>(member?'加入清单 ':'移出清单 ')+name),
+    ...(value.Add||[]).map(name=>'添加标签 '+name),...(value.Remove||[]).map(name=>'移除标签 '+name)
+  ];
+  panel('《'+e.title+'》收藏与标签需要确认',
+    node('p','服务器已有新版。可以对新版应用以下修改，也可以放弃本机修改。'),
+    ...changes.map(change=>node('p',change)),
+    button('应用到新版',()=>choose(true),'primary'),button('放弃本机修改',()=>choose(false)));
+}
 function conflict(key,value,p){
   const data=value.data||value;
   const e=entries.find(x=>x.key==='book-'+data.ID);
@@ -352,7 +382,8 @@ function syncNow() {
   if(syncing){retryAfter.set(syncing.key,Date.now()+30000);syncing=null;}
   const key=Object.keys(localStorage).find(k=>!blocked.has(k)&&!(retryAfter.get(k)>Date.now())&&
     (k.startsWith('wackybooks:offline:'+reader+':')||k.startsWith('wackybooks:progress:'+reader+':offline-book-')&&k!==progressKey(opened||{}))&&read(k)&&
-    !entries.some(e=>e.kind==='book'&&progressKey(e)===k&&read(k)?.data?.ContentVersion!==e.record.ContentVersion));
+    !entries.some(e=>e.kind==='book'&&progressKey(e)===k&&read(k)?.data?.ContentVersion!==e.record.ContentVersion ||
+      collectionKey(e)===k&&read(storeKey(e)+':collection-version')&&read(k)?.ContentVersion!==read(storeKey(e)+':collection-version')));
   if(!key)return;
   const value=read(key);if(!value)return;
   syncStamp=Date.now();syncing={key,value,request:uuid()};send('sync',{key,request:syncing.request,data:value.data||value});
@@ -409,7 +440,15 @@ host.onmessage=({data})=>{
     const {key,value}=syncing;syncing=null;
     const p=result.record;
     if(!p?.ok && p?.Revision==null){
-      if(p?.missingList && value.ListMembership && JSON.stringify(read(key))===JSON.stringify(value)){
+      if(value.Collection && p?.version && value.ContentVersion!==p.version && JSON.stringify(read(key))===JSON.stringify(value)){
+        const e=entries.find(x=>x.key===value.Kind+'-'+value.ID);
+        if(e){
+          e.outdated=e.record.ContentVersion!==p.version;
+          write(storeKey(e)+':collection-version',p.version);drawShelf?.();
+          if(!dialog.open)collectionConflict(e,key,value,p.version);
+        }
+        retryAfter.set(key,Date.now()+30000);
+      } else if(p?.missingList && value.ListMembership && JSON.stringify(read(key))===JSON.stringify(value)){
         delete value.ListMembership[p.missingList];
         const e=entries.find(x=>x.key===value.Kind+'-'+value.ID);
         if(e){const lists={...prefs(e).lists};delete lists[p.missingList];change(e,{lists});}

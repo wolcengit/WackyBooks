@@ -105,6 +105,7 @@ onUnmounted(() => clearInterval(timer));
           <p v-if="entry.issue?.local">本机 · {{ entry.issue.local }}</p>
           <p v-if="entry.issue?.current">服务器 · {{ entry.issue.current.Note || entry.issue.current.Quote || '已删除或无正文' }}</p>
           <button v-if="entry.issue?.canCopy" class="primary" @click="sync.resolveExtra(entry.key,entry.issue,true).then(refresh)">另存本机副本</button>
+          <button v-if="entry.issue?.collectionVersion" class="primary" @click="sync.resolveExtra(entry.key,entry.issue,'collection').then(refresh)">应用收藏与标签到新版</button>
           <button v-if="entry.issue" @click="sync.resolveExtra(entry.key,entry.issue,false).then(refresh)">放弃本机修改</button>
           <button @click="sync.retryItem(entry.key).then(refresh)">重试此项</button>
         </template>

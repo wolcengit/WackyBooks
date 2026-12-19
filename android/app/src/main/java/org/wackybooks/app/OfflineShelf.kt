@@ -409,25 +409,30 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             }
         }
         check(tmp.length()>0 && cookie==site.cookie())
-        val latest=site.json("/api/progress?kind=$kind&id=$id",cookie=cookie)
-        check(latest.getString("ContentVersion")==record.getString("ContentVersion"))
         val prepared=prepare(key,tmp,meta,seal){progress(tmp.length(),-1)}
-        try { synchronized(DownloadService.lock) {
+        try {
             progress(tmp.length(),tmp.length())
-            check(cookie==site.cookie() && volume==location(key) && seal==encrypted)
-            meta.put("record",latest).put("cover",art).put("subtitle",subtitle)
-            if(tempSubs.isDirectory)meta.put("subtitles",tracks)
-            publish(key,prepared,meta);tmp.delete();stamp.delete();checkpoint.delete()
-            val images=File(directory,"$key.images");images.deleteRecursively()
-            if(format=="chm")File(directory,"$key.imageparts").renameTo(images)
-            cover(key).delete()
-            val subFile=File(directory,"$key.vtt");subFile.delete()
-            val subs=File(directory,"$key.subs");subs.deleteRecursively()
-            if(tempSubs.isDirectory)tempSubs.renameTo(subs)
-            if(art)coverPart.renameTo(cover(key))
-            if(subtitle)subPart.renameTo(subFile)
-            coverPart.delete();subPart.delete()
-        }} finally {if(prepared!=tmp)prepared.delete()}
+            val latest=site.json("/api/progress?kind=$kind&id=$id",cookie=cookie)
+            if(latest.getString("ContentVersion")!=record.getString("ContentVersion")){
+                update(key,latest)
+                throw IOException("下载期间源文件已变更，请重新下载")
+            }
+            synchronized(DownloadService.lock) {
+                check(cookie==site.cookie() && volume==location(key) && seal==encrypted)
+                meta.put("record",latest).put("cover",art).put("subtitle",subtitle)
+                if(tempSubs.isDirectory)meta.put("subtitles",tracks)
+                publish(key,prepared,meta);tmp.delete();stamp.delete();checkpoint.delete()
+                val images=File(directory,"$key.images");images.deleteRecursively()
+                if(format=="chm")File(directory,"$key.imageparts").renameTo(images)
+                cover(key).delete()
+                val subFile=File(directory,"$key.vtt");subFile.delete()
+                val subs=File(directory,"$key.subs");subs.deleteRecursively()
+                if(tempSubs.isDirectory)tempSubs.renameTo(subs)
+                if(art)coverPart.renameTo(cover(key))
+                if(subtitle)subPart.renameTo(subFile)
+                coverPart.delete();subPart.delete()
+            }
+        } finally {if(prepared!=tmp)prepared.delete()}
     }
 
     // Serve only bundled reader assets and this reader's private downloads.

@@ -272,6 +272,16 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     assert page.evaluate("sent.filter(x=>x.action==='sync').at(-1).data.ListMembership")=={'长篇':True}
     page.evaluate("listReply({ok:true,favorite:false,tags:[],lists:{'长篇':true}})")
     assert page.evaluate("!Object.keys(localStorage).some(k=>k.endsWith('collection-track-5'))")
+    page.locator('article').filter(has_text='mp3 example').get_by_text('收藏清单',exact=True).click()
+    page.get_by_label('长篇',exact=True).uncheck()
+    page.get_by_text('保存清单',exact=True).click()
+    page.wait_for_function("()=>sent.some(x=>x.action==='sync'&&x.data.ListMembership?.['长篇']===false)")
+    page.evaluate("listReply({error:'资源版本已变更',version:'v2'})")
+    page.get_by_text('移出清单 长篇',exact=True).wait_for()
+    page.get_by_text('应用到新版',exact=True).click()
+    assert page.evaluate("sent.filter(x=>x.action==='sync').at(-1).data.ContentVersion")=='v2'
+    assert page.evaluate("sent.filter(x=>x.action==='sync').at(-1).data.ListMembership")=={'长篇':False}
+    page.evaluate("listReply({ok:true,favorite:false,tags:[],lists:{'长篇':false}})")
     print('PASS offline custom list filter, track membership and replay after list deletion')
     page.evaluate("localStorage.clear()")
     page.reload()

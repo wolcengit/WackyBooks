@@ -247,10 +247,13 @@ def exercise(browser, base, directory):
     pending_key = f"wackybooks:offline:{reader_key}:collection-book-{ids['pdf']}"
     pc.evaluate("([key,data])=>localStorage.setItem(key,JSON.stringify(data))", [pending_key, {
         "Collection": True, "ID": ids["pdf"], "Kind": "book", "ReaderKey": reader_key,
-        "ContentVersion": progress("pdf")["ContentVersion"],
+        "ContentVersion": "old-file-version",
         "ListMembership": {"稍后阅读": True, "已删除的清单": True},
     }])
     pc.reload()
+    pc.goto(base+'/#device')
+    pc.get_by_role('button', name='立即同步').click()
+    pc.get_by_role('button', name='应用收藏与标签到新版').click()
     pc.wait_for_function("key=>localStorage.getItem(key)===null", arg=pending_key)
     membership = mobile.request.get(f"{base}/api/offline/item?kind=book&id={ids['pdf']}").json()
     assert membership["lists"]=={"稍后阅读": True}

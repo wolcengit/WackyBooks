@@ -140,6 +140,14 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
     if(!owner || !signed.value || !key.startsWith(extras(owner.readerKey)) || sendingExtras.has(key) ||
        extraErrors.get(key)!==issue || localStorage.getItem(key)!==issue.raw)return;
     const data=JSON.parse(issue.raw);
+    if(copy==='collection'){
+      if(!data.Collection || !issue.collectionVersion)return;
+      store(key,{...data,ContentVersion:issue.collectionVersion});
+      if(localStorage.getItem(key)===issue.raw)return;
+      failures.delete(key);extraErrors.delete(key);
+      await syncExtras(owner,[key]);
+      return;
+    }
     if(copy){
       if(!data.UID || data.Delete || !issue.current)return;
       const note={...data,UID:uuid(),Revision:0,MutationID:uuid()};
@@ -201,7 +209,8 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
             if(pending)queueMicrotask(()=>void syncExtras(owner,[key]));
             continue;
           }
-          extraErrors.set(key,{raw,current:e.current,local:data.Note||data.Quote,canCopy:!!(data.UID && !data.Delete && e.current)});
+          extraErrors.set(key,{raw,current:e.current,local:data.Note||data.Quote,canCopy:!!(data.UID && !data.Delete && e.current && !e.version),
+            collectionVersion:data.Collection && e.version!==data.ContentVersion ? e.version : undefined});
           notice.value='有离线记录需要处理，请打开「下载与同步」';
         } else notice.value='离线记录待同步';
       } finally { sendingExtras.delete(key); }

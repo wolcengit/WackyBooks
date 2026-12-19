@@ -39,7 +39,9 @@ func (s *Server) offlineItem(w http.ResponseWriter, r *http.Request, session Ses
 			return
 		}
 		if in.ContentVersion != version {
-			fail(w, 409, "资源版本已变更")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			reply(w, map[string]any{"error": "资源版本已变更", "version": version})
 			return
 		}
 		for _, name := range append(in.Add, in.Remove...) {
