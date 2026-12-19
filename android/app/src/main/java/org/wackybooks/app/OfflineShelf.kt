@@ -68,6 +68,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         for(dir in setOf(directory,location(key))){File(dir,"$key.partial").delete();File(dir,"$key.sealed").delete()}
         if(!metadata(key).exists())settings.edit().remove(scope+key).apply()
         for(ext in listOf("version","arttmp","subtmp","checkpoint","parts","sealed")) File(directory,"$key.$ext").delete()
+        File(directory,"$key.extra").deleteRecursively()
         File(directory,"$key.subparts").deleteRecursively()
         File(directory,"$key.imageparts").deleteRecursively()
         if(!metadata(key).isFile)File(directory,"$key.images").deleteRecursively()
@@ -287,8 +288,16 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         val stamp=File(directory,"$key.version")
         val version=record.getString("ContentVersion")+path
         val same=stamp.exists() && stamp.readText()==version
+        val extras=File(directory,"$key.extra")
+        if(!same)extras.deleteRecursively()
+        extras.mkdirs()
         val checkpoint=File(directory,"$key.parts")
-        val saved=if(same && tmp.exists())runCatching {JSONObject(checkpoint.readText())}.getOrNull() else null
+        val saved=if(same && tmp.exists())runCatching {
+            JSONObject(checkpoint.readText()).also { data ->
+                val points=data.getJSONArray("offsets")
+                require(points.length()>1 && points.getLong(points.length()-1) in 1..tmp.length())
+            }
+        }.getOrNull() else null
         val resume=saved!=null || !convert && format !in listOf("chm","txt","md","csv") && same
         if(!resume) {checkpoint.delete();tmp.delete()}
         stamp.writeText(version)
@@ -306,10 +315,10 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             RandomAccessFile(tmp,"rw").use {f->val n=offsets.getLong(offsets.length()-1);require(n<=f.length());f.setLength(n)}
             meta.put("encoding",saved.optString("encoding"))
         }else checkpoint.delete()
-        fun checkpoint(pages:Int){
+        fun checkpoint(pages:Int,complete:Boolean=false){
             val count=offsets.length()-1
             val total=meta.optJSONArray("titles")?.length() ?: pages
-            if(count>16 && count!=total && count%minOf(128,1+count/16)!=0)return
+            if(!complete && count>16 && count!=total && count%minOf(128,1+count/16)!=0)return
             RandomAccessFile(tmp,"rw").use { it.fd.sync() }
             val data=JSONObject().put("pages",pages).put("offsets",offsets).put("encoding",meta.optString("encoding")).put("titles",meta.optJSONArray("titles"))
             val pending=File(directory,"$key.checkpoint")
@@ -324,7 +333,18 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 val status=c.responseCode
                 if(status==416 && start>0) {tmp.delete();c.disconnect();return transfer(url,false,part)}
                 if(status!=200 && status!=206) throw ResponseError(status)
-                if(status==206) check(c.getHeaderField("Content-Range")?.startsWith("bytes $start-")==true)
+                if(status==206) {
+                    val range=Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(c.getHeaderField("Content-Range").orEmpty())
+                    val valid=range?.destructured?.let { (first,last,total) ->
+                        val end=last.toLongOrNull() ?: return@let false
+                        end>=start && first.toLongOrNull()==start && total.toLongOrNull()?.let {it-1==end}==true &&
+                            c.contentLengthLong==end-start+1
+                    }==true
+                    if(!valid || start==0L || part!=0) {
+                        if(start>0 && part==0){tmp.delete();c.disconnect();return transfer(url,false,part)}
+                        throw IOException("无效的下载范围")
+                    }
+                }
                 val keep=status==206 || part>0
                 val length=c.contentLengthLong
                 val size=if(length<0) -1L else length+if(keep)start else 0L
@@ -359,15 +379,28 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             for(i in (offsets.length()-1) until pages) {transfer(path.substringBeforeLast('=')+"=$i",true,i);checkpoint(pages)}
             meta.put("offsets",offsets)
         }
+        // Persist a finished stream or preview before requesting any attachments.
+        checkpoint(pages,true)
         fun extra(url:String,dest:File,max:Long):Boolean {
+            val cached=File(extras,MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString(""){"%02x".format(it)})
+            if(cached.isFile){cached.copyTo(dest,overwrite=true);return true}
             val c=site.connect(url,cookie)
             try {
                 if(c.responseCode!=200) return false
-                c.inputStream.use { input -> dest.outputStream().use { out ->
-                    val bytes=ByteArray(32768);var total=0L
-                    while(true) { val n=input.read(bytes); if(n<0) break; total+=n; require(total<=max); out.write(bytes,0,n) }
-                } }
-                return dest.length()>0
+                val part=File(extras,"pending")
+                require(c.contentLengthLong in -1..max)
+                try {
+                    c.inputStream.use { input -> part.outputStream().use { out ->
+                        val bytes=ByteArray(32768);var total=0L
+                        while(true) { val n=input.read(bytes); if(n<0) break; total+=n; require(total<=max && part.parentFile!!.usableSpace>32L*1024*1024); out.write(bytes,0,n) }
+                        if(c.contentLengthLong>=0 && total!=c.contentLengthLong)throw EOFException()
+                        if(total==0L)return false
+                        out.fd.sync()
+                    } }
+                    check(part.renameTo(cached))
+                    cached.copyTo(dest,overwrite=true)
+                    return true
+                } finally {part.delete()}
             } finally { c.disconnect() }
         }
         if(format=="chm") {
@@ -424,7 +457,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 check(cookie==site.cookie() && volume==location(key) && seal==encrypted)
                 meta.put("record",latest).put("cover",art).put("subtitle",subtitle)
                 if(tempSubs.isDirectory)meta.put("subtitles",tracks)
-                publish(key,prepared,meta);tmp.delete();stamp.delete();checkpoint.delete()
+                publish(key,prepared,meta);tmp.delete();stamp.delete();checkpoint.delete();extras.deleteRecursively()
                 val images=File(directory,"$key.images");images.deleteRecursively()
                 if(format=="chm")File(directory,"$key.imageparts").renameTo(images)
                 cover(key).delete()
