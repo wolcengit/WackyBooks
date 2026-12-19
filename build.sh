@@ -1,35 +1,43 @@
 #!/usr/bin/env bash
-# 每次只选一种构建模式。无参数运行会直接推送 Docker 镜像。
-#
-# 构建并推送 linux/amd64 和 linux/arm64 镜像
-#   ./build.sh [--suffix 后缀]                内嵌正式签名的 Android APK
-#   ./build.sh --server-only [--suffix 后缀]  仅发布服务端，无需 Android SDK
-#   镜像标签默认为 YYYYMMDD。例如 ./build.sh --suffix rc1 生成 YYYYMMDD-rc1。
-#
-# 首次发布且没有旧密钥时执行一次，不构建或推送镜像
-#   ./build.sh --init-keystore  在 ~/.config/wackybooks/android-signing/ 创建长期签名密钥和密码文件
-#
-# 仅在本地生成文件，输出到 dist/android/，不接受镜像后缀
-#   ./build.sh --apk          仅生成正式签名的 WackyBooks.apk 和 SHA-256 校验文件
-#   ./build.sh --local        生成正式 APK、内嵌该包的本机服务端及校验文件
-#   ./build.sh --local-debug  生成调试 APK、内嵌该包的本机服务端及校验文件
-#
-# Android 环境变量（--server-only 可跳过）
-#   ANDROID_SDK_ROOT 未设置或为空时默认使用 $HOME/Android/Sdk。
-#   ANDROID_HOME 优先于 ANDROID_SDK_ROOT，ANDROID_BUILD_TOOLS 默认 35.0.0。
-#   ANDROID_JAVA_HOME 可指定构建用的 JDK 17，不修改系统默认 Java。
-#   正式包优先复用 WACKY_ANDROID_APK，其次使用下列签名参数，均未设置时使用本机初始化的密钥。
-#   WACKY_ANDROID_LINK_HOST 可选，填自有 HTTPS 域名（不含协议和端口）以启用系统 App Links。
-#   ANDROID_KEYSTORE 为密钥库路径，ANDROID_KEY_ALIAS 为密钥别名，
-#   ANDROID_STORE_PASSWORD 和 ANDROID_KEY_PASSWORD 分别为密钥库密码和密钥密码。
-#   --local-debug 使用调试签名，无需配置正式签名参数。
-
 set -euo pipefail
 cd "$(dirname "$0")"
 
+usage() {
+  cat <<'EOF'
+用法：./build.sh [选项]
+  ./build.sh --help 或 ./build.sh -h  显示此帮助
+
+每次只选一种构建模式。无参数运行会直接推送 Docker 镜像。
+
+构建并推送 linux/amd64 和 linux/arm64 镜像
+  ./build.sh [--suffix 后缀]                内嵌正式签名的 Android APK
+  ./build.sh --server-only [--suffix 后缀]  仅发布服务端，无需 Android SDK
+  --suffix 后缀 或 -x 后缀  为镜像标签追加后缀。例如 ./build.sh -x rc1 生成 YYYYMMDD-rc1。
+  镜像标签默认使用 YYYYMMDD。
+
+首次发布且没有旧密钥时执行一次，不构建或推送镜像
+  ./build.sh --init-keystore  在 ~/.config/wackybooks/android-signing/ 创建长期签名密钥和密码文件
+
+仅在本地生成文件，输出到 dist/android/，不接受镜像后缀
+  ./build.sh --apk          仅生成正式签名的 WackyBooks.apk 和 SHA-256 校验文件
+  ./build.sh --local        生成正式 APK、内嵌该包的本机服务端及校验文件
+  ./build.sh --local-debug  生成调试 APK、内嵌该包的本机服务端及校验文件
+
+Android 环境变量（--server-only 可跳过）
+  ANDROID_SDK_ROOT 未设置或为空时默认使用 $HOME/Android/Sdk。
+  ANDROID_HOME 优先于 ANDROID_SDK_ROOT，ANDROID_BUILD_TOOLS 默认 35.0.0。
+  ANDROID_JAVA_HOME 可指定构建用的 JDK 17，不修改系统默认 Java。
+  正式包优先复用 WACKY_ANDROID_APK，其次使用下列签名参数，均未设置时使用本机初始化的密钥。
+  WACKY_ANDROID_LINK_HOST 可选，填自有 HTTPS 域名（不含协议和端口）以启用系统 App Links。
+  ANDROID_KEYSTORE 为密钥库路径，ANDROID_KEY_ALIAS 为密钥别名，
+  ANDROID_STORE_PASSWORD 和 ANDROID_KEY_PASSWORD 分别为密钥库密码和密钥密码。
+  --local-debug 使用调试签名，无需配置正式签名参数。
+EOF
+}
+
 usage_error() {
   echo "$1" >&2
-  echo '用法：./build.sh [--server-only] [--suffix 后缀] 或 ./build.sh --init-keystore|--local|--local-debug|--apk' >&2
+  echo '运行 ./build.sh --help 查看用法。' >&2
   exit 2
 }
 
@@ -37,20 +45,23 @@ mode=docker
 suffix=''
 while (( $# )); do
   case $1 in
+    --help|-h)
+      usage
+      exit 0 ;;
     --init-keystore|--local|--local-debug|--apk|--server-only)
       [[ $mode == docker ]] || usage_error '每次只能指定一种构建模式。'
       mode=${1#--}
       shift ;;
-    --suffix)
-      [[ -z $suffix ]] || usage_error '--suffix 只能指定一次。'
-      [[ ${2:-} =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$ ]] || usage_error '请在 --suffix 后提供有效的镜像后缀，例如 --suffix rc1。'
+    --suffix|-x)
+      [[ -z $suffix ]] || usage_error '镜像后缀只能指定一次（--suffix 或 -x）。'
+      [[ ${2:-} =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$ ]] || usage_error '请提供有效的镜像后缀，例如 -x rc1。'
       suffix=$2
       shift 2 ;;
     *) usage_error "不支持的参数 $1，请使用 --suffix 指定镜像后缀。" ;;
   esac
 done
 if [[ -n $suffix && $mode != docker && $mode != server-only ]]; then
-  usage_error '--suffix 仅适用于 Docker 镜像构建。'
+  usage_error '镜像后缀（--suffix 或 -x）仅适用于 Docker 镜像构建。'
 fi
 
 if [[ $mode != server-only ]]; then
