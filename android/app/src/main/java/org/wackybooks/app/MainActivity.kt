@@ -107,7 +107,7 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
     private fun client() {
-        val data=JSONObject().put("type","client").put("version",updater.version).put("code",updater.code).put("capabilities",3).put("audioSnapshot",true).put("narration",true).put("fontPicker",true)
+        val data=JSONObject().put("type","client").put("version",updater.version).put("code",updater.code).put("capabilities",3).put("audioSnapshot",true).put("audioPendingList",true).put("narration",true).put("fontPicker",true)
             .put("webview",WebView.getCurrentWebViewPackage()?.versionName).put("android",Build.VERSION.RELEASE)
             .put("brightness",prefs.getFloat("brightness",-1f).toDouble()).put("secure",getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure)
         for(name in listOf("awake","volume","lock")) data.put(name,prefs.getBoolean(name,false))
@@ -444,18 +444,32 @@ class MainActivity : Activity() {
                     "audioSnapshot" -> {
                         val reader=data.optString("reader")
                         if(reader.isBlank() || prefs.getString("reader",null)!=reader)return@addWebMessageListener
-                        PlaybackService.dispatch(this,target,JSONObject().put("action","flush").put("reader",reader))
-                        PlaybackService.finishWrites {
-                            if(view===web && prefs.getString("reader",null)==reader){
-                                val entries=org.json.JSONArray()
-                                for((name,raw) in pendingAudio.all) {
-                                    if(!name.startsWith("${target.origin}|$reader|") || raw !is String)continue
-                                    val entry=JSONObject(raw)
-                                    if(entry.getJSONObject("data").getString("ReaderKey")==reader)entries.put(entry)
-                                }
-                                reply.postMessage(JSONObject().put("type","audioSnapshot").put("reader",reader)
-                                    .put("request",data.optString("request")).put("entries",entries).toString())
+                        fun replySnapshot(){
+                            if(view!==web || prefs.getString("reader",null)!=reader)return
+                            val entries=org.json.JSONArray()
+                            for((name,raw) in pendingAudio.all) {
+                                if(!name.startsWith("${target.origin}|$reader|") || raw !is String)continue
+                                val entry=runCatching { JSONObject(raw) }.getOrNull() ?: continue
+                                if(entry.optJSONObject("data")?.optString("ReaderKey")==reader)entries.put(entry)
                             }
+                            reply.postMessage(JSONObject().put("type","audioSnapshot").put("reader",reader)
+                                .put("request",data.optString("request")).put("entries",entries).toString())
+                        }
+                        if(data.optBoolean("readOnly")) replySnapshot()
+                        else {
+                            PlaybackService.dispatch(this,target,JSONObject().put("action","flush").put("reader",reader))
+                            PlaybackService.finishWrites(::replySnapshot)
+                        }
+                    }
+                    "retryAudio" -> {
+                        val reader=data.optString("reader")
+                        val id=data.optLong("id")
+                        if(id<0 || reader.isBlank() || reader!=prefs.getString("reader",null))return@addWebMessageListener
+                        if(id==0L || PlaybackService.ownsPending(target,reader,id)){
+                            PlaybackService.dispatch(this,target,JSONObject().put("action","flush").put("reader",reader))
+                        }
+                        if(id==0L || !PlaybackService.ownsPending(target,reader,id)){
+                            flushTracks(target,reader,OfflineShelf(this,target,reader),view,id.takeIf { it>0 })
                         }
                     }
                     "finishAudio" -> PlaybackService.finishWrites {
@@ -771,16 +785,18 @@ class MainActivity : Activity() {
     }
 
     private val syncingTracks=java.util.concurrent.atomic.AtomicBoolean()
-    private fun flushTracks(target:Site,key:String,shelf:OfflineShelf,view:WebView){
+    private fun flushTracks(target:Site,key:String,shelf:OfflineShelf,view:WebView,only:Long?=null){
         val cookie=target.cookie() ?:return
         val prefix="${target.origin}|$key|"
-        if(!pendingAudio.all.keys.any{it.startsWith(prefix)} || !syncingTracks.compareAndSet(false,true))return
+        if(!pendingAudio.all.keys.any{it.startsWith(prefix)})return
+        if(only==null && !syncingTracks.compareAndSet(false,true))return
         shelfWorker.execute {
             try {
                 if(runCatching {target.json("/api/session",cookie=cookie).optString("readerKey")}.getOrNull()!=key)return@execute
                 for((name,raw) in pendingAudio.all){
                     if(!name.startsWith(prefix) || raw !is String)continue
                     val id=name.removePrefix(prefix).toLongOrNull() ?: continue
+                    if(only!=null && id!=only)continue
                     if(PlaybackService.ownsPending(target,key,id))continue
                     if(cookie!=target.cookie() || prefs.getString("reader",null)!=key)return@execute
                     runCatching {
@@ -812,13 +828,26 @@ class MainActivity : Activity() {
                             }
                             return@runCatching
                         }
-                        if(!p.has("Revision"))return@runCatching
+                        check(p.has("Revision"))
                         shelf.update("track-$id",p)
-                        if(pendingAudio.getString(name,null)==raw && !PlaybackService.ownsPending(target,key,id))pendingAudio.edit().remove(name).apply()
-                        runOnUiThread {if(view===web)post("trackSynced",JSONObject().put("id",id).put("record",p))}
+                        if(pendingAudio.getString(name,null)==raw && !PlaybackService.ownsPending(target,key,id)){
+                            pendingAudio.edit().remove(name).apply()
+                            runOnUiThread {if(view===web)post("trackSynced",JSONObject().put("id",id).put("record",p)
+                                .put("reader",key).put("title",entry.optString("title")))}
+                        }
+                    }.onFailure { failure ->
+                        if(pendingAudio.getString(name,null)==raw && !PlaybackService.ownsPending(target,key,id)){
+                            val entry=runCatching { JSONObject(raw) }.getOrNull() ?: return@onFailure
+                            val message=when ((failure as? ResponseError)?.status) {
+                                401 -> "登录已过期"
+                                403,404 -> "曲目不可访问"
+                                else -> "同步失败，等待重试"
+                            }
+                            pendingAudio.edit().putString(name,entry.put("error",message).toString()).apply()
+                        }
                     }
                 }
-            }finally{syncingTracks.set(false)}
+            }finally{if(only==null)syncingTracks.set(false)}
         }
     }
 

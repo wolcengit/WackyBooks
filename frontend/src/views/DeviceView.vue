@@ -1,4 +1,5 @@
 <script setup>
+import { clock } from '../composables/useAudio.js';
 import AnnotationLibrary from '../components/AnnotationLibrary.vue';
 import { recordKey, validRecord } from '../lib/readerBackup.js';
 import { saveText } from '../lib/readingTools.js';
@@ -63,9 +64,17 @@ function control(action, key, value) {
   send('downloads', { action, key, value });
 }
 listen('downloads', data => { state.value = data; });
-function refresh() {
+const pendingError=ref('');
+async function refresh() {
   pending.value = sync.pendingItems();
-  if (client.capabilities && !document.hidden) control('state');
+  if (client.capabilities && !document.hidden) {
+    control('state');
+    try {
+      await sync.refreshNative();
+      pending.value = sync.pendingItems();
+      pendingError.value = '';
+    } catch (error) { pendingError.value = error.message; }
+  }
 }
 refresh();
 const timer = setInterval(refresh, 1500);
@@ -76,9 +85,10 @@ onUnmounted(() => clearInterval(timer));
     <section>
       <h2>进度同步</h2>
       <p>{{ sync.device }} · {{ identity.username }}</p>
-      <p>待同步 {{ pending.length }} 项 · 冲突 {{ sync.conflicts.value.length + pending.filter(p=>p.issue).length }} 项</p>
+      <p>待同步 {{ pending.length }} 项 · 冲突 {{ sync.conflicts.value.length + pending.filter(p=>p.issue || p.audioConflict).length }} 项</p>
       <p>最近确认 {{ sync.lastSync.value ? new Date(sync.lastSync.value).toLocaleString() : '暂无记录' }}</p>
       <button class="primary" :disabled="sync.syncing.value" @click="sync.manual().then(refresh)">{{ sync.syncing.value ? '正在同步…' : '立即同步' }}</button>
+      <p v-if="pendingError" role="status">{{ pendingError }}</p>
       <article v-for="entry in pending" :key="entry.key">
         <strong>{{ entry.title }}</strong><p>{{ entry.type }} · {{ entry.error || '等待确认' }}</p>
         <template v-if="entry.visit">
@@ -86,6 +96,10 @@ onUnmounted(() => clearInterval(timer));
           <button v-if="sync.versionChanged(entry.visit)" @click="sync.reviewVersion(entry.visit).then(refresh)">参照旧位置重新定位</button>
           <button @click="sync.resolve(entry.visit,false).then(refresh)">使用服务器位置</button>
           <button v-if="entry.visit.next && (!entry.visit.next.ContentVersion || entry.visit.next.ContentVersion===entry.visit.remote.ContentVersion)" @click="sync.resolve(entry.visit,true).then(refresh)">保留本机位置</button>
+        </template>
+        <template v-else-if="entry.audioConflict">
+          <p>本机 {{ clock(entry.position) }} · 服务器 {{ clock(entry.audioConflict.Position) }}</p>
+          <button @click="send('offline')">到离线书架处理</button>
         </template>
         <template v-else>
           <p v-if="entry.issue?.local">本机 · {{ entry.issue.local }}</p>

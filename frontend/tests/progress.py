@@ -149,6 +149,8 @@ def exercise(browser, base, directory):
       const msg=JSON.parse(raw);sent.push(msg);
       const reply=data=>queueMicrotask(()=>this.onmessage({data:JSON.stringify(data)}));
       if(msg.type==='ready')reply({type:'client',capabilities:3,version:'1.2.0',code:4,brightness:-1});
+      if(msg.type==='audioSnapshot')reply({type:'audioSnapshot',reader:msg.reader,request:msg.request,
+        entries: msg.readOnly ? (window.audioEntries || []) : []});
       if(msg.type==='downloads')reply({type:'downloads',count:2,free:2048,used:100,wifi:false,
         tasks:[{key:'book-3',title:'Demo task',state:'running',done:512,size:1024,speed:64}]});
     }}""")
@@ -178,6 +180,31 @@ def exercise(browser, base, directory):
       localStorage.setItem(prefix+'cleanup',JSON.stringify({days:1}));
       localStorage.setItem(prefix+'book-9',JSON.stringify({favorite:true,tags:['test']}));
     }""")
+    app.evaluate("""async () => {
+      const {readerKey}=await (await fetch('/api/session')).json();
+      window.audioEntries=[
+        {id:11,title:'Pending track one',error:'同步失败，等待重试',data:{ReaderKey:readerKey,MutationID:'track-one',Position:12}},
+        {id:12,title:'Pending track two',conflict:{Position:8},data:{ReaderKey:readerKey,MutationID:'track-two',Position:26}},
+        {id:13,title:'Another account',data:{ReaderKey:'other',MutationID:'other',Position:42}}
+      ];
+      WackyBooksHost.onmessage({data:JSON.stringify({type:'client',audioSnapshot:true,audioPendingList:true})});
+    }""")
+    first_audio = app.locator(".device article").filter(has_text="Pending track one")
+    second_audio = app.locator(".device article").filter(has_text="Pending track two")
+    first_audio.get_by_text("同步失败，等待重试",exact=False).wait_for()
+    second_audio.get_by_text("本机 00:26 · 服务器 00:08",exact=True).wait_for()
+    assert app.get_by_text("Another account").count()==0
+    assert not app.evaluate("sent.some(m=>m.type==='retryAudio' && m.id>0)")
+    first_audio.get_by_text("重试此项",exact=True).click()
+    assert app.evaluate("sent.filter(m=>m.type==='retryAudio' && m.id>0).map(m=>m.id)") == [11]
+    app.evaluate("""() => {
+      const entry=audioEntries.shift();
+      WackyBooksHost.onmessage({data:JSON.stringify({type:'trackSynced',reader:entry.data.ReaderKey,title:entry.title})});
+    }""")
+    first_audio.wait_for(state="hidden")
+    second_audio.wait_for()
+    app.get_by_text('最近同步记录',exact=True).click()
+    app.locator('.device details p').get_by_text('Pending track one',exact=False).wait_for()
     app.once('dialog',lambda d:d.accept())
     app.get_by_text('备份阅读记录',exact=True).click()
     backup=app.evaluate("JSON.parse(sent.find(m=>m.type==='exportText').text)")
@@ -299,7 +326,7 @@ def exercise(browser, base, directory):
     assert pc.locator(".sync-choice").count() == 0
     assert [v["Position"] for v in rejected if not v.get("Heartbeat")] == [2], rejected
     print("Rejected stale heartbeats", sum(bool(v.get("Heartbeat")) for v in rejected))
-    print("PASS desktop/mobile PDF conflict, Android offline PDF handoff, EPUB cross-chapter search and resume, TXT CFI, offline retry, audio progress, subscription deduplication")
+    print("PASS desktop/mobile PDF conflict, Android offline PDF handoff, EPUB cross-chapter search and resume, TXT CFI, offline retry, audio progress and pending list, subscription deduplication")
 
 
 if __name__ == "__main__":

@@ -25,7 +25,7 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
     try { return Object.keys(localStorage).filter(k => k.startsWith(extras(reader))); } catch { return []; }
   }
   const failures = new Map(), extraErrors = new Map(), sendingExtras = new Set();
-  function audioSnapshot() {
+  function audioSnapshot(readOnly = false) {
     const reader = identity.value?.readerKey;
     if (!client.audioSnapshot || !reader) return Promise.resolve([]);
     const request = uuid();
@@ -42,8 +42,20 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
         reject(Error('未能确认原生收听记录，请稍后重试'));
       }, 12000);
       window.addEventListener('wb:audioSnapshot', receive);
-      send('audioSnapshot', {reader, request});
+      send('audioSnapshot', {reader, request, readOnly});
     });
+  }
+  let nativeRows = [], readingNative = false;
+  async function refreshNative() {
+    const owner = identity.value;
+    if (!signed.value || !client.audioPendingList || !owner || readingNative) return;
+    readingNative = true;
+    try {
+      const entries = await audioSnapshot(true);
+      if (owner === identity.value && signed.value) {
+        nativeRows = entries.filter(row => row.data?.ReaderKey === owner.readerKey && Number.isSafeInteger(row.id));
+      }
+    } finally { readingNative = false; }
   }
   function pendingItems() {
     const reader = identity.value?.readerKey;
@@ -60,12 +72,23 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
           error: visit?.remote ? '等待选择进度' : failures.get(key) });
       } catch { rows.push({ key, title: '本机记录', error: '无法读取，请先备份' }); }
     }
-    if (nativePending.value) rows.push({key:'native', type:'收听进度', title:nativeTitle || '当前播放'});
+    if (client.audioPendingList) {
+      const webMutations = new Set(storedKeys(reader).map(key => key.slice(prefix(reader).length)));
+      for (const row of nativeRows) {
+        if (row.data.ReaderKey !== reader || webMutations.has('native-' + row.data.MutationID)) continue;
+        rows.push({key:'audio-' + row.id, type:'收听进度', title:row.title || '#' + row.id,
+          audioConflict:row.conflict, position:row.data.Position, error:row.conflict ? '等待选择进度' : row.error});
+      }
+    } else if (nativePending.value) rows.push({key:'native', type:'收听进度', title:nativeTitle || '当前播放'});
     return rows;
   }
   async function retryItem(key) {
     const owner = identity.value;
     if (!owner || !signed.value) return;
+    if (/^audio-\d+$/.test(key) && client.audioPendingList) {
+      send('retryAudio', {reader:owner.readerKey, id:Number(key.slice(6))});
+      return;
+    }
     if (key === 'native') return send('audio',{action:'flush',reader:owner.readerKey});
     if (key.startsWith(extras(owner.readerKey))) return syncExtras(owner,[key]);
     if (!key.startsWith(prefix(owner.readerKey))) return;
@@ -92,6 +115,10 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
     }
     store('wackybooks:synced:' + owner.readerKey, lastSync.value);
   }
+  listen('trackSynced', row => {
+    const owner = identity.value;
+    if (owner && row.reader === owner.readerKey) synced(owner, row.title || '收听进度');
+  });
   function updateMark(owner, data, mark) {
     const shelfKey = 'wackybooks:shelf:'+owner.readerKey+':book-'+data.ID;
     const state = JSON.parse(localStorage.getItem(shelfKey)||'{}');
@@ -162,7 +189,8 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
     syncing.value = true;
     try {
       const owner = identity.value;
-      send('audio', { action: 'flush', reader: owner.readerKey });
+      if (client.audioPendingList) send('retryAudio', {reader:owner.readerKey, id:0});
+      else send('audio', {action:'flush', reader:owner.readerKey});
       await restoring;
       await Promise.all([...visits].map(v => v.pending || refresh(v)));
       await restore(owner);
@@ -374,7 +402,7 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
       restoring = restore(identity.value);
       void syncExtras(identity.value);
     }
-    if (!yes) { failures.clear();extraErrors.clear();recent.value=[];visits.clear(); conflicts.value = []; nativePending.value = false; lastSync.value = 0; }
+    if (!yes) { nativeRows = []; failures.clear();extraErrors.clear();recent.value=[];visits.clear(); conflicts.value = []; nativePending.value = false; lastSync.value = 0; }
   });
   onLogout(async () => {
     await Promise.all([...visits].map(v => v.pending));
@@ -386,5 +414,5 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
   const events = [[window,'online'],[window,'pageshow'],[document,'visibilitychange']];
   events.forEach(([target, event]) => target.addEventListener(event, resume));
   onUnmounted(() => events.forEach(([target, event]) => target.removeEventListener(event, resume)));
-  return { lastSync, syncing, audioSnapshot, resolveExtra, pendingItems, retryItem, recent, pendingCount, manual, clear, device, conflicts, resolve, versionChanged, oldPosition, reviewVersion, open, close, save, supported };
+  return { lastSync, syncing, audioSnapshot, refreshNative, resolveExtra, pendingItems, retryItem, recent, pendingCount, manual, clear, device, conflicts, resolve, versionChanged, oldPosition, reviewVersion, open, close, save, supported };
 }
