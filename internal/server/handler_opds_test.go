@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"encoding/xml"
 	"image"
 	"image/png"
@@ -49,7 +50,23 @@ func newCatalogTestServer(t *testing.T) (*Server, map[string]Book) {
 }
 
 func TestOPDSCatalog(t *testing.T) {
+	t.Run("Basic", func(t *testing.T) { testOPDSCatalog(t, false) })
+	t.Run("DeviceKeyURL", func(t *testing.T) { testOPDSCatalog(t, true) })
+}
+
+func testOPDSCatalog(t *testing.T, keyInPath bool) {
 	s, books := newCatalogTestServer(t)
+	base := "/opds"
+	if keyInPath {
+		s.deviceCipher = testDeviceCipher(t)
+		w := httptest.NewRecorder()
+		s.opdsKeys(w, httptest.NewRequest("POST", "/api/opds/keys", strings.NewReader(`{"Name":"Reader"}`)), Session{readerID: "owner"})
+		var key opdsKey
+		if err := json.Unmarshal(w.Body.Bytes(), &key); err != nil || key.Secret == "" {
+			t.Fatal("missing device key")
+		}
+		base += "/" + key.Secret
+	}
 	root := s.state.Libraries[0].Directory
 	if err := os.WriteFile(filepath.Join(root, "a.epub"), []byte("abcdef"), 0600); err != nil {
 		t.Fatal(err)
@@ -67,7 +84,9 @@ func TestOPDSCatalog(t *testing.T) {
 	get := func(path string, code int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest("GET", path, nil)
-		r.SetBasicAuth("reader", "test-pass")
+		if !keyInPath {
+			r.SetBasicAuth("reader", "test-pass")
+		}
 		if code == 206 {
 			r.Header.Set("Range", "bytes=1-3")
 		}
@@ -75,6 +94,9 @@ func TestOPDSCatalog(t *testing.T) {
 		mux.ServeHTTP(w, r)
 		if w.Code != code {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		if keyInPath && (w.Header().Get("Referrer-Policy") != "no-referrer" || w.Header().Get("Set-Cookie") != "") {
+			t.Fatal("unexpected headers", w.Header())
 		}
 		return w
 	}
@@ -97,7 +119,10 @@ func TestOPDSCatalog(t *testing.T) {
 		t.Fatal("missing link", rel)
 		return ""
 	}
-	catalog := feed("/opds/", 3)
+	catalog := feed(base, 3)
+	if link(catalog.Links, "start") != base || link(feed(base+"/", 3).Links, "self") != base {
+		t.Fatal("incorrect catalog root")
+	}
 	libraries := feed(link(catalog.Entries[1].Links, "subsection"), 1)
 	if libraries.Entries[0].Title != "A & B" {
 		t.Fatal(libraries)
@@ -108,7 +133,7 @@ func TestOPDSCatalog(t *testing.T) {
 		t.Fatal(entry)
 	}
 	second := feed(link(first.Links, "next"), 1)
-	if second.Entries[0].Title != "b" || link(second.Links, "previous") != "/opds/books?library=1" {
+	if second.Entries[0].Title != "b" || link(second.Links, "previous") != base+"/books?library=1" {
 		t.Fatal(second)
 	}
 	download := link(entry.Links, "http://opds-spec.org/acquisition")
@@ -119,30 +144,31 @@ func TestOPDSCatalog(t *testing.T) {
 	if get(link(entry.Links, "http://opds-spec.org/image"), 200).Header().Get("Content-Type") != "image/png" {
 		t.Fatal("cover missing")
 	}
-	if feed("/opds/favorites", 1).Entries[0].Title != "b" {
+	if feed(link(catalog.Entries[2].Links, "subsection"), 1).Entries[0].Title != "b" {
 		t.Fatal("wrong favorite")
 	}
 	search := get(link(catalog.Links, "search"), 200)
-	if !strings.Contains(search.Body.String(), "/opds/search?q={searchTerms}") {
+	if !strings.Contains(search.Body.String(), base+"/search?q={searchTerms}") {
 		t.Fatal(search.Body)
 	}
-	results := feed("/opds/search?q=张三", 1)
+	results := feed(base+"/search?q=张三", 1)
 	last := feed(link(results.Links, "next"), 1)
 	for _, l := range last.Links {
 		if l.Rel == "next" {
 			t.Fatal("unexpected extra results")
 		}
 	}
-	get("/opds/books?library=2", 404)
-	get(link(opdsPublication(books["three"]).Links, "http://opds-spec.org/acquisition"), 404)
-	get("/opds/books?page=0", 400)
+	get(base+"/books?library=2", 404)
+	private := link(opdsPublication(books["three"]).Links, "http://opds-spec.org/acquisition")
+	get(base+strings.TrimPrefix(private, "/opds"), 404)
+	get(base+"/books?page=0", 400)
 	u := s.state.Users["owner"]
 	u.LibraryIDs = nil
 	s.state.Users["owner"] = u
 	get(download, 404)
 	u.Disabled = true
 	s.state.Users["owner"] = u
-	get("/opds", 401)
+	get(base, 401)
 }
 
 func TestOPDSChallenge(t *testing.T) {

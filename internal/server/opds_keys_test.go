@@ -103,6 +103,20 @@ func TestOPDSDeviceKeys(t *testing.T) {
 	manage("admin", "DELETE", body, 404)
 	feed(key.Secret, true, 200, true)
 	feed(key.Secret, false, 200, true)
+	checkURL := func(secret string, status int) {
+		t.Helper()
+		r := httptest.NewRequest("HEAD", "/opds/"+secret+"/libraries", nil)
+		// A cached header must not override an invalid or revoked URL credential.
+		r.Header.Set("Authorization", "Bearer "+key.Secret)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("device URL status: got %d, want %d", w.Code, status)
+		}
+	}
+	checkURL(key.Secret, 200)
+	checkURL(opdsKeyPrefix+token(), 401)
+	checkURL(opdsKeyPrefix+"short", 401)
 	local := s.state.Users["one"]
 	s.state.Users["one"] = User{Username: "reader@example.org", Source: "ldap", LibraryIDs: []int64{1}}
 	s.state.LDAP = LDAPConfig{Enabled: true, Domain: "EXAMPLE.ORG"}
@@ -130,6 +144,7 @@ func TestOPDSDeviceKeys(t *testing.T) {
 	copyKey("reader", body, 404)
 	feed(key.Secret, true, 401, false)
 	feed(key.Secret, false, 401, false)
+	checkURL(key.Secret, 401)
 }
 
 func testDeviceCipher(t *testing.T) cipher.AEAD {

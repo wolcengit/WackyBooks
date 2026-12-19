@@ -9,12 +9,20 @@ import (
 	"time"
 )
 
-const opdsBookRoute = "/opds/book/{id}/{action}"
+const (
+	opdsBookRoute    = "/opds/book/{id}/{action}"
+	opdsKeyBookRoute = "/opds/{key}/book/{id}/{action}"
+)
 
 func (s *Server) registerOPDS(mux *http.ServeMux) {
 	mux.HandleFunc("/opds", s.opds)
 	mux.HandleFunc("/opds/", s.opds)
 	mux.HandleFunc(opdsBookRoute, s.opds)
+	mux.HandleFunc(opdsKeyBookRoute, s.opds)
+}
+
+func isOPDSBookRequest(r *http.Request) bool {
+	return r.Pattern == opdsBookRoute || r.Pattern == opdsKeyBookRoute
 }
 
 // OPDS is read-only: never initialize Admin, provision accounts or create web sessions.
@@ -90,7 +98,23 @@ func (s *Server) opds(out http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	session, err := s.opdsLogin(r)
+	// A key in the path determines the reader even when a client also sends
+	// cached credentials. Keep it out of the operation logged below.
+	path, base := r.URL.Path, "/opds"
+	key := r.PathValue("key")
+	if key == "" && strings.HasPrefix(path, "/opds/"+opdsKeyPrefix) {
+		key, _, _ = strings.Cut(strings.TrimPrefix(path, "/opds/"), "/")
+	}
+	var session Session
+	var err error
+	if key != "" {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		session, err = s.opdsKeyLogin(r, key)
+		base += "/" + key
+		path = "/opds" + strings.TrimPrefix(path, base)
+	} else {
+		session, err = s.opdsLogin(r)
+	}
 	if err != nil {
 		logFailure(w, "opds_authenticate", err)
 		http.Error(w, "Authentication unavailable", 503)
@@ -105,7 +129,7 @@ func (s *Server) opds(out http.ResponseWriter, r *http.Request) {
 	if session.Admin {
 		role = "admin"
 	}
-	if r.Pattern == opdsBookRoute {
+	if isOPDSBookRequest(r) {
 		id, err = strconv.ParseInt(r.PathValue("id"), 10, 64)
 		s.mu.Lock()
 		b, ok := s.accessibleBook(session, id)
@@ -128,13 +152,13 @@ func (s *Server) opds(out http.ResponseWriter, r *http.Request) {
 		serveBook(w, r, b)
 		return
 	}
-	switch r.URL.Path {
+	switch path {
 	case "/opds", "/opds/", "/opds/libraries", "/opds/books", "/opds/favorites", "/opds/search":
-		operation = r.URL.Path
-		s.opdsCatalog(w, r, session)
+		operation = path
+		s.opdsCatalog(w, r, session, base, strings.TrimSuffix(path, "/"))
 	case "/opds/search.xml":
-		operation = r.URL.Path
-		opdsSearchDescription(w, r)
+		operation = path
+		opdsSearchDescription(w, r, base)
 	default:
 		http.NotFound(w, r)
 	}

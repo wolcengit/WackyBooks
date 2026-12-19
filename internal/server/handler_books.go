@@ -1128,7 +1128,7 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 	switch action {
 	case "download":
 		kind := "application/octet-stream"
-		if r.Pattern == opdsBookRoute {
+		if isOPDSBookRequest(r) {
 			kind = opdsMedia[b.Format]
 		}
 		w.Header().Set("Content-Type", kind)

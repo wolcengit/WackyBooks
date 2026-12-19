@@ -87,7 +87,7 @@ func opdsXML(w http.ResponseWriter, kind string, value any) {
 	w.Write(data)
 }
 
-func opdsSearchDescription(w http.ResponseWriter, r *http.Request) {
+func opdsSearchDescription(w http.ResponseWriter, r *http.Request, base string) {
 	scheme := "http"
 	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 		scheme = "https"
@@ -102,11 +102,11 @@ func opdsSearchDescription(w http.ResponseWriter, r *http.Request) {
 		} `xml:"Url"`
 	}{ShortName: "WackyBooks", Description: "搜索已授权书库中的图书"}
 	doc.URL.Type = opdsAcquisition
-	doc.URL.Template = scheme + "://" + r.Host + "/opds/search?q={searchTerms}"
+	doc.URL.Template = scheme + "://" + r.Host + base + "/search?q={searchTerms}"
 	opdsXML(w, opdsSearchType, doc)
 }
 
-func (s *Server) opdsCatalog(w http.ResponseWriter, r *http.Request, session Session) {
+func (s *Server) opdsCatalog(w http.ResponseWriter, r *http.Request, session Session, base, path string) {
 	params := r.URL.Query()
 	page := 1
 	if params.Has("page") {
@@ -117,7 +117,6 @@ func (s *Server) opdsCatalog(w http.ResponseWriter, r *http.Request, session Ses
 		}
 		page = n
 	}
-	path := strings.TrimSuffix(r.URL.Path, "/")
 	query := url.Values{}
 	kind := opdsNavigation
 	feed := opdsFeed{DC: "http://purl.org/dc/terms/", Title: "WackyBooks", Updated: time.Now().UTC().Format(time.RFC3339), Author: opdsAuthor{"WackyBooks"}}
@@ -214,6 +213,18 @@ func (s *Server) opdsCatalog(w http.ResponseWriter, r *http.Request, session Ses
 	}
 	if more {
 		feed.Links = append(feed.Links, opdsLink{"next", link(page + 1), kind})
+	}
+	// Keep Atom IDs independent of credentials. Only outgoing links need the key.
+	if base != "/opds" {
+		setBase := func(links []opdsLink) {
+			for i, link := range links {
+				links[i].Href = base + strings.TrimPrefix(link.Href, "/opds")
+			}
+		}
+		setBase(feed.Links)
+		for _, entry := range feed.Entries {
+			setBase(entry.Links)
+		}
 	}
 	logFields(w, slog.Int("page", page), slog.Int("results", len(feed.Entries)))
 	opdsXML(w, kind, feed)
