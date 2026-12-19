@@ -210,6 +210,45 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     # Use a fresh shelf so that startup restores the server position.
     page.evaluate("localStorage.clear()")
     page.reload()
+    page.evaluate("""() => {
+      const entry=items[0];
+      const pending={ID:1,ReaderKey:entry.reader,UID:'previous-note',Revision:3,Note:'旧版笔记',Quote:'Some text',Offset:300,Position:2,ContentVersion:'v1'};
+      localStorage.setItem('wackybooks:offline:'+entry.reader+':note-'+pending.UID,JSON.stringify(pending));
+      entry.marks=[];
+      window.noteReply=(data)=>{const m=sent.filter(x=>x.action==='sync'&&x.data.UID).at(-1);
+        OfflineHost.onmessage({data:JSON.stringify({action:'synced',key:m.key,request:m.request,record:data})});};
+      OfflineHost.onmessage({data:JSON.stringify({items,free:12345,used:54321})});
+      noteReply({version:'v2',current:{},error:'文件已更新'});
+    }""")
+    page.get_by_text('《md example》笔记需要重新定位',exact=True).wait_for()
+    page.get_by_text('下载新版文件',exact=True).click()
+    assert page.evaluate("sent.some(x=>x.action==='batch'&&x.keys[0]==='book-1')")
+    page.evaluate("""() => {
+      items[0].record={Position:0,Revision:4,ContentVersion:'v2'};
+      OfflineHost.onmessage({data:JSON.stringify({items,free:12345,used:54321})});
+    }""")
+    page.get_by_text('md example',exact=True).click()
+    page.get_by_text('Demo heading').wait_for()
+    page.get_by_text('书签',exact=True).click()
+    page.get_by_text('移到当前位置',exact=True).click()
+    page.get_by_text('确认迁移',exact=True).click()
+    page.get_by_text('关闭',exact=True).click()
+    page.evaluate("""() => {
+      for(const m of sent.filter(x=>x.action==='sync'&&x.data.Visit)){
+        OfflineHost.onmessage({data:JSON.stringify({action:'synced',key:m.key,request:m.request,record:{ok:true}})});
+      }
+    }""")
+    page.wait_for_function("()=>sent.some(x=>x.action==='sync'&&x.data.UID==='previous-note'&&x.data.ContentVersion==='v2')")
+    moved=page.evaluate("sent.find(x=>x.action==='sync'&&x.data.UID==='previous-note'&&x.data.ContentVersion==='v2').data")
+    assert (moved['Revision'],moved['ContentVersion'],moved['Quote'],moved['Offset']) == (3,'v2','Some text',0)
+    page.evaluate("noteReply({ok:true,mark:{Revision:4}})")
+    page.get_by_text('书签',exact=True).click()
+    assert page.get_by_text('跳转',exact=True).is_enabled()
+    page.get_by_text('关闭',exact=True).click()
+    page.locator('#back').click()
+    print('PASS queued offline note retained and relocated after file replacement')
+    page.evaluate("localStorage.clear()")
+    page.reload()
     open_video=lambda: page.get_by_text('webm example',exact=True).click()
     key='wackybooks:progress:'+reader+':offline-book-7'
     def saved_video():

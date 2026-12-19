@@ -24,6 +24,15 @@ function panel(label,...children){
 const extraKey=(e,key)=>'wackybooks:offline:'+e.reader+':'+key;
 const collectionKey=e=>extraKey(e,'collection-'+e.key);
 const migrationKey=e=>storeKey(e)+':version-change';
+function mergeMarks(e,remote) {
+  const marks=new Map(remote.map(m=>[m.UID,m]));
+  for(const key of Object.keys(localStorage)){
+    if(!key.startsWith(extraKey(e,'note-')))continue;
+    const m=read(key);
+    if(m?.ID===e.id){if(m.Delete)marks.delete(m.UID);else marks.set(m.UID,m);}
+  }
+  return [...marks.values()];
+}
 function positionLabel(e,record){
   if(e.media || e.kind==='track')return clock(record.Position);
   if(e.format==='pdf')return '第 '+(record.Position+1)+' 页';
@@ -81,7 +90,7 @@ function saveMark(e,mark,Delete=false){
   const marks=(prefs(e).marks||[]).filter(m=>m.UID!==data.UID);
   if(!Delete)marks.unshift(data);
   change(e,{marks});
-  if(e.kind!=='local'){write(key,data);blocked.delete(key);syncNow();}
+  if(e.kind!=='local'){write(key,data);blocked.delete(key);retryAfter.delete(key);mutations++;syncNow();}
 }
 function markList(e,here){
   const entries=node('div'),query=Object.assign(node('input'),{type:'search',placeholder:'搜索笔记或摘录'});
@@ -90,10 +99,19 @@ function markList(e,here){
     for(const m of prefs(e).marks||[]){
       if(![m.Note,m.Quote].join(' ').toLowerCase().includes(query.value.toLowerCase()))continue;
       const row=node('section');row.append(node('small','位置 '+(m.Position+1)),node('p',[m.Quote,m.Note].filter(Boolean).join(' · ')||'书签'));
-      if(m.ContentVersion===here.ContentVersion)row.append(button('跳转',()=>{dialog.close();show(e,{...here,Position:m.Position,Locator:m.Locator});}),button('编辑',()=>{
+      if(m.ContentVersion===here.ContentVersion && !e.outdated)row.append(button('跳转',()=>{dialog.close();show(e,{...here,Position:m.Position,Locator:m.Locator});}),button('编辑',()=>{
         const text=Object.assign(node('textarea'),{value:m.Note||'',maxLength:2500});
         panel('编辑笔记',text,button('保存',()=>{saveMark(e,{...m,Note:text.value});markList(e,here);},'primary'));
       }));
+      if(m.ContentVersion!==here.ContentVersion || e.outdated){
+        row.append(node('small','旧版本 · '+positionLabel(e,m)));
+        if(e.outdated)row.append(button('下载新版文件',()=>{dialog.close();send('batch',{keys:[e.key],remove:false});}));
+        else row.append(button('移到当前位置',()=>{
+          panel('重新定位旧版笔记',node('p','原位置 '+positionLabel(e,m)+' · 新位置 '+positionLabel(e,here)),
+            node('p','保留摘录和笔记，使用新版当前位置。'),
+            button('确认迁移',()=>{saveMark(e,{...m,Position:here.Position,Locator:here.Locator,Offset:0,ContentVersion:here.ContentVersion});markList(e,here);},'primary'));
+        }));
+      }
       row.append(button('删除',()=>{if(confirm('删除这条书签或笔记？')){saveMark(e,m,true);draw();}}));entries.append(row);
     }
     if(!entries.children.length)entries.append(node('p','没有匹配的书签或笔记'));
@@ -123,11 +141,7 @@ function merge(e,p){
     if(Array.isArray(p.tags))patch.tags=p.tags;
   }
   if(e.kind==='book'&&Array.isArray(p.marks)){
-    const marks=new Map(p.marks.map(m=>[m.UID,m]));
-    for(const k of Object.keys(localStorage).filter(k=>k.startsWith(extraKey(e,'note-')))){
-      const m=read(k);if(m?.ID===e.id){if(m.Delete)marks.delete(m.UID);else marks.set(m.UID,m);}
-    }
-    patch.marks=[...marks.values()];
+    patch.marks=mergeMarks(e,p.marks);
   }
   change(e,patch);if(!opened)drawShelf?.();
 }
@@ -169,6 +183,9 @@ function finished(e,p) {
 }
 function render(result) {
   entries=result.items;title.textContent='离线书架';back.textContent='返回在线书库';main.replaceChildren();
+  for(const e of entries)if(e.kind==='book' && Array.isArray(e.marks) && !read(storeKey(e))){
+    change(e,{marks:mergeMarks(e,e.marks)});
+  }
   main.style.fontSize='';
   const nav=node('nav'),search=Object.assign(node('input'),{placeholder:'搜索标题、作者、专辑或标签',type:'search',value:query});
   search.oninput=()=>{query=search.value;draw();};
@@ -278,15 +295,26 @@ function conflict(key,value,p){
   if(!remote || !e){title.textContent=p.error||'记录待同步';return;}
   const discard=()=>{if(JSON.stringify(read(key))!==JSON.stringify(value))return false;localStorage.removeItem(key);blocked.delete(key);dialog.close();return true;};
   const note=!!data.UID;
+  if(note && p.version && data.ContentVersion!==p.version){
+    e.outdated=e.record.ContentVersion!==p.version;
+    const buttons=e.outdated?[button('下载新版文件',()=>{dialog.close();send('batch',{keys:[e.key],remove:false});},'primary')]:[];
+    panel('《'+e.title+'》笔记需要重新定位',node('p','本机笔记已保留。打开新版，前往目标位置并在书签列表中选择「移到当前位置」。'),...buttons);
+    return;
+  }
   if(!note && remote.ContentVersion!==data.ContentVersion){
     e.outdated=e.record.ContentVersion!==remote.ContentVersion;
     drawShelf?.();
     versionConflict(e,data,remote,discard);
     return;
   }
-  const info=note?'服务器笔记已修改或删除。'+(remote.Note||''):'本机 '+positionLabel(e,data)+' · 服务器 '+positionLabel(e,remote);
-  const buttons=[button('使用服务器记录',()=>{if(!discard())return;if(note)pull();else{if(remote.ContentVersion===e.record.ContentVersion)e.record=remote;else e.outdated=true;drawShelf?.();}syncNow();})];
-  if(note && !data.Delete)buttons.push(button('另存本机副本',()=>{if(discard()){saveMark(e,{...data,UID:uuid(),Revision:0});pull();}}));
+  const info=note?'本机 · '+(data.Note||data.Quote||'书签')+'　服务器 · '+(remote.Note||remote.Quote||(remote.UID?'书签':'已删除')):'本机 '+positionLabel(e,data)+' · 服务器 '+positionLabel(e,remote);
+  const adopt=()=>{
+    const marks=(prefs(e).marks||[]).filter(m=>m.UID!==data.UID);
+    if(remote.UID&&!remote.Delete)marks.unshift(remote);
+    change(e,{marks});
+  };
+  const buttons=[button('使用服务器记录',()=>{if(!discard())return;if(note){adopt();pull();}else{if(remote.ContentVersion===e.record.ContentVersion)e.record=remote;else e.outdated=true;drawShelf?.();}syncNow();})];
+  if(note && !data.Delete)buttons.push(button('另存本机副本',()=>{if(discard()){adopt();saveMark(e,{...data,UID:uuid(),Revision:0});pull();}}));
   if(!note && remote.ContentVersion===data.ContentVersion)buttons.push(button('保留本机位置',()=>{
     if(!discard())return;write(key,{...value,data:{...data,BaseRevision:remote.Revision,MutationID:uuid()}});syncNow();
   },'primary'));

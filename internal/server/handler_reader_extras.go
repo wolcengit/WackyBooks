@@ -58,10 +58,6 @@ func (s *Server) annotations(w http.ResponseWriter, r *http.Request, session Ses
 			fail(w, 400, "标注无效")
 			return
 		}
-		if !a.Delete && a.ContentVersion != version {
-			fail(w, 409, "文件已更新，请重新打开后标注")
-			return
-		}
 		tx, err := s.db.BeginTx(r.Context(), nil)
 		if err != nil {
 			storageError(w, err)
@@ -91,6 +87,14 @@ func (s *Server) annotations(w http.ResponseWriter, r *http.Request, session Ses
 				reply(w, map[string]any{"ok": true, "mark": previous})
 				return
 			}
+		}
+		if !a.Delete && a.ContentVersion != version {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			reply(w, map[string]any{"error": "文件已更新，请重新打开后重新定位笔记", "version": version, "current": previous})
+			return
+		}
+		if a.MutationID != "" {
 			if a.Revision != previous.Revision || (!exists && a.Revision > 0) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(409)

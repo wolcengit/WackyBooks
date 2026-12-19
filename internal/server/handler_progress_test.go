@@ -210,6 +210,34 @@ func TestProgressHandoff(t *testing.T) {
 	call("a", path, stale, 400)
 	stale.Position = 2
 	call("a", path, stale, 200)
+	note = annotation{UID: "migration-note", ContentVersion: versionConflict.Current.ContentVersion,
+		Position: 2, Note: "keep the note", Quote: "keep this quote", ReaderKey: progressKey(admin), MutationID: "migration-create"}
+	call("a", notePath, note, 200)
+	book.Added = book.Added.Add(time.Second)
+	s.books[1] = book
+	// A lost response can be replayed even if the book changed in the meantime.
+	call("a", notePath, note, 200)
+	note.Revision, note.MutationID = 1, "migration-update"
+	var moved struct {
+		Version string
+		Current annotation
+	}
+	if err := json.Unmarshal(call("a", notePath, note, 409).Body.Bytes(), &moved); err != nil ||
+		moved.Version == note.ContentVersion || moved.Current.UID != note.UID || moved.Current.Revision != 1 {
+		t.Fatalf("missing annotation version conflict: %v %+v", err, moved)
+	}
+	note.ContentVersion, note.Position = moved.Version, 1
+	s.sessions["c"] = admin
+	call("c", notePath, note, 200)
+	call("a", notePath, note, 200)
+	note.MutationID, note.Delete = "stale-delete", true
+	call("a", notePath, note, 409)
+	note.Delete = false
+	if err := json.Unmarshal(call("a", notePath, nil, 200).Body.Bytes(), &marks); err != nil || len(marks) != 1 ||
+		marks[0].UID != note.UID || marks[0].Revision != 2 || marks[0].Position != 1 ||
+		marks[0].ContentVersion != moved.Version || marks[0].Note != note.Note || marks[0].Quote != note.Quote {
+		t.Fatalf("unexpected migrated marks: %v %+v", err, marks)
+	}
 	t.Setenv("WACKY_NATIVE_AUDIO", "1")
 	var ticket map[string]string
 	json.Unmarshal(call("a", "/api/audio/ticket", true, 200).Body.Bytes(), &ticket)

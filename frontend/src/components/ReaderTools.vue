@@ -119,20 +119,27 @@ async function loadHistory(){
   catch(e){error.value=e.message;}
 }
 function edit(m){conflictNote.value=null;editing.value=m;quote.value=m.Quote;note.value=m.Note;color.value=m.Color||'gold';offset=m.Offset||0;dialog.value.scrollTop=0;}
+function relocate(m) {
+  const target=reader.mark();
+  if(!target || !confirm('将此笔记移到新版当前位置？摘录和笔记正文会保留。'))return;
+  edit({...m,Position:target.Position,Locator:target.Locator,ContentVersion:target.ContentVersion,Offset:0});
+  change();
+}
 function show() {
   editing.value=conflictNote.value=null;history.value=[];hits.value=[];filter.value='';
   const doc=documents().find(d=>d.getSelection()?.toString());offset=doc?selectionOffset(doc):0;
   quote.value = documents().map(doc => doc.getSelection()?.toString().trim()).find(Boolean)?.slice(0,1000) || '';
   note.value = error.value = '';dialog.value.showModal();load();
 }
-async function change(deleted) {
+async function change(deleted, copy=false) {
   const mark = reader.mark();
   if (!mark) { error.value = '请等待书籍加载完成'; return; }
   const id=()=>Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-  const data = deleted ? { UID:deleted.UID,Revision:deleted.Revision, Delete:true } : { ...(editing.value||mark), UID:editing.value?.UID||id(), Quote:quote.value, Note:note.value, Color:color.value,Offset:offset };
+  const data = deleted ? { UID:deleted.UID,Revision:deleted.Revision, Delete:true } : { ...(editing.value||mark), UID:copy?id():editing.value?.UID||id(), Quote:quote.value, Note:note.value, Color:color.value,Offset:offset };
+  if(copy)data.Revision=0;
   Object.assign(data,{MutationID:id(),ReaderKey:owner.readerKey});
   try { await session.api(api,'POST',data);conflictNote.value=null;note.value=quote.value='';editing.value=null;offset=0;await load(); }
-  catch (e) { error.value = e.message;conflictNote.value=!deleted && e.status===409 ? e.current : null; }
+  catch (e) { error.value = e.message;conflictNote.value=e.status===409 ? {remote:e.current,deleted} : null; }
 }
 async function find() {
   if (!query.value.trim()) return;
@@ -229,9 +236,9 @@ listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.er
       <button class="primary" @click="change()">{{ editing ? '保存修改' : note || quote ? '保存笔记' : '添加书签' }}</button></section>
     <p v-if="error" role="alert">{{ error }}</p>
     <div v-if="conflictNote">
-      <p>服务器 · {{ conflictNote.Note || conflictNote.Quote || '已删除或无正文' }}</p>
-      <button @click="editing={...editing,UID:undefined,Revision:0};change()">另存本机副本</button>
-      <button @click="show()">重新读取</button>
+      <p>服务器 · {{ conflictNote.remote?.Note || conflictNote.remote?.Quote || (conflictNote.remote?.UID?'书签':'已删除或无正文') }}</p>
+      <button v-if="!conflictNote.deleted" @click="change(undefined,true)">另存本机副本</button>
+      <button @click="show()">使用服务器记录</button>
     </div>
     <section class="wrap"><button v-if="owner.offlineSync" @click="loadHistory">进度历史</button><button v-if="marks.length" @click="exportMarks('md')">导出 Markdown</button><button v-if="marks.length" @click="exportMarks('txt')">导出 TXT</button></section>
     <div v-if="history.length" class="results"><button class="jump" v-for="h in history" :key="h.Revision" @click="reader.jump({...h,ID:item.ID});dialog.close()">{{ new Date(h.Opened).toLocaleString() }} · {{ h.Device }} · 位置 {{ h.Position+1 }}</button></div>
@@ -240,7 +247,9 @@ listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.er
       <button class="jump" :disabled="m.ContentVersion !== reader.mark()?.ContentVersion" @click="reader.jump(m);dialog.close()">
         <small>位置 {{ m.Position+1 }}{{ m.ContentVersion !== reader.mark()?.ContentVersion ? ' · 旧版本' : '' }}</small>
         <span v-if="m.Quote" :style="{background:colors[m.Color]}">{{ m.Quote }}</span>{{ m.Note }}
-      </button><button v-if="m.ContentVersion===reader.mark()?.ContentVersion" @click="edit(m)">编辑</button><button @click="change(m)">删除</button>
+      </button><button v-if="m.ContentVersion===reader.mark()?.ContentVersion" @click="edit(m)">编辑</button>
+      <button v-else-if="reader.mark()" @click="relocate(m)">移到当前位置</button>
+      <button @click="change(m)">删除</button>
     </article>
   </dialog>
 </template>

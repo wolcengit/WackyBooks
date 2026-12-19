@@ -129,7 +129,7 @@ def exercise(browser, base, directory):
     def client(width):
         page = browser.new_page(viewport={"width": width, "height": 860}, has_touch=width < 600)
         def check_response(response):
-            if response.status == 409:
+            if response.status == 409 and "/api/reading" in response.url:
                 rejected.append(response.request.post_data_json)
         page.on("response", check_response)
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -284,6 +284,28 @@ def exercise(browser, base, directory):
     phone = pdf(mobile)
     mobile.get_by_role('button', name='书签、笔记与阅读设置').click()
     mobile.locator('.marks article').get_by_text('Updated bookmark').wait_for()
+    mobile.locator('.marks article').get_by_text('编辑',exact=True).click()
+    mobile.get_by_placeholder('写下想法，留空可保存为书签').fill('Mobile draft')
+    pc.get_by_role('button', name='书签、笔记与阅读设置').click()
+    pc.locator('.marks article').get_by_text('编辑',exact=True).click()
+    pc.get_by_placeholder('写下想法，留空可保存为书签').fill('Desktop revision')
+    pc.get_by_text('保存修改',exact=True).click()
+    pc.locator('.marks article').get_by_text('Desktop revision').wait_for()
+    mobile.get_by_text('保存修改',exact=True).click()
+    mobile.get_by_text('服务器 · Desktop revision').wait_for()
+    mobile.get_by_text('另存本机副本',exact=True).click()
+    mobile.locator('.marks article').get_by_text('Mobile draft').wait_for()
+    mobile.locator('.marks article').get_by_text('Desktop revision').wait_for()
+    mobile.locator('.marks article').filter(has_text='Desktop revision').get_by_text('编辑',exact=True).click()
+    mobile.get_by_placeholder('写下想法，留空可保存为书签').fill('Mobile revision')
+    mobile.get_by_text('保存修改',exact=True).click()
+    mobile.locator('.marks article').get_by_text('Mobile revision').wait_for()
+    pc.locator('.marks article').filter(has_text='Desktop revision').get_by_text('删除',exact=True).click()
+    pc.get_by_text('服务器 · Mobile revision').wait_for()
+    pc.get_by_text('使用服务器记录',exact=True).click()
+    pc.locator('.marks article').get_by_text('Mobile revision').wait_for()
+    pc.locator('.marks header button').click()
+    print('PASS desktop/mobile concurrent note edit, copy and stale deletion')
     mobile.locator('.marks header button').click()
     assert phone.evaluate("PDFViewerApplication.page") == 5
     phone.evaluate("PDFViewerApplication.page = 8")
