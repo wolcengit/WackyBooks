@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md) · [备份与恢复](deployment.md#备份升级与恢复) · [贡献指南](../CONTRIBUTING.md)
 
-SQLite 文件位于 `WACKY_DATA` 目录下的 `state.sqlite`。当前结构版本为 `PRAGMA user_version = 22`，共 25 张业务表。服务启用外键检查和 WAL，繁忙等待时间为 5 秒。原始媒体文件不存入数据库。
+SQLite 文件位于 `WACKY_DATA` 目录下的 `state.sqlite`。当前结构版本为 `PRAGMA user_version = 23`，共 30 张业务表。服务启用外键检查和 WAL，繁忙等待时间为 5 秒。原始媒体文件不存入数据库。
 
 ## 表关系
 
@@ -20,6 +20,13 @@ erDiagram
     audio_tracks ||--o{ audio_favorites : "被收藏"
     tags ||--o{ audio_tags : "标记音轨"
     audio_tracks ||--o{ audio_tags : "被标记"
+    readers ||--o{ annotations : "记录书签和笔记"
+    books ||--o{ annotations : "定位文件"
+    readers ||--o{ progress_history : "保留历史位置"
+    readers ||--o{ progress_devices : "标识最近写入端"
+    readers ||--o{ offline_time : "离线时长去重"
+    books ||--o{ offline_time : "累计阅读时长"
+    readers ||--o{ reading_receipts : "计时去重"
     readers ||--o{ reading : "记录阅读"
     books ||--o{ book_renames : "保留书目修正"
     ai_jobs ||--o{ ai_suggestions : "生成建议"
@@ -50,6 +57,9 @@ erDiagram
 | 书库 | `libraries` | 保存稳定标识、名称、绝对路径、类型、格式及排序。删除书库会级联删除对应授权和音轨。 |
 | 目录 | `library_directories` | 每个书库保存一份相对目录列表，包含空目录。扫描或可用性检查成功时与文件索引一起提交，删除书库时级联清理。 |
 | 书目与视频 | `books` | 每个文件对应一条索引，含元数据、检索文本、格式和在线状态。移除书库时 `library_id` 置空，离线记录可保留关联数据。 |
+| 阅读扩展 | `annotations`、`progress_devices`、`offline_time` | 启动时在 v23 上幂等创建。书签和笔记按读者、文件及标注 ID 隔离，保留内容版本。设备标识与最后一次进度写入匹配。离线时长按阅读会话保存已确认的累计毫秒数，重复上传仅计增量。 |
+| 进度历史 | `progress_history` | 在 v23 上幂等创建，按读者、资源类型、资源编号及版本保存位置快照。保留最近 20 个版本范围，查询时过滤旧文件版本。删除图书或音轨时触发器同步清理对应的历史和 `progress_devices` 来源记录。 |
+| 进度同步 | `reading_receipts` | 按读者和请求标识对阅读心跳去重，后续心跳清理一小时前的回执。两张进度表均增加 `revision`、`mutation` 和 `content_version`，图书另有 `locator` 保存版本化 JSON 定位信息。 |
 | 阅读与观看 | `reading` | 每位读者对每个文件有一条记录。`position` 随阅读器表示页、章节、滚动位置、CSV 数据行偏移量或视频秒数；`opened_ms` 和 `duration_ms` 分别为最近打开时间和累计时长，单位均为毫秒。 |
 | 收藏与标签 | `lists`、`favorites`、`tags`、`book_tags` | 清单与标签归属读者。清单内和标签内分别按书籍去重；收藏人数按读者去重。 |
 | 音频收藏与标签 | `audio_favorites`、`audio_tags` | 与书籍共用个人清单和标签，按音轨去重。音轨下架时保留关联，删除音轨、清单或标签时级联清理对应关联。见[音频关联表定义](../internal/server/audio_collections.go)。 |
@@ -68,7 +78,7 @@ erDiagram
 
 | 启动时版本 | 处理方式 |
 | --- | --- |
-| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `22` |
+| `0` | 创建完整业务结构，写入初始全局配置，标记为版本 `23` |
 | `4` | 为 `settings` 增加 `books_per_page`，默认值为 `10`，随后执行版本 `5` 的步骤 |
 | `5` | 将当时允许格式列表以外的在线书目置为离线，所用列表排除 `md`，随后执行版本 `6` 的步骤 |
 | `6` | 若 `libraries.formats` 尚不存在，则添加该列，随后执行版本 `7` 的步骤 |
@@ -87,7 +97,8 @@ erDiagram
 | `19` | 为音轨增加 `source` 和 `cue_start`，升级为 `20` |
 | `20` | 移除已停用的音频库和曲目，清理对应授权、进度、收藏和标签关联，升级为 `21` |
 | `21` | 创建 `library_directories`，升级为 `22`。首次重扫前通过书目和音轨恢复已有目录 |
-| `22` | 使用现有结构 |
+| `22` | 为阅读与音频位置增加版本、请求标识与内容标识，新增阅读定位和计时回执，已有记录初始化为版本 1 |
+| `23` | 使用现有结构 |
 | 其他 | 启动时返回不支持的数据库版本错误 |
 
-从版本 `4` 至 `21` 启动时，后续迁移按顺序在同一事务内完成，直至版本 `22`。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。
+从版本 `4` 至 `22` 启动时，后续迁移按顺序在同一事务内完成，直至版本 `23`。实现见 [initializeStorage](../internal/server/storage_sqlite.go)。

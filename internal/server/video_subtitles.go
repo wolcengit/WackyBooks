@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -137,11 +138,11 @@ func serveSubtitle(w http.ResponseWriter, r *http.Request, b Book, video *os.Fil
 				return
 			}
 			data = srtTiming.ReplaceAll(data, []byte("$1.$2 --> $3.$4"))
-			writeVTT(w, append([]byte("WEBVTT\n\n"), data...))
+			writeVTT(w, r, append([]byte("WEBVTT\n\n"), data...))
 			return
 		}
 		if tracks[i].Codec == "vtt" {
-			writeVTT(w, data)
+			writeVTT(w, r, data)
 			return
 		}
 		input = bytes.NewReader(data)
@@ -169,9 +170,41 @@ func serveSubtitle(w http.ResponseWriter, r *http.Request, b Book, video *os.Fil
 		fail(w, 422, "字幕转换失败")
 		return
 	}
-	writeVTT(w, data)
+	writeVTT(w, r, data)
 }
-func writeVTT(w http.ResponseWriter, data []byte) {
+
+// Native transcodes start at zero while sidecar timestamps refer to the source.
+var cueTimes = regexp.MustCompile(`(?m)^(?:[0-9]{2,6}:)?[0-9]{2}:[0-9]{2}\.[0-9]{3}[ \t]+-->[ \t]+(?:[0-9]{2,6}:)?[0-9]{2}:[0-9]{2}\.[0-9]{3}`)
+
+func shiftVTT(data []byte, shift int64) []byte {
+	if shift == 0 {
+		return data
+	}
+	adjust := func(value string) string {
+		var stamp int64
+		parts := strings.Split(value, ".")
+		for _, unit := range strings.Split(parts[0], ":") {
+			n, _ := strconv.ParseInt(unit, 10, 64)
+			stamp = stamp*60 + n
+		}
+		fraction, _ := strconv.ParseInt(parts[1], 10, 64)
+		stamp = max(0, stamp*1000+fraction+shift)
+		return fmt.Sprintf("%02d:%02d:%02d.%03d", stamp/3600000, stamp/60000%60, stamp/1000%60, stamp%1000)
+	}
+	return cueTimes.ReplaceAllFunc(data, func(line []byte) []byte {
+		pair := strings.Fields(string(line))
+		return []byte(adjust(pair[0]) + " --> " + adjust(pair[2]))
+	})
+}
+func writeVTT(w http.ResponseWriter, r *http.Request, data []byte) {
+	if q := r.URL.Query(); q.Has("shiftMs") {
+		delta, err := strconv.ParseInt(q.Get("shiftMs"), 10, 64)
+		if err != nil || delta > 60000 || delta < -31536000000 {
+			fail(w, 400, "字幕时间偏移无效")
+			return
+		}
+		data = shiftVTT(data, delta)
+	}
 	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
 	w.Write(data)
 }

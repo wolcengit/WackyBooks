@@ -430,3 +430,16 @@ body:has(.drawer[open]) { overflow: hidden; }
   .reader-tools .subtitle-delay input { width: 4rem; }
   .reader-tools:has(.subtitle-delay) .reader-status { order: 3; flex-direction: row; }
 }
+
+/* Keep touch targets usable without changing desktop toolbar density. */
+@media (pointer: coarse) {
+  .reader-tools :is(button, select), .top button, .drawer a, .account .menu button {
+    min-height: 44px;
+  }
+  .reader-tools button:has(svg:only-child), .top button:has(svg:only-child) {
+    min-width: 44px;
+  }
+  .reader-tools { max-height: 35dvh; overflow-y: auto; }
+  .reader-tools select { min-width: 0; }
+  .reader .video-reader { min-height: 0; }
+}

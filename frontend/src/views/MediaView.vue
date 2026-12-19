@@ -1,4 +1,7 @@
 <script setup>
+import OfflineSelection from '../components/OfflineSelection.vue';
+import { client } from '../platform/index.js';
+import { enqueue } from '../platform/download.js';
 import { videoFormats, imageFormats, videoLabel } from '../lib/media.js';
 import { computed, ref, watch } from 'vue';
 import { ChevronLeft, Film, Images, FolderClosed, Play, Search } from '@lucide/vue';
@@ -45,6 +48,8 @@ watch([catalogLoaded, catalog], () => {
   <main class="content videos" :class="{ photos }">
     <div class="page-heading">
       <h1>{{ label }}</h1>
+      <OfflineSelection v-if="client.capabilities >= 3" :items="catalog.books" />
+      <button v-if="client.capabilities && catalog.books.length" @click="enqueue(catalog.books)">下载本页</button>
       <form @submit.prevent="browse({ q:search.trim() })">
         <select :aria-label="label + '书库'" :value="library" @change="browse({ lib:$event.target.value, selected:'' })">
           <option value="">全部书库</option>

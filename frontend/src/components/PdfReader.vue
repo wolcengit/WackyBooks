@@ -3,7 +3,8 @@ import { ref, watch } from 'vue';
 import { LoaderCircle, RefreshCw } from '@lucide/vue';
 import { Button } from '@/components/ui/button';
 
-defineProps({ src: { type: String, required: true } });
+const props = defineProps({ src: { type: String, required: true }, initialPage: Number });
+const emit = defineEmits(['page']);
 const frame = ref(null);
 const attempt = ref(0);
 const loading = ref('正在启动 PDF 阅读器…');
@@ -22,7 +23,22 @@ watch(frame, (element, _, cleanup) => {
   if (!element) return;
   const timer = setTimeout(() => { slow.value = true; }, 12000);
   let passwordObserver;
-  let bus;
+  let bus, pdf, initialized = false;
+  function pageChanged({ pageNumber }) {
+    if (initialized && frame.value === element) emit('page', pageNumber - 1, pdf.pagesCount);
+  }
+  function restore() {
+    if (frame.value !== element) return;
+    if (props.initialPage != null) pdf.currentPageNumber = Math.min(pdf.pagesCount, props.initialPage + 1);
+    // A delayed initial layout (including the local PDF.js history) can
+    // emit page 1 even after documentinit. Do not turn it into a user edit.
+    const intended = pdf.currentPageNumber;
+    element.contentWindow.requestAnimationFrame(() => {
+      if (frame.value !== element) return;
+      if (pdf.currentPageNumber !== intended) pdf.currentPageNumber = intended;
+      initialized = true;
+    });
+  }
   function fail() {
     failed.value = true;
     loading.value = '';
@@ -48,6 +64,9 @@ watch(frame, (element, _, cleanup) => {
     if (frame.value !== element) return;
     loading.value = '正在读取 PDF…';
     bus = app.eventBus;
+    pdf = app.pdfViewer;
+    bus.on('documentinit', restore, { once: true });
+    bus.on('pagechanging', pageChanged);
     bus.on('documenterror', fail);
     bus.on('pagesinit', rendering, { once: true });
     bus.on('pagerendered', rendered);
@@ -64,6 +83,8 @@ watch(frame, (element, _, cleanup) => {
     clearTimeout(timer);
     passwordObserver?.disconnect();
     document.removeEventListener('webviewerloaded', connect);
+    bus?.off('documentinit', restore);
+    bus?.off('pagechanging', pageChanged);
     bus?.off('documenterror', fail);
     bus?.off('pagesinit', rendering);
     bus?.off('pagerendered', rendered);
@@ -74,7 +95,7 @@ watch(frame, (element, _, cleanup) => {
 <template>
   <div class="relative flex min-h-0 flex-1">
     <iframe v-if="!failed" :key="attempt" ref="frame" title="PDF 阅读器"
-      :src="'/vendor/pdfjs/web/viewer.html?file=' + encodeURIComponent(src)"></iframe>
+      :src="'/vendor/pdfjs/web/viewer.html?file=' + encodeURIComponent(src) + (initialPage == null ? '' : '#page=' + (initialPage + 1))"></iframe>
     <div v-if="failed" class="reader-message preview-placeholder" role="alert">
       <div>
         <p>PDF 打开失败，请检查网络或文件是否完整。</p>
@@ -84,6 +105,7 @@ watch(frame, (element, _, cleanup) => {
     <div v-else-if="loading" role="status" class="pdf-loading absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background text-sm text-muted-foreground">
       <LoaderCircle aria-hidden="true" class="size-7 text-primary motion-safe:animate-spin" />
       {{ loading }}
+      <p v-if="slow" class="px-5 text-center">如持续无法打开，请更新浏览器或 Android 系统 WebView，也可下载原文件。</p>
       <Button v-if="slow" variant="outline" size="sm" @click="retry"><RefreshCw />重新加载</Button>
     </div>
   </div>

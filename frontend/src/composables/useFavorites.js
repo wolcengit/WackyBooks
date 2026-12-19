@@ -1,6 +1,7 @@
+import { canDownload, enqueue } from '../platform/download.js';
 import { computed, ref, watch } from 'vue';
 
-export function useFavorites({ catalog, api, setCatalogFavorites, task, loadCatalog }, { page }, { loadSearch }, { dialog, dialogMode, dialogError, showDialog }, tracks) {
+export function useFavorites({ catalog, api, setCatalogFavorites, task, loadCatalog }, { page }, { loadSearch }, { dialog, dialogMode, dialogError, showDialog }, tracks, subscriptions) {
   const listName = ref(''), selectedBook = ref(null);
   const favoriteID = ref(null);
   const selectedLists = computed(() => selectedBook.value?.Kind ? tracks.data.value.lists : catalog.value.lists);
@@ -10,6 +11,10 @@ export function useFavorites({ catalog, api, setCatalogFavorites, task, loadCata
     const target = item?.Kind ? { track: item.ID } : { book: item && favoriteID.value };
     const result = await (await api('/api/list?delta=1', 'POST', { action, name, ...target })).json();
     name = result.name;
+    if(result.added && action==='toggle' && subscriptions.autoFavorite.value && item){
+      const file=item.Kind?item:item.formats?.find(f=>f.ID===target.book)||item;
+      if(canDownload(file))enqueue([{...item,...file}],{automatic:true});
+    }
     function update(previous, id) {
       const lists = Object.assign(Object.create(null), previous);
       if (action === 'delete') delete lists[name];

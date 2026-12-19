@@ -74,3 +74,18 @@ func TestPDFCacheScope(t *testing.T) {
 		}
 	}
 }
+
+func TestBookLink(t *testing.T) {
+	handler := Handler()
+	for _, id := range []string{"42", "0", "bad"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", "/open/book/"+id, nil))
+		if id == "42" {
+			if w.Code != 302 || w.Header().Get("Location") != "/#read/42" {
+				t.Fatal(w.Code, w.Header())
+			}
+		} else if w.Code != 404 {
+			t.Fatal(w.Code)
+		}
+	}
+}

@@ -110,7 +110,7 @@ func openStorage(dir string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
-	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS reading_recent ON reading(reader_id,opened_ms DESC,book_id);
+	if _, err = db.Exec(readerExtrasSchema + `CREATE INDEX IF NOT EXISTS reading_recent ON reading(reader_id,opened_ms DESC,book_id);
 CREATE INDEX IF NOT EXISTS books_active_title ON books(title,id) WHERE active=1;
 DROP INDEX IF EXISTS videos_title;
 DROP INDEX IF EXISTS videos_title_v2;
@@ -135,7 +135,7 @@ func initializeStorage(db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 22:
+	case 23:
 		return nil
 	case 4:
 		if _, err := tx.Exec(`ALTER TABLE settings ADD COLUMN books_per_page INTEGER NOT NULL DEFAULT 10`); err != nil {
@@ -281,10 +281,12 @@ func initializeStorage(db *sql.DB) error {
 		}
 		fallthrough
 	case 21:
-		if _, err := tx.Exec(directorySchema + "PRAGMA user_version=22"); err != nil {
+		if _, err := tx.Exec(directorySchema); err != nil {
 			return err
 		}
-		return tx.Commit()
+		fallthrough
+	case 22:
+		return upgradeProgress(tx)
 	case 0:
 		if _, err := tx.Exec(schema); err != nil {
 			return err
@@ -292,7 +294,7 @@ func initializeStorage(db *sql.DB) error {
 		if err := writeGlobalSettings(tx, State{}); err != nil {
 			return err
 		}
-		return tx.Commit()
+		return upgradeProgress(tx)
 	default:
 		return fmt.Errorf("不支持的数据库版本 %d", version)
 	}

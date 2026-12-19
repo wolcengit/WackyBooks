@@ -1,0 +1,497 @@
+package org.wackybooks.app
+
+import android.content.Context
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.*
+import java.net.URLConnection
+import java.security.MessageDigest
+
+class OfflineShelf(private val context: Context, val site: Site, val reader: String) {
+    private val directory: File
+    init {
+        require(reader.matches(Regex("[a-f0-9]{32}")))
+        val hash = MessageDigest.getInstance("SHA-256").digest(site.origin.toByteArray()).joinToString("") { "%02x".format(it) }
+        directory = File(context.filesDir,"offline/$hash/$reader")
+    }
+    val scope get()=directory.parentFile!!.name+"/"+reader+"/"
+    // Metadata, covers and imports stay private internally. Pin each download to
+    // its original volume so changing the destination never moves existing data.
+    private val settings=context.getSharedPreferences("offline-volumes",0)
+    private val volumes by lazy {
+        val roots=linkedMapOf("internal" to directory)
+        if(android.os.Build.VERSION.SDK_INT>=30){
+            val storage=context.getSystemService(android.os.storage.StorageManager::class.java)
+            for(root in context.getExternalFilesDirs(null).filterNotNull()){
+                val volume=storage.getStorageVolume(root) ?:continue
+                if(volume.state!=android.os.Environment.MEDIA_MOUNTED)continue
+                val key=if(volume.isPrimary)"primary" else volume.uuid ?:continue
+                roots[key]=File(root,"offline/$scope")
+            }
+        }
+        roots
+    }
+    val destination get()=settings.getString(scope+"default","internal") ?: "internal"
+    fun destinations()=JSONArray().apply {
+        for((key,root) in volumes){
+            val label=when(key){"internal"->"内部存储";"primary"->"共享存储的应用目录";else->"外置存储 · $key"}
+            put(JSONObject().put("id",key).put("label",label).put("free",available(root)))
+        }
+    }
+    fun selectVolume(id:String){require(id in volumes);settings.edit().putString(scope+"default",id).apply()}
+    private fun available(dir:File):Long=generateSequence(dir){it.parentFile}.firstOrNull{it.exists()}?.usableSpace ?:0
+    private fun location(key:String):File {
+        val volume=settings.getString(scope+key,"internal")
+        return volumes[volume] ?: File(directory,"unavailable")
+    }
+    fun bytes()=volumes.values.sumOf {dir->dir.walkTopDown().filter {it.isFile}.sumOf {it.length()}}
+    fun remaining()=volumes[destination]?.let(::available) ?:0L
+    fun importSpace()=context.filesDir.usableSpace
+    fun file(key:String):File?=if(valid(key) && metadata(key).isFile && content(key).isFile) content(key) else null
+    fun subtitle(key:String,index:Int?=null)=if(index==null)File(directory,"$key.vtt") else File(directory,"$key.subs/$index.vtt")
+    fun cover(key:String)=File(directory,"$key.cover")
+    fun entry(key:String):JSONObject?=file(key)?.let { runCatching {JSONObject(metadata(key).readText())}.getOrNull() }
+    var encrypted:Boolean
+        get()=settings.getBoolean(scope+"encrypted",false)
+        set(value){settings.edit().putBoolean(scope+"encrypted",value).apply()}
+    fun size(key:String)=requireNotNull(entry(key)).getLong("bytes")
+    fun open(key:String,start:Long=0):InputStream = synchronized(DownloadService.lock){
+        val meta=requireNotNull(entry(key));val file=content(key)
+        if(meta.has("vault"))OfflineVault.stream(file,scope+key+meta.getString("vault"),meta.getLong("bytes"),start)
+        else file.inputStream().apply {channel.position(start)}
+    }
+    fun partial(key:String)=File(if(encrypted) directory else location(key),"$key.partial")
+    fun discardPartial(key:String) {
+        if(!valid(key))return
+        for(dir in setOf(directory,location(key))){File(dir,"$key.partial").delete();File(dir,"$key.sealed").delete()}
+        if(!metadata(key).exists())settings.edit().remove(scope+key).apply()
+        for(ext in listOf("version","arttmp","subtmp","checkpoint","parts","sealed")) File(directory,"$key.$ext").delete()
+        File(directory,"$key.subparts").deleteRecursively()
+        File(directory,"$key.imageparts").deleteRecursively()
+        if(!metadata(key).isFile)File(directory,"$key.images").deleteRecursively()
+    }
+    private fun valid(key:String) = key.matches(Regex("(track|book|local)-[0-9]+"))
+    private fun metadata(key:String) = File(directory,"$key.json")
+    private fun content(key:String):File {
+        val alt=runCatching {JSONObject(metadata(key).readText()).optBoolean("alternate")}.getOrDefault(false)
+        return File(location(key),if(alt)"$key.alt" else "$key.data")
+    }
+    private fun digest(input:InputStream,progress:()->Unit={}):String {
+        val hash=MessageDigest.getInstance("SHA-256")
+        val buffer=ByteArray(256*1024)
+        input.use {
+            var blocks=0
+            while(true){
+                val count=it.read(buffer)
+                if(count<0)break
+                hash.update(buffer,0,count)
+                if(++blocks%16==0)progress()
+            }
+        }
+        return hash.digest().joinToString(""){"%02x".format(it)}
+    }
+    fun verify(key:String):String {
+        val meta=entry(key) ?:return "missing"
+        val file=requireNotNull(file(key))
+        if(!meta.has("vault") && file.length()!=meta.getLong("bytes"))return "damaged"
+        if(!meta.has("sha256") && !meta.has("vault"))return "legacy"
+        val actual=digest(open(key))
+        return if(!meta.has("sha256") || actual==meta.getString("sha256"))"ok" else "damaged"
+    }
+    // Keep the active file and its metadata intact until the replacement is complete.
+    fun encryptExisting(key:String,active:()->Boolean) {
+        val meta=requireNotNull(entry(key))
+        if(meta.has("vault"))return
+        val old=requireNotNull(file(key))
+        check(old.length()==meta.getLong("bytes") && active())
+        val prepared=prepare(key,old,meta,true){check(active())}
+        try {
+            synchronized(DownloadService.lock){
+                check(active() && file(key)==old)
+                val latest=requireNotNull(entry(key))
+                check(!latest.has("vault"))
+                latest.put("sha256",meta.getString("sha256")).put("vault",meta.getString("vault"))
+                publish(key,prepared,latest)
+            }
+        } finally {prepared.delete()}
+    }
+    private fun prepare(key:String,tmp:File,meta:JSONObject,seal:Boolean,progress:()->Unit={}):File {
+        val actual=digest(tmp.inputStream(),progress)
+        check(!meta.has("sha256") || meta.getString("sha256")==actual)
+        meta.put("bytes",tmp.length()).put("sha256",actual)
+        if(!seal)return tmp
+        val volume=location(key);require(volume.usableSpace>tmp.length()+32L*1024*1024)
+        val sealed=File(volume,"$key.sealed")
+        val id=java.util.UUID.randomUUID().toString();meta.put("vault",id)
+        try { OfflineVault.seal(tmp,sealed,scope+key+id,progress);return sealed }
+        catch(e:Exception){sealed.delete();throw e}
+    }
+    // Switch metadata only after the complete replacement is durable. A failed write leaves the old slot readable.
+    private fun publish(key:String,prepared:File,meta:JSONObject) {
+        val old=content(key);val alternate=old.isFile && old.extension=="data"
+        val dest=File(location(key),if(alternate)"$key.alt" else "$key.data")
+        check(prepared.renameTo(dest))
+        try {writeMetadata(key,meta.put("alternate",alternate))}catch(e:Exception){dest.delete();throw e}
+        if(old!=dest)old.delete()
+    }
+    fun list():JSONArray {
+        val result=JSONArray()
+        directory.listFiles()?.filter { it.extension=="json" && valid(it.nameWithoutExtension) }?.forEach {
+            runCatching { if (content(it.nameWithoutExtension).exists()) result.put(JSONObject(it.readText())) }
+        }
+        return result
+    }
+    fun clear(keepLocal:Boolean=false) = synchronized(DownloadService.lock) {
+        for(dir in volumes.values)if(dir!=directory)dir.deleteRecursively()
+        val edit=settings.edit();settings.all.keys.filter{it.startsWith(scope)}.forEach{edit.remove(it)};edit.apply()
+        if (!keepLocal) directory.deleteRecursively()
+        else directory.listFiles()?.filterNot { it.name.startsWith("local-") }?.forEach { it.deleteRecursively() }
+    }
+    fun remove(key:String):Unit=synchronized(DownloadService.lock) {
+        if (!valid(key)) return
+        metadata(key).delete()
+        File(location(key),"$key.data").delete();File(location(key),"$key.alt").delete()
+        cover(key).delete()
+        discardPartial(key)
+        File(directory,"$key.version").delete()
+        File(directory,"$key.vtt").delete()
+        File(directory,"$key.subs").deleteRecursively()
+        File(directory,"$key.images").deleteRecursively()
+    }
+    fun update(key:String,record:JSONObject):Unit=synchronized(DownloadService.lock) {
+        if (!valid(key) || !metadata(key).exists()) return
+        val meta=JSONObject(metadata(key).readText())
+        if (meta.getJSONObject("record").getString("ContentVersion")!=record.getString("ContentVersion")) {
+            // An available new version is not a revocation. Keep the offline copy until replacement succeeds.
+            if(!meta.optBoolean("outdated"))writeMetadata(key,meta.put("outdated",true))
+            return
+        }
+        meta.remove("outdated")
+        if (record.getLong("Revision") >= meta.getJSONObject("record").getLong("Revision"))
+            writeMetadata(key,meta.put("record",record))
+    }
+    private fun writeMetadata(key:String, meta:JSONObject) {
+        val tmp=File.createTempFile("meta",".part",directory)
+        try {
+            tmp.outputStream().use { out -> out.write(meta.toString().toByteArray()); out.fd.sync() }
+            check(tmp.renameTo(metadata(key)))
+        } finally { tmp.delete() }
+    }
+    // Imported documents have no server id. Their positions stay on this device.
+    fun importDocument(uri:android.net.Uri,title:String,format:String) {
+        require(uri.scheme=="content" && format in listOf("pdf","epub","txt","csv","md","cbz","mobi","fb2"))
+        val id=System.currentTimeMillis();val key="local-$id"
+        directory.mkdirs()
+        val tmp=partial(key)
+        try {
+            val limit=minOf(importSpace()-32L*1024*1024,if(format in listOf("txt","md","csv")) 16L shl 20 else 512L shl 20)
+            requireNotNull(context.contentResolver.openInputStream(uri)).use {input->
+                tmp.outputStream().use {out->
+                    val buf=ByteArray(65536);var size=0L
+                    while(true){val n=input.read(buf);if(n<0)break;size+=n;require(size<=limit);out.write(buf,0,n)}
+                    require(size>0);out.fd.sync()
+                }
+            }
+            val prefs=context.getSharedPreferences("sites",0)
+            synchronized(DownloadService.lock) {
+                check(prefs.getString("reader",null)==reader && prefs.getString("origin",null)==site.origin)
+                finishImport(id,title,format)
+            }
+        } finally {tmp.delete()}
+    }
+    internal fun finishImport(id:Long,title:String,format:String){
+        val key="local-$id";val tmp=partial(key)
+        check(!content(key).exists() && !metadata(key).exists())
+        val record=JSONObject().put("Position",0).put("Revision",0).put("ContentVersion",key)
+        val data=JSONObject().put("id",id).put("kind","local").put("format",format).put("title",title).put("key",key)
+            .put("reader",reader).put("record",record).put("saved",id).put("bytes",tmp.length())
+        val prepared=prepare(key,tmp,data,encrypted)
+        try {publish(key,prepared,data)}finally{prepared.delete();tmp.delete()}
+    }
+    // Match bytes, never just a title. Preserve the imported original as a separate copy.
+    fun associate(key:String,id:Long):JSONObject {
+        require(key.startsWith("local-") && id>0)
+        val local=requireNotNull(entry(key));val length=size(key)
+        val cookie=requireNotNull(site.cookie())
+        require(site.json("/api/session",cookie=cookie).optString("readerKey")==reader)
+        val record=site.json("/api/progress?kind=book&id=$id",cookie=cookie)
+        val c=site.connect("/api/book/$id/download",cookie)
+        try {
+            c.setRequestProperty("Accept-Encoding","identity")
+            require(c.responseCode==200 && c.contentLengthLong==length)
+            c.inputStream.buffered().use { remote->open(key).buffered().use { localStream->
+                val a=ByteArray(65536);val b=ByteArray(65536)
+                while(true){val n=remote.read(a);if(n<0)break;java.io.DataInputStream(localStream).readFully(b,0,n)
+                    for(i in 0 until n)require(a[i]==b[i])}
+                require(localStream.read()==-1)
+            }}
+        } finally {c.disconnect()}
+        val target="book-$id"
+        val request=JSONObject().put("kind","book").put("id",id).put("title",local.getString("title")).put("format",local.getString("format"))
+        if(file(target)==null || entry(target)?.optJSONObject("record")?.optString("ContentVersion")!=record.getString("ContentVersion"))download(request){_,_->}
+        update(target,record)
+        val result=requireNotNull(entry(target))
+        require(result.getJSONObject("record").getString("ContentVersion")==record.getString("ContentVersion"))
+        return result
+    }
+    // Older shelf entries lack the original request. Retain the output format for compatible copies.
+    fun request(meta:JSONObject):JSONObject? {
+        if(meta.optString("kind")=="local")return null
+        return meta.optJSONObject("source")?.apply {remove("automatic")} ?: JSONObject().apply {
+            for(field in listOf("id","kind","title","artist","album","image","order","format")) put(field,meta.opt(field))
+            val video=meta.optBoolean("media") && meta.optString("kind")=="book"
+            put("video",video)
+            put("convert",video || meta.optString("kind")=="track" && meta.optString("format")=="mp3")
+        }
+    }
+    fun download(d:JSONObject, progress:(Long,Long)->Unit) {
+        val kind=d.getString("kind")
+        val id=d.getLong("id")
+        val key="$kind-$id"
+        require(valid(key) && kind in listOf("book","track"))
+        val cookie=requireNotNull(site.cookie())
+        check(reader==site.json("/api/session",cookie=cookie).optString("readerKey"))
+        val record=site.json("/api/progress?kind=$kind&id=$id",cookie=cookie)
+        val choices=runCatching {site.json("/api/offline/item?kind=$kind&id=$id",cookie=cookie)}.getOrNull()
+        val format=d.getString("format")
+        val video=d.optBoolean("video") || format in listOf("mp4","webm")
+        val convert=d.optBoolean("convert") || d.optBoolean("cue")
+        val output=when { convert && kind=="track" -> "mp3"; convert && video -> "mp4"; else -> format }
+        val path=when {
+            kind=="track" -> "/api/audio/file?id=$id" + if(convert) "&compat=mp3&start=0" else ""
+            video -> "/api/book/$id/file" + if(convert) buildString {
+                append("?compat=1&start=0")
+                for(field in listOf("tone","audio","bitmap","delay")){
+                    val value=d.optString(field)
+                    if(value.isNotBlank())append("&$field="+android.net.Uri.encode(value))
+                }
+            } else ""
+            format=="chm" -> "/api/book/$id/manifest"
+            else -> "/api/book/$id/file?preview=1&page=0"
+        }
+        directory.mkdirs()
+        val volume=synchronized(DownloadService.lock){
+            val chosen=settings.getString(scope+key,null) ?: if(metadata(key).exists() || File(directory,"$key.partial").exists())"internal" else destination
+            val root=volumes[chosen] ?:throw IOException("Storage unavailable")
+            check(root.isDirectory || root.mkdirs())
+            check(settings.edit().putString(scope+key,chosen).commit());root
+        }
+        val seal=encrypted
+        val tmp=File(if(seal)directory else volume,"$key.partial")
+        if(volume!=directory)File(if(seal)volume else directory,"$key.partial").delete()
+        val stamp=File(directory,"$key.version")
+        val version=record.getString("ContentVersion")+path
+        val same=stamp.exists() && stamp.readText()==version
+        val checkpoint=File(directory,"$key.parts")
+        val saved=if(same && tmp.exists())runCatching {JSONObject(checkpoint.readText())}.getOrNull() else null
+        val resume=saved!=null || !convert && format !in listOf("chm","txt","md","csv") && same
+        if(!resume) {checkpoint.delete();tmp.delete()}
+        stamp.writeText(version)
+        val meta=JSONObject().put("id",id).put("key",key).put("format",output).put("kind",kind)
+            .put("favorite",choices?.optBoolean("favorite") ?: d.optBoolean("favorite")).put("tags",choices?.optJSONArray("tags") ?: d.optJSONArray("tags") ?: JSONArray())
+            .put("marks",choices?.optJSONArray("marks") ?: JSONArray())
+            .put("source",JSONObject(d.toString()).apply { for(k in listOf("state","error","attempt","after","speed","done","size","created"))remove(k) })
+            .put("reader",reader).put("title",d.getString("title")).put("record",record)
+            .put("media",kind=="track" || video).put("image",d.optBoolean("image"))
+            .put("artist",d.optString("artist")).put("album",d.optString("album"))
+            .put("order",d.optInt("order")).put("saved",System.currentTimeMillis())
+        val offsets=saved?.getJSONArray("offsets") ?: JSONArray().put(0)
+        if(saved!=null){
+            RandomAccessFile(tmp,"rw").use {f->val n=offsets.getLong(offsets.length()-1);require(n<=f.length());f.setLength(n)}
+            meta.put("encoding",saved.optString("encoding"))
+        }else checkpoint.delete()
+        fun checkpoint(pages:Int){
+            val count=offsets.length()-1
+            val total=meta.optJSONArray("titles")?.length() ?: pages
+            if(count>16 && count!=total && count%minOf(128,1+count/16)!=0)return
+            RandomAccessFile(tmp,"rw").use { it.fd.sync() }
+            val data=JSONObject().put("pages",pages).put("offsets",offsets).put("encoding",meta.optString("encoding")).put("titles",meta.optJSONArray("titles"))
+            val pending=File(directory,"$key.checkpoint")
+            pending.writeText(data.toString());check(pending.renameTo(checkpoint))
+        }
+        fun transfer(url:String,append:Boolean,part:Int):Int {
+            val start=if(append) tmp.length() else 0L
+            val c=site.connect(url,cookie)
+            try {
+                c.setRequestProperty("Accept-Encoding","identity")
+                if(start>0 && part==0) c.setRequestProperty("Range","bytes=$start-")
+                val status=c.responseCode
+                if(status==416 && start>0) {tmp.delete();c.disconnect();return transfer(url,false,part)}
+                if(status!=200 && status!=206) throw ResponseError(status)
+                if(status==206) check(c.getHeaderField("Content-Range")?.startsWith("bytes $start-")==true)
+                val keep=status==206 || part>0
+                val length=c.contentLengthLong
+                val size=if(length<0) -1L else length+if(keep)start else 0L
+                require(length<0 || length<tmp.parentFile!!.usableSpace-32*1024*1024)
+                val count=c.getHeaderFieldInt("X-Text-Pages",1)
+                require(count in 1..100000)
+                c.getHeaderField("X-Text-Encoding")?.let { meta.put("encoding",it) }
+                c.inputStream.use { input -> FileOutputStream(tmp,keep).use { out ->
+                    val buf=ByteArray(65536);var done=if(keep)start else 0L
+                    while(true) {
+                        val n=input.read(buf);if(n<0) break
+                        if(done/1048576!=(done+n)/1048576) check(tmp.parentFile!!.usableSpace>32*1024*1024)
+                        out.write(buf,0,n);done+=n
+                        progress(done,if(count>1 || format=="chm") -1 else size)
+                    }
+                    if(size>=0 && done!=size) throw EOFException()
+                    if(count==1 && format!="chm") out.fd.sync()
+                } }
+                offsets.put(tmp.length())
+                return count
+            } finally { c.disconnect() }
+        }
+        val pages=saved?.getInt("pages") ?: transfer(path,resume,0)
+        if(format=="chm") {
+            val titles=saved?.getJSONArray("titles") ?: JSONArray(tmp.readText());require(titles.length() in 1..5000)
+            meta.put("titles",titles)
+            if(saved==null){tmp.delete();offsets.remove(1)}
+            for(i in (offsets.length()-1) until titles.length()) {transfer("/api/book/$id/chapter?index=$i",i>0,i+1);checkpoint(pages)}
+            meta.put("offsets",offsets)
+        } else if(pages>1) {
+            checkpoint(pages)
+            for(i in (offsets.length()-1) until pages) {transfer(path.substringBeforeLast('=')+"=$i",true,i);checkpoint(pages)}
+            meta.put("offsets",offsets)
+        }
+        fun extra(url:String,dest:File,max:Long):Boolean {
+            val c=site.connect(url,cookie)
+            try {
+                if(c.responseCode!=200) return false
+                c.inputStream.use { input -> dest.outputStream().use { out ->
+                    val bytes=ByteArray(32768);var total=0L
+                    while(true) { val n=input.read(bytes); if(n<0) break; total+=n; require(total<=max); out.write(bytes,0,n) }
+                } }
+                return dest.length()>0
+            } finally { c.disconnect() }
+        }
+        if(format=="chm") {
+            val images=File(directory,"$key.imageparts").apply {deleteRecursively();mkdirs()}
+            val refs=mutableSetOf<String>()
+            val pattern=Regex("/api/book/$id/resource[?]index=([0-9]+)")
+            RandomAccessFile(tmp,"r").use {input->
+                for(i in 0 until offsets.length()-1) {
+                    val size=offsets.getLong(i+1)-offsets.getLong(i);require(size in 0..(32L shl 20))
+                    val data=ByteArray(size.toInt());input.readFully(data)
+                    pattern.findAll(data.toString(Charsets.UTF_8)).forEach {refs.add(it.groupValues[1])}
+                }
+            }
+            for(index in refs) {
+                progress(tmp.length(),-1)
+                check(directory.usableSpace>64L*1024*1024)
+                val dest=File(images,index)
+                if(!extra("/api/book/$id/resource?index=$index",dest,32L shl 20)) dest.delete()
+            }
+        }
+        val coverURL=if(kind=="track") "/api/audio/cover?id=$id" else "/api/book/$id/cover"
+        val coverPart=File(directory,"$key.arttmp")
+        val art=runCatching {extra(coverURL,coverPart,8L shl 20)}.getOrDefault(false)
+        val sub=d.optString("subtitle")
+        val subPart=File(directory,"$key.subtmp")
+        val shift=(d.optDouble("delay",0.0)*1000).toLong().coerceIn(-60000,60000)
+        val subtitle=video && sub.isNotBlank() && extra("/api/book/$id/subtitle?track="+android.net.Uri.encode(sub)+"&shiftMs=$shift",subPart,16L shl 20)
+        check(!video || sub.isBlank() || subtitle)
+        val tracks=JSONArray();val tempSubs=File(directory,"$key.subparts");tempSubs.deleteRecursively()
+        val choicesSub=d.optJSONArray("subtitles")
+        if(video && choicesSub!=null){
+            tempSubs.mkdirs()
+            for(i in 0 until minOf(12,choicesSub.length())) {
+                val track=choicesSub.optJSONObject(i) ?:continue
+                val ident=track.optString("id")
+                if(ident.isBlank() || (ident==sub && subtitle))continue
+                val dest=File(tempSubs,"$i.vtt")
+                progress(tmp.length(),-1)
+                if(runCatching {extra("/api/book/$id/subtitle?track="+android.net.Uri.encode(ident),dest,8L shl 20)}.getOrDefault(false)){
+                    tracks.put(JSONObject().put("index",i).put("label",track.optString("label").ifBlank {"字幕 "+(i+1)}))
+                }else dest.delete()
+            }
+        }
+        check(tmp.length()>0 && cookie==site.cookie())
+        val latest=site.json("/api/progress?kind=$kind&id=$id",cookie=cookie)
+        check(latest.getString("ContentVersion")==record.getString("ContentVersion"))
+        val prepared=prepare(key,tmp,meta,seal){progress(tmp.length(),-1)}
+        try { synchronized(DownloadService.lock) {
+            progress(tmp.length(),tmp.length())
+            check(cookie==site.cookie() && volume==location(key) && seal==encrypted)
+            meta.put("record",latest).put("cover",art).put("subtitle",subtitle)
+            if(tempSubs.isDirectory)meta.put("subtitles",tracks)
+            publish(key,prepared,meta);tmp.delete();stamp.delete();checkpoint.delete()
+            val images=File(directory,"$key.images");images.deleteRecursively()
+            if(format=="chm")File(directory,"$key.imageparts").renameTo(images)
+            cover(key).delete()
+            val subFile=File(directory,"$key.vtt");subFile.delete()
+            val subs=File(directory,"$key.subs");subs.deleteRecursively()
+            if(tempSubs.isDirectory)tempSubs.renameTo(subs)
+            if(art)coverPart.renameTo(cover(key))
+            if(subtitle)subPart.renameTo(subFile)
+            coverPart.delete();subPart.delete()
+        }} finally {if(prepared!=tmp)prepared.delete()}
+    }
+
+    // Serve only bundled reader assets and this reader's private downloads.
+    // Network requests never fall through to the online origin in this mode.
+    fun response(req:WebResourceRequest):WebResourceResponse {
+        val path=req.url.path.orEmpty().removePrefix("/")
+        val empty=WebResourceResponse("text/plain","UTF-8",404,"Not Found",emptyMap(),ByteArrayInputStream(byteArrayOf()))
+        if (!site.owns(req.url) || ".." in path || req.method!="GET") return empty
+        return runCatching {
+            if(path.matches(Regex("api/book/[0-9]+/resource"))) {
+                val key="book-"+path.split('/')[2]
+                val index=req.url.getQueryParameter("index")?.toIntOrNull() ?: return empty
+                if(entry(key)?.optString("format")!="chm") return empty
+                val input=File(directory,"$key.images/$index").inputStream().buffered()
+                return WebResourceResponse(URLConnection.guessContentTypeFromStream(input) ?: "application/octet-stream",null,input)
+            }
+            if (path.startsWith("art/") || path.startsWith("sub/")) {
+                val key=path.substringAfter('/')
+                if(!valid(key)) return empty
+                val art=path.startsWith("art/")
+                WebResourceResponse(if(art) "image/jpeg" else "text/vtt",null,FileInputStream(if(art)cover(key) else {
+                    val index=req.url.getQueryParameter("index")?.toIntOrNull()
+                    subtitle(key,index)
+                }))
+            } else if (path.startsWith("local/")) {
+                val key=path.removePrefix("local/")
+                if (!valid(key)) return empty
+                val meta=JSONObject(metadata(key).readText())
+                val mime=URLConnection.guessContentTypeFromName("item."+meta.getString("format")) ?: "application/octet-stream"
+                val size=meta.getLong("bytes")
+                val part=req.url.getQueryParameter("part")?.toIntOrNull()
+                val offsets=meta.optJSONArray("offsets")
+                if(part!=null && offsets!=null) {
+                    val start=offsets.getLong(part);val n=offsets.getLong(part+1)-start
+                    require(n in 0..(32L shl 20))
+                    val bytes=ByteArray(n.toInt());DataInputStream(open(key,start)).use {it.readFully(bytes)}
+                    return WebResourceResponse("text/plain","UTF-8",ByteArrayInputStream(bytes))
+                }
+                val range=req.requestHeaders.entries.find { it.key.equals("Range",true) }?.value
+                val start=range?.substringAfter("bytes=")?.substringBefore('-')?.toLongOrNull() ?: 0L
+                val end=range?.substringAfter('-')?.toLongOrNull()?.coerceAtMost(size-1) ?: size-1
+                if (start !in 0..end) return empty
+                val input=open(key,start)
+                val headers=mutableMapOf("Accept-Ranges" to "bytes","Content-Length" to (end-start+1).toString(),"Cache-Control" to "no-store")
+                if (range!=null) headers["Content-Range"]="bytes $start-$end/$size"
+                val bounded=object:FilterInputStream(input) {
+                    var left=end-start+1
+                    override fun read(bytes:ByteArray,off:Int,len:Int):Int {
+                        if (left<=0) return -1
+                        val n=super.read(bytes,off,minOf(left,len.toLong()).toInt())
+                        if (n>0) left-=n
+                        return n
+                    }
+                    override fun read():Int = if (left-- > 0) super.read() else -1
+                }
+                WebResourceResponse(mime,null,if (range==null) 200 else 206,if (range==null) "OK" else "Partial Content",headers,bounded)
+            } else {
+                if (!path.startsWith("vendor/") && path !in listOf("offline.html","documents.js","readingTools.js","offline.js","prose-reader.js")) return empty
+                val mime=when(path.substringAfterLast('.')) {
+                    "mjs","js" -> "text/javascript"
+                    "wasm" -> "application/wasm"
+                    else -> URLConnection.guessContentTypeFromName(path) ?: "application/octet-stream"
+                }
+                WebResourceResponse(mime,"UTF-8",context.assets.open(path))
+            }
+        }.getOrDefault(empty)
+    }
+}

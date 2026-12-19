@@ -1,3 +1,4 @@
+import "../../readers/pdf-compat.js";
 /**
  * @licstart The following is the entire license notice for the
  * JavaScript code in this page
@@ -1708,8 +1709,9 @@ function setLayerDimensions(div, viewport, mustFlip = false, mustRotate = true) 
     const {
       style
     } = div;
-    const widthStr = `round(down, var(--total-scale-factor) * ${pageWidth}px, var(--scale-round-x))`,
-      heightStr = `round(down, var(--total-scale-factor) * ${pageHeight}px, var(--scale-round-y))`;
+    const roundSize = CSS.supports("width", "round(down, 10px, 1px)");
+    const widthStr = !roundSize ? `calc(var(--total-scale-factor) * ${pageWidth}px)` : `round(down, var(--total-scale-factor) * ${pageWidth}px, var(--scale-round-x))`,
+      heightStr = !roundSize ? `calc(var(--total-scale-factor) * ${pageHeight}px)` : `round(down, var(--total-scale-factor) * ${pageHeight}px, var(--scale-round-y))`;
     if (!mustFlip || viewport.rotation % 180 === 0) {
       style.width = widthStr;
       style.height = heightStr;

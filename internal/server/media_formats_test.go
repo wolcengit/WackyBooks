@@ -53,7 +53,7 @@ INSERT INTO libraries(id,public_key,name,directory,kind,formats,sequence) VALUES
 INSERT INTO readers(id,public_key) VALUES (10,'r');
 INSERT INTO audio_tracks(id,library_id,path,stamp,kind,title,artist,album,genre,folder,disc,track,sort_key,search_text,modified,cover,artwork)
  VALUES (20,1,'a.mp3','stamp','music','a','','','','',0,0,'','',0,'','');
-INSERT INTO audio_playback VALUES(10,20,11.5,60,0);
+INSERT INTO audio_playback(reader_id,track_id,position,duration,updated) VALUES(10,20,11.5,60,0);
 PRAGMA user_version=18;`)
 	db.Close()
 	if err != nil {

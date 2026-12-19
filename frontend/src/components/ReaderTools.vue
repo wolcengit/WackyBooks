@@ -1,0 +1,250 @@
+<script setup>
+import { fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange,selectionOffset,searchSections,notesText,saveText,readAloud } from '../lib/readingTools.js';
+import { clock } from '../composables/useAudio.js';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { Bookmark, Share2 } from '@lucide/vue';
+import { client, listen, send } from '../platform/index.js';
+import { useAppContext } from '../context.js';
+import { videoFormats, imageFormats } from '../lib/media.js';
+const { session, reader, audio } = useAppContext();
+const { item } = defineProps({ item: Object });
+const canSpeak=!!window.speechSynthesis;
+const reading = !videoFormats.includes(item.Format) && !imageFormats.includes(item.Format);
+const videoHistory=ref(null);
+const dialog = ref(null), marks = ref([]), quote = ref(''), note = ref(''), query = ref(''), error = ref(''), color = ref('gold');
+const colors = { gold: '#ead15f80', mint: '#61bf9680', rose: '#e894a080' };
+const api = '/api/annotations?id=' + item.ID;
+const owner = session.identity.value || {};
+const storageKey = 'wackybooks:shelf:' + owner.readerKey + ':book-' + item.ID;
+const line = ref(Number(localStorage.getItem('wb-line')) || 0);
+const font = ref(localStorage.getItem('wb-font') || '');
+function documents() {
+  const docs = [document];
+  for (const doc of docs) for (const frame of doc.querySelectorAll('.reader iframe, body iframe')) {
+    try { if (frame.contentDocument && !docs.includes(frame.contentDocument)) docs.push(frame.contentDocument); } catch {}
+  }
+  return docs;
+}
+const gestures = new AbortController();
+const installed = new WeakSet();
+const paper=ref(localStorage.getItem('wb-paper')||'auto'),margin=ref(Number(localStorage.getItem('wb-margin'))||0),gesture=ref(localStorage.getItem('wb-turn')||'swipe');
+watch([paper,margin,gesture],()=>{
+  localStorage.setItem('wb-paper',paper.value);localStorage.setItem('wb-margin',margin.value);localStorage.setItem('wb-turn',gesture.value);decorate();
+});
+function gesturesFor(doc) {
+  const root=doc===document?doc.querySelector('.reader'):doc;
+  if (!root || installed.has(root) || !reading || item.Format==='pdf')return;
+  installed.add(root);
+  touchPaging(root,gestures.signal,turn,!reader.paginatedBook.value && (!!client.capabilities || localStorage.getItem('wb-turn')==='swipe'));
+}
+function decorate() {
+  const mark = reader.mark();
+  for (const doc of documents()) {
+    gesturesFor(doc);
+    const root = doc === document ? doc.querySelector('.markdown-reader,.config-reader') : doc.querySelector('.textLayer') ? doc.querySelector('#viewer') : doc.body;
+    const win = doc.defaultView;
+    if (!root || !win || !doc.head) continue;
+    let style = doc.getElementById('wb-reading-style');
+    if (!style) { style = doc.createElement('style'); style.id = 'wb-reading-style'; doc.head?.append(style); }
+    const target = doc === document ? '.markdown-reader,.config-reader' : 'body';
+    const rules = item.Format === 'pdf' ? '' : `:is(${target}) :is(p,pre,li,blockquote),:is(${target}){${line.value ? 'line-height:'+line.value+' !important;' : ''}${fontStyle(doc,font.value)}}`;
+    style.textContent = rules + (item.Format==='pdf'?'':paperStyle(target,paper.value,margin.value)) + Object.entries(colors).map(([k,c]) => `::highlight(wb-${k}){background:${c}}`).join('');
+    if (!win.CSS?.highlights || !win.Highlight) continue;
+    const highlights = Object.fromEntries(Object.keys(colors).map(k => [k,new win.Highlight()]));
+    for (const m of marks.value) {
+      if (!m.Quote || !mark || m.ContentVersion !== mark?.ContentVersion || m.Position !== mark.Position || !Object.hasOwn(colors,m.Color)) continue;
+      const range=textRange(root,m.Quote,m.Offset);
+      if(range)highlights[m.Color].add(range);
+    }
+    for (const [key,value] of Object.entries(highlights)) win.CSS.highlights.set('wb-'+key,value);
+  }
+}
+function cache() {
+  try { localStorage.setItem(storageKey, JSON.stringify({ ...JSON.parse(localStorage.getItem(storageKey) || '{}'), marks:marks.value })); } catch {}
+}
+async function load() {
+  if (!reading || !owner?.readerExtras || !session.sync.supported()) return;
+  try {
+    const data = await (await session.api(api)).json();
+    if (owner !== session.identity.value) return;
+    marks.value = data.map(m => ({...m, ID:item.ID}));cache();decorate();
+  } catch (e) { error.value = e.message; }
+}
+const conflictNote=ref(null), editing=ref(null), filter=ref(''), history=ref([]), hits=ref([]), busy=ref(false), speed=ref(1);
+const visible=computed(()=>marks.value.filter(m=>[m.Note,m.Quote].join(' ').toLowerCase().includes(filter.value.toLowerCase())));
+const nativeSend=()=>client.capabilities>=3?send:null;
+let offset=0,search,scrollTimer;
+const auto=ref(false);
+function scroll(){
+  clearInterval(scrollTimer);auto.value=!auto.value;
+  if(!auto.value)return;
+  dialog.value.close();
+  scrollTimer=setInterval(()=>{
+    if(document.hidden || dialog.value?.open)return;
+    const el=reader.textReader.value||reader.chmReader.value;
+    if(el){
+      if(el.scrollTop+el.clientHeight<el.scrollHeight-1)el.scrollBy(0,Math.round(speed.value*2));
+      else if(reader.pageCount.value && !reader.previewBusy.value && reader.position.value+1<reader.pageCount.value)reader.setPage(reader.position.value+1);
+      else if(!reader.previewBusy.value){clearInterval(scrollTimer);auto.value=false;}
+    }
+    else turn(true);
+  },reader.textReader.value||reader.chmReader.value?100:Math.round(18000/speed.value));
+}
+const custom=ref(localStorage.getItem('wb-custom-font')),picker=ref(null);
+const background=ref(localStorage.getItem('wb-bg')||'#f5ebd5'),ink=ref(localStorage.getItem('wb-ink')||'#372c20');
+watch([background,ink],()=>{localStorage.setItem('wb-bg',background.value);localStorage.setItem('wb-ink',ink.value);decorate();});
+async function typeface(event){
+  try{
+    if(event){const file=event.target.files[0];event.target.value='';if(!file)return;await importFont(file);}
+    else await forgetFont();
+    custom.value=localStorage.getItem('wb-custom-font');font.value=localStorage.getItem('wb-font')||'';decorate();
+  }catch(e){error.value='无法设置字体。'+e.message;}
+}
+function continuous(){
+  const source=reader.sections();if(!source)return;
+  const start=item.Format==='txt' && source.frame?0:reader.position.value;
+  audio.pause();dialog.value.close();
+  narrate(source,start,reader.setPage,nativeSend(),speed.value,message=>session.notice.value=message);
+}
+function speak(){
+  stopNarration(nativeSend());
+  const docs=documents();
+  const content=quote.value || reader.textReader.value?.innerText || reader.chmReader.value?.innerText || docs.slice(1).map(d=>d.body?.innerText).filter(Boolean).join(' ');
+  if(!content){error.value='请先选择要朗读的文字';return;}
+  audio.pause();readAloud(content,nativeSend(),speed.value);dialog.value.close();
+}
+function exportMarks(ext){saveText((item.Title||'书签')+'.'+ext,notesText(item.Title,visible.value,ext==='md'),nativeSend());}
+async function loadHistory(){
+  try {history.value=await (await session.api('/api/progress?kind=book&history=1&id='+item.ID)).json();if(!history.value.length)error.value='尚无历史进度';}
+  catch(e){error.value=e.message;}
+}
+function edit(m){conflictNote.value=null;editing.value=m;quote.value=m.Quote;note.value=m.Note;color.value=m.Color||'gold';offset=m.Offset||0;dialog.value.scrollTop=0;}
+function show() {
+  editing.value=conflictNote.value=null;history.value=[];hits.value=[];filter.value='';
+  const doc=documents().find(d=>d.getSelection()?.toString());offset=doc?selectionOffset(doc):0;
+  quote.value = documents().map(doc => doc.getSelection()?.toString().trim()).find(Boolean)?.slice(0,1000) || '';
+  note.value = error.value = '';dialog.value.showModal();load();
+}
+async function change(deleted) {
+  const mark = reader.mark();
+  if (!mark) { error.value = '请等待书籍加载完成'; return; }
+  const id=()=>Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+  const data = deleted ? { UID:deleted.UID,Revision:deleted.Revision, Delete:true } : { ...(editing.value||mark), UID:editing.value?.UID||id(), Quote:quote.value, Note:note.value, Color:color.value,Offset:offset };
+  Object.assign(data,{MutationID:id(),ReaderKey:owner.readerKey});
+  try { await session.api(api,'POST',data);conflictNote.value=null;note.value=quote.value='';editing.value=null;offset=0;await load(); }
+  catch (e) { error.value = e.message;conflictNote.value=!deleted && e.status===409 ? e.current : null; }
+}
+async function find() {
+  if (!query.value.trim()) return;
+  const source=reader.sections();
+  if(source){
+    search?.abort();const token=search=new AbortController();busy.value=true;error.value='';
+    try { hits.value=await searchSections(query.value,source.titles.length,source.sectionText,token.signal);if(!hits.value.length)error.value='正文中没有匹配结果'; }
+    catch(e){if(!token.signal.aborted)error.value=e.message;}
+    finally {if(search===token)busy.value=false;}
+    return;
+  }
+  dialog.value.close();
+  if (!window.find?.(query.value,false,false,true,false,true)) { error.value = '已加载的内容中未找到匹配文字';dialog.value.showModal(); }
+}
+async function locate(hit){
+  const source=reader.sections();if(!source)return;
+  dialog.value.close();reader.markNavigation();
+  if(item.Format!=='txt'||!source.frame)reader.setPage(hit.index);
+  for(let attempt=0;attempt<40;attempt++){
+    await new Promise(resolve=>setTimeout(resolve,75));
+    if(search?.signal.aborted||!dialog.value)return;
+    const root=source.frame?source.frame(hit.index)?.body:reader.textReader.value||reader.chmReader.value;
+    if(!root || (!source.frame && reader.position.value!==hit.index))continue;
+    const r=textRange(root,hit.quote,hit.offset);if(!r)continue;
+    if(source.locate)source.locate(hit.index,r);else root.scrollTop+=r.getBoundingClientRect().top-root.getBoundingClientRect().top-70;
+    const sel=root.ownerDocument.getSelection();sel.removeAllRanges();sel.addRange(r);return;
+  }
+  session.notice.value='已打开对应章节，请在章节内查找';
+}
+function turn(forward) {
+  if (!reading || dialog.value?.open) return;
+  const pdf = document.querySelector('.reader iframe[title="PDF 阅读器"]')?.contentWindow?.PDFViewerApplication;
+  if (pdf) pdf.page = Math.min(pdf.pagesCount, Math.max(1,pdf.page+(forward?1:-1)));
+  else if (reader.csvPageCount.value) reader.changeCsvPage(Math.min(reader.csvPageCount.value-1,Math.max(0,reader.position.value+(forward?1:-1))));
+  else if (reader.pageCount.value) reader.turnProse(forward);
+  else reader.textReader.value?.scrollBy(0,reader.textReader.value.clientHeight*(forward ? .86 : -.86));
+}
+listen('previous',()=>turn(false));listen('next',()=>turn(true));
+let timer;
+function schedule() { clearTimeout(timer);timer=setTimeout(decorate,350); }
+watch([reader.previewBusy,reader.position,reader.pageCount,reader.pdfStart],schedule);
+watch([line,font],()=>{ localStorage.setItem('wb-line',line.value);localStorage.setItem('wb-font',font.value);decorate(); });
+onMounted(()=>{send('reading',{value:reading});load();document.addEventListener('load',schedule,true);});
+window.addEventListener('wb:locatorFallback',()=>{session.notice.value='原定位已失效，已按章节或页码恢复';},{signal:gestures.signal});
+onUnmounted(()=>{clearInterval(scrollTimer);search?.abort();if(reading)stopNarration(nativeSend());gestures.abort();send('reading',{value:false});clearTimeout(timer);document.removeEventListener('load',schedule,true);document.getElementById('wb-reading-style')?.remove();});
+function nativeVideo() {
+  reader.videoSource.value?.querySelector('video')?.pause();audio.pause();
+  const state=reader.videoState.value;
+  send('video',{id:item.ID,format:item.Format,position:reader.progress.value===100?0:reader.position.value,subtitle:state.bitmap?'':state.subtitleID,bitmap:state.bitmap?state.subtitleID:'',delay:state.delay,
+    tone:state.tone?state.hdr:'',duration:state.duration,audio:state.audioID,
+    mode:reader.compatibleVideo.value||state.bitmap||state.tone?'1':state.mode==='无损转封装'?'remux':state.mode==='音频转码'?'audio':''});
+}
+listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.error;if(s.fallback)reader.fallbackVideo();}else reader.nativePosition(s);}});
+</script>
+<template>
+  <button v-if="client.capabilities" aria-label="分享书库链接" title="分享书库链接" @click="send('share',{httpsLink:owner.offlineSync>=2})"><Share2 :size="17" /></button>
+  <button v-if="client.capabilities && videoFormats.includes(item.Format)" @click="nativeVideo">原生播放</button>
+  <template v-if="videoFormats.includes(item.Format) && owner.offlineSync && session.sync.supported()">
+    <button @click="history=[];error='';videoHistory.showModal();loadHistory()">观看历史</button>
+    <dialog class="marks" ref="videoHistory"><header><h2>观看历史</h2><button @click="videoHistory.close()">关闭</button></header>
+      <p v-if="error">{{ error }}</p>
+      <button class="jump" v-for="h in history" :key="h.Revision" @click="reader.seekVideo(h.Position);videoHistory.close()">{{ clock(h.Position) }} · {{ new Date(h.Opened).toLocaleString() }} · {{ h.Device }}</button>
+    </dialog>
+  </template>
+  <button v-if="reading && owner.readerExtras && session.sync.supported()" title="书签、笔记与阅读设置" aria-label="书签、笔记与阅读设置" @click="show"><Bookmark :size="17" /></button>
+  <dialog ref="dialog" class="marks" @click.self="dialog.close()">
+    <header><h2>书签与笔记</h2><button aria-label="关闭" @click="dialog.close()">关闭</button></header>
+    <form @submit.prevent="find"><input v-model="query" placeholder="查找正文" type="search"><button>查找</button></form>
+    <p v-if="busy">正在搜索正文… <button @click="search?.abort()">停止</button></p>
+    <div class="results" v-if="hits.length"><small>找到 {{ hits.length }} 处 · 最多显示 100 处</small>
+      <button class="jump" v-for="h in hits" :key="h.index+'-'+h.offset" @click="locate(h)">{{ h.index+1 }} · {{ h.snippet }}</button>
+    </div>
+    <section class="wrap"><select v-model.number="speed" aria-label="朗读与滚屏速度"><option v-for="n in [0.5,1,1.5,2]" :key="n" :value="n">{{ n }}×</option></select>
+      <button v-if="client.capabilities>=3 || canSpeak" @click="speak">朗读</button><button v-if="(client.narration || !client.capabilities && canSpeak) && reader.sections()" @click="continuous">从本章连续朗读</button><button v-if="client.capabilities>=3 || canSpeak" @click="stopNarration(nativeSend())">停止朗读</button>
+      <button @click="scroll">{{ auto?'停止自动翻阅':'自动翻阅' }}</button>
+    </section>
+    <section v-if="item.Format !== 'pdf'">
+      <select v-model="font" aria-label="字体"><option value="">默认字体</option><option value="serif">衬线</option><option value="sans-serif">无衬线</option><option value="monospace">等宽</option><option v-if="custom" value="WBLocal">{{ custom }}</option></select>
+      <select v-model.number="line" aria-label="行距"><option :value="0">默认行距</option><option v-for="n in [1.4,1.7,2,2.4]" :key="n" :value="n">{{ n }} 倍行距</option></select>
+    </section>
+    <section v-if="item.Format!=='pdf'" class="wrap">
+      <template v-if="!client.capabilities || client.fontPicker">
+        <input hidden ref="picker" type="file" accept=".ttf,.otf,.woff,.woff2" @change="typeface">
+        <button @click="picker.click()">导入字体</button><button v-if="custom" @click="typeface()">移除字体</button>
+      </template>
+      <select v-model="paper" aria-label="阅读主题"><option v-for="(name,key) in paperThemes" :value="key" :key="key">{{ name }}</option></select>
+      <template v-if="paper==='custom'"><label>背景 <input type="color" v-model="background"></label><label>文字 <input type="color" v-model="ink"></label></template>
+      <select v-model.number="margin" aria-label="左右边距"><option :value="0">默认边距</option><option v-for="v in [8,16,24,32]" :key="v" :value="v">{{ v }} px</option></select>
+      <select v-model="gesture" aria-label="翻页手势"><option v-for="(name,key) in touchModes" :value="key" :key="key">{{ name }}</option></select>
+    </section>
+    <textarea v-model="quote" placeholder="选中文字后打开，或输入摘录" maxlength="1000" />
+    <textarea v-model="note" placeholder="写下想法，留空可保存为书签" maxlength="2500" />
+    <section><select v-model="color" aria-label="高亮颜色"><option value="gold">淡黄</option><option value="mint">薄荷绿</option><option value="rose">浅红</option></select>
+      <button class="primary" @click="change()">{{ editing ? '保存修改' : note || quote ? '保存笔记' : '添加书签' }}</button></section>
+    <p v-if="error" role="alert">{{ error }}</p>
+    <div v-if="conflictNote">
+      <p>服务器 · {{ conflictNote.Note || conflictNote.Quote || '已删除或无正文' }}</p>
+      <button @click="editing={...editing,UID:undefined,Revision:0};change()">另存本机副本</button>
+      <button @click="show()">重新读取</button>
+    </div>
+    <section class="wrap"><button v-if="owner.offlineSync" @click="loadHistory">进度历史</button><button v-if="marks.length" @click="exportMarks('md')">导出 Markdown</button><button v-if="marks.length" @click="exportMarks('txt')">导出 TXT</button></section>
+    <div v-if="history.length" class="results"><button class="jump" v-for="h in history" :key="h.Revision" @click="reader.jump({...h,ID:item.ID});dialog.close()">{{ new Date(h.Opened).toLocaleString() }} · {{ h.Device }} · 位置 {{ h.Position+1 }}</button></div>
+    <input v-if="marks.length" v-model="filter" type="search" placeholder="搜索笔记和摘录">
+    <article v-for="m in visible" :key="m.UID">
+      <button class="jump" :disabled="m.ContentVersion !== reader.mark()?.ContentVersion" @click="reader.jump(m);dialog.close()">
+        <small>位置 {{ m.Position+1 }}{{ m.ContentVersion !== reader.mark()?.ContentVersion ? ' · 旧版本' : '' }}</small>
+        <span v-if="m.Quote" :style="{background:colors[m.Color]}">{{ m.Quote }}</span>{{ m.Note }}
+      </button><button v-if="m.ContentVersion===reader.mark()?.ContentVersion" @click="edit(m)">编辑</button><button @click="change(m)">删除</button>
+    </article>
+  </dialog>
+</template>
+<style scoped>
+.wrap{flex-wrap:wrap}.wrap label{display:flex;align-items:center;gap:4px}.wrap input[type=color]{width:42px;padding:3px;height:36px}.results{max-height:26dvh;overflow:auto}.results button{margin:3px 0}.marks{width:min(440px,94vw);max-height:85dvh;padding:20px;border-radius:16px;background:var(--panel);color:inherit;overflow:auto;margin:auto}
+header,form,section,article{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0}h2{font-size:18px}button,select,input,textarea{padding:8px;border:1px solid var(--line);border-radius:8px;min-width:0;color:inherit;background:var(--paper)}textarea,input,.jump{width:100%;font-size:15px}.jump{text-align:left;display:block;overflow-wrap:anywhere}.jump span,small{display:block}button:not(.jump){flex:none}.primary{background:var(--accent);color:var(--panel)}small{color:var(--muted)}
+</style>

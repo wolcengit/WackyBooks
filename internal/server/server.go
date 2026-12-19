@@ -25,7 +25,7 @@ import (
 	"wackybooks/internal/webui"
 )
 
-const appVersion = "0.0.1"
+const appVersion = "0.0.2"
 
 // Library 表示一项书库配置；内部 key 用于稳定识别其中的书籍文件。
 type Library struct {
@@ -53,6 +53,8 @@ type ReaderData struct {
 
 // Session 是保存在服务内存中的已认证会话。
 type Session struct {
+	device   string
+	seen     time.Time
 	Username string
 	Admin    bool
 	Source   string
@@ -91,6 +93,8 @@ type Server struct {
 	db                           *sql.DB
 	sessions                     map[string]Session
 	oidcFlows                    map[string]oidcFlow
+	handoffs                     map[string]mobileGrant
+	playback                     map[string]playbackGrant
 	books                        map[int64]Book
 	home                         map[int64]*homeLibrary
 	adminGroups                  map[string][]groupSummary
@@ -245,7 +249,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/ai/config", "/api/ai/test", "/api/ai/jobs", "/api/ai/review", "/api/ai/aliases", "/api/ai/history":
 		operation = r.URL.Path
-	case "/api/session", "/api/login", "/api/logout", "/api/password", "/api/opds/keys", "/api/opds/keys/copy",
+	case "/api/devices", "/api/offline/item", "/api/annotations", "/api/offline/time", "/api/android/apk", "/api/progress", "/api/session", "/api/login", "/api/logout", "/api/password", "/api/opds/keys", "/api/opds/keys/copy",
 		"/api/oidc/login", "/api/oidc/callback", "/api/oidc", "/api/oidc/test",
 		"/api/ldap", "/api/ldap/test", "/api/users", "/api/users/access",
 		"/api/library", "/api/library/scan", "/api/library/check", "/api/library/groups", "/api/directories", "/api/scan/status",
@@ -281,7 +285,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "POST /api/ai/review", "POST /api/ai/history", "DELETE /api/ai/history", "DELETE /api/ai/aliases":
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
-	case "POST /api/login", "GET /api/oidc/callback",
+	case "POST /api/offline/item", "POST /api/annotations", "POST /api/offline/time", "POST /api/login", "GET /api/oidc/callback",
 		"POST /api/password", "POST /api/opds/keys", "POST /api/opds/keys/copy", "DELETE /api/opds/keys", "POST /api/ldap", "POST /api/oidc",
 		"POST /api/users", "POST /api/users/access", "POST /api/settings",
 		"POST /api/library", "DELETE /api/library", "POST /api/library/groups", "DELETE /api/library/groups",
@@ -297,8 +301,18 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	if c != nil {
 		session = s.sessions[c.Value]
 	}
+	if c == nil && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		session = s.playbackSession(r)
+	}
 	authenticated := time.Now().Before(session.Expires)
 	if authenticated {
+		if c != nil {
+			if session.device == "" || strings.Contains(r.UserAgent(), "; wv") {
+				session.device = deviceLabel(r.UserAgent())
+			}
+			session.seen = time.Now()
+			s.sessions[c.Value] = session
+		}
 		role = "reader"
 		if session.Admin {
 			role = "admin"
@@ -306,12 +320,28 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "GET" && r.URL.Path == "/api/session" {
 		info := map[string]any{"authenticated": authenticated, "setup": s.state.Password == "",
-			"ldapEnabled": s.state.LDAP.Enabled, "oidcEnabled": s.state.OIDC.Enabled,
+			"ldapEnabled": s.state.LDAP.Enabled, "oidcEnabled": s.state.OIDC.Enabled, "mobileOIDC": true,
 			"username": session.Username, "source": session.Source, "admin": authenticated && session.Admin}
 		if authenticated {
 			info["version"] = appVersion
+			info["readerExtras"] = true
+			info["annotationLibrary"] = true
+			info["offlineSync"] = 2
+			if webui.AndroidAPK != "" {
+				info["androidAPK"] = webui.AndroidAPK
+				info["androidUpdate"] = webui.AndroidUpdate()
+			}
+			info["readerKey"] = progressKey(session)
+			if os.Getenv("WACKY_PROGRESS_SYNC") != "0" {
+				info["progressProtocol"] = 1
+				info["nativeAudio"] = os.Getenv("WACKY_NATIVE_AUDIO") != "0"
+			}
 		}
 		reply(w, info)
+		return
+	}
+	if r.URL.Path == "/api/oidc/redeem" && r.Method == "POST" {
+		s.redeemMobileLogin(w, r)
 		return
 	}
 	if r.URL.Path == "/api/oidc/login" && r.Method == http.MethodGet {
@@ -350,6 +380,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.opdsKeys(w, r, session)
 	case "POST /api/opds/keys/copy":
 		s.copyDeviceKey(w, r, session)
+	case "POST /api/audio/ticket":
+		if c == nil || os.Getenv("WACKY_NATIVE_AUDIO") == "0" {
+			fail(w, 403, "原生播放未启用")
+			return
+		}
+		s.issuePlayback(w, c.Value)
 	case "POST /api/logout":
 		delete(s.sessions, c.Value)
 		cookie(w, r, "", -1, false)
@@ -411,10 +447,28 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 			reply(w, true)
 		}
-	case "GET /api/audio", "GET /api/audio/file", "HEAD /api/audio/file", "GET /api/audio/cover", "HEAD /api/audio/cover", "POST /api/audio/progress":
+	case "GET /api/audio", "GET /api/audio/file", "HEAD /api/audio/file", "GET /api/audio/cover", "HEAD /api/audio/cover":
 		s.mu.Unlock()
 		defer s.mu.Lock()
 		s.audio(w, r, session)
+	case "GET /api/devices", "POST /api/devices":
+		if c == nil {
+			fail(w, 403, "请重新登录")
+			return
+		}
+		s.devices(w, r, session, c.Value)
+	case "GET /api/offline/item", "POST /api/offline/item":
+		s.offlineItem(w, r, session)
+	case "GET /api/annotations", "POST /api/annotations":
+		s.annotations(w, r, session)
+	case "POST /api/offline/time":
+		s.offlineTime(w, r, session)
+	case "GET /api/android/apk", "HEAD /api/android/apk":
+		s.mu.Unlock()
+		defer s.mu.Lock()
+		webui.ServeAndroidAPK(w, r)
+	case "GET /api/progress":
+		s.readProgress(w, r, session)
 	case "GET /api/catalog":
 		s.catalog(w, r, session)
 	case "GET /api/scan/status":
@@ -448,8 +502,14 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.changeTag(w, r, session)
 	case "POST /api/list":
 		s.changeList(w, r, session)
-	case "POST /api/reading":
-		s.saveReading(w, r, session)
+	case "POST /api/reading", "POST /api/audio/progress":
+		if r.URL.Query().Has("sync") {
+			s.writeProgress(w, r, session)
+		} else if r.URL.Path == "/api/reading" {
+			s.saveReading(w, r, session)
+		} else {
+			s.audio(w, r, session)
+		}
 	default:
 		if (r.Method == "GET" || r.Method == "HEAD") && strings.HasPrefix(r.URL.Path, "/api/book/") {
 			id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)

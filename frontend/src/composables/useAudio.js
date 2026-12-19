@@ -1,3 +1,4 @@
+import { android, client, listen, send } from '../platform/index.js';
 import { audioMode } from '../lib/media.js';
 import { computed, onUnmounted, ref, watch } from 'vue';
 
@@ -7,7 +8,7 @@ export function clock(seconds) {
   return (n >= 3600 ? Math.floor(n / 3600) + ':' : '') + pad(Math.floor(n / 60) % 60) + ':' + pad(n % 60);
 }
 
-export function useAudio({ api, notice, signed, onLogout, catalog }) {
+export function useAudio({ api, notice, signed, onLogout, catalog, sync, identity }) {
   const element = ref(null), current = ref(null), playing = ref(false);
   const time = ref(0), duration = ref(0), rate = ref(1), mode = ref('order'), sleep = ref(0);
   const index = ref(0), total = ref(0), queue = ref([]), start = ref(0), queueOpen = ref(false);
@@ -20,7 +21,58 @@ export function useAudio({ api, notice, signed, onLogout, catalog }) {
   }
   const quality = ref('auto'), output = ref('');
   let sourceVersion = 0, offsetSeconds = 0, loading = false, atEnd = false, probe;
+  const native = computed(() => android && identity.value?.nativeAudio && sync.supported());
+  const nativeConflict = ref(null), localQueue = ref(false);
+  listen('localQueue', state => {
+    if (!signed.value || state.reader !== identity.value.readerKey || !localQueue.value) return;
+    queue.value = state.items;
+    start.value = state.start;
+  });
+  let visit;
+  function command(action, data = {}) {
+    send('audio', { action, reader: identity.value?.readerKey, ...data });
+  }
+  function pause() {
+    if (native.value) command('pause');
+    else element.value?.pause();
+  }
+  const resumeQueue=ref(null);
+  const queueKey=()=> 'wackybooks:shelf:'+identity.value?.readerKey+':stream';
+  watch(signed,active=>{
+    resumeQueue.value=null;
+    if(!active||!native.value)return;
+    try{resumeQueue.value=JSON.parse(localStorage.getItem(queueKey()));}catch{}
+  });
+  function restoreQueue(){
+    const saved=resumeQueue.value;if(!saved || !signed.value)return;
+    rate.value=saved.rate;mode.value=saved.mode;
+    select(saved.filter,saved.index,saved.id);
+  }
+  let remembered='';
+  listen('audioState', state => {
+    if (!signed.value || !native.value || state.reader !== identity.value.readerKey) return;
+    if (current.value?.ID !== state.item.ID) current.value = state.item;
+    localQueue.value = !!state.offlineQueue;
+    if (state.mode && state.mode !== mode.value) mode.value = state.mode;
+    if (state.rate && state.rate !== rate.value) rate.value = state.rate;
+    filter = Object.fromEntries(new URLSearchParams(state.filter));
+    if(!state.offlineQueue){
+      const saved={id:state.item.ID,title:state.item.Title,index:state.index,filter,rate:state.rate,mode:state.mode};
+      const raw=JSON.stringify(saved);
+      if(remembered!==raw){try{localStorage.setItem(queueKey(),raw);}catch{}remembered=raw;resumeQueue.value=saved;}
+    }
+    index.value = state.index;
+    total.value = state.total;
+    time.value = state.position;
+    duration.value = state.duration;
+    playing.value = state.playing;
+    output.value = state.output;
+    error.value = state.error;
+    nativeConflict.value = state.conflict;
+    if (!state.sleeping) sleep.value = 0;
+  });
   function save() {
+    if (native.value || (sync.supported() && !visit)) return;
     const el = element.value;
     if (!signed.value || !current.value || !el || !duration.value || loading || el.readyState < 1) return lastWrite;
     return savePosition(el.ended ? duration.value : Math.min(duration.value, offsetSeconds + el.currentTime));
@@ -29,6 +81,10 @@ export function useAudio({ api, notice, signed, onLogout, catalog }) {
     const id = current.value.ID;
     const body = { Position: seconds, Duration: duration.value };
     lastSave = Date.now();
+    if (visit) {
+      if (visit.record.Position === seconds && !visit.next && !visit.pending) return;
+      return sync.save(visit, body);
+    }
     lastWrite = lastWrite.then(() => {
       if (signed.value) return api('/api/audio/progress?id=' + id, 'POST', body, true);
     }).catch(e => { if (signed.value) notice.value = '保存播放进度失败：' + e.message; });
@@ -38,7 +94,7 @@ export function useAudio({ api, notice, signed, onLogout, catalog }) {
     if (loading || atEnd || !current.value || !element.value.readyState) return;
     const seconds = offsetSeconds + element.value.currentTime;
     time.value = duration.value ? Math.min(duration.value, seconds) : seconds;
-    if (playing.value && Date.now() - lastSave >= 15000) save();
+    if (playing.value && Date.now() - lastSave >= 5000) save();
   }
   function ready() {
     const el = element.value;
@@ -51,6 +107,7 @@ export function useAudio({ api, notice, signed, onLogout, catalog }) {
     el.playbackRate = rate.value;
   }
   function seek(value) {
+    if (native.value) return command('seek', { value });
     if (!duration.value || !output.value || !Number.isFinite(value)) return;
     const seconds = Math.max(0, Math.min(value, duration.value));
     const el = element.value;
@@ -115,6 +172,7 @@ export function useAudio({ api, notice, signed, onLogout, catalog }) {
     error.value = '音频播放失败，请切换输出格式，或检查服务器 FFmpeg 是否可用及转码是否繁忙。';
   }
   function play() {
+    if (native.value) return command('play');
     const el = element.value;
     if (!output.value) {
       if (!loading && current.value) loadSource(time.value, true);
@@ -136,11 +194,14 @@ export function useAudio({ api, notice, signed, onLogout, catalog }) {
     playing.value = false;
     if (!element.value.ended && !atEnd) save();
   }
+  watch(mode, value => { if (native.value) command('mode', { value }); });
   watch(quality, () => {
+    if (native.value) return command('quality', { value: quality.value });
     if (current.value) loadSource(time.value, !element.value.paused || !!error.value);
   });
   async function showQueue(offset = Math.floor(index.value / queueSize.value) * queueSize.value) {
     const token = ++queueRevision;
+    if (localQueue.value) return command('queue', { offset, limit: queueSize.value });
     try {
       const result = await list({ ...filter, view: 'tracks', offset, limit: queueSize.value });
       if (token !== queueRevision) return;
@@ -158,12 +219,38 @@ export function useAudio({ api, notice, signed, onLogout, catalog }) {
       if (token !== revision || !signed.value) return;
       const item = result.items[0];
       if (!item) throw new Error('播放列表已变化，请刷新');
+      if (native.value) {
+        const record = await (await api('/api/progress?kind=track&id=' + item.ID)).json();
+        if (token !== revision || !signed.value) return;
+        localQueue.value = false;
+        filter = { ...params };
+        current.value = item;
+        index.value = result.offset;
+        total.value = result.total;
+        command('load', { item, record, filter: new URLSearchParams(params).toString(), index: result.offset,
+          total: result.total, rate: rate.value, quality: quality.value, mode: mode.value });
+        if (queueOpen.value) showQueue();
+        return;
+      }
+      const opened = await sync.open('track', item, () => {
+        if (current.value?.ID !== item.ID) return;
+        close();
+        select(params, offset, locate);
+      });
+      if (token !== revision || !signed.value) { sync.close(opened); return; }
+      if (opened) {
+        item.Position = opened.record.Position;
+        item.Duration = opened.record.Duration;
+        opened.snapshot = () => ({ Position: time.value, Duration: duration.value });
+      }
       const el = element.value;
-      if (current.value?.ID === item.ID && !atEnd && !el.ended && !el.error) {
+      if (!opened && current.value?.ID === item.ID && !atEnd && !el.ended && !el.error) {
         item.Position = time.value;
         item.Duration = duration.value;
       }
       save();
+      sync.close(visit);
+      visit = opened;
       filter = { ...params };
       current.value = item;
       index.value = result.offset;
@@ -179,6 +266,7 @@ export function useAudio({ api, notice, signed, onLogout, catalog }) {
     return select({ library: t.Library, album: t.Album }, 0, t.ID);
   }
   function step(delta, automatic = false) {
+    if (native.value) return command('step', { delta });
     let next = index.value + delta;
     if (automatic && mode.value === 'one') { loadSource(0, true, output.value); return; }
     if (mode.value === 'random' && total.value > 1) next = (index.value + 1 + Math.floor(Math.random() * (total.value - 1))) % total.value;
@@ -199,7 +287,11 @@ export function useAudio({ api, notice, signed, onLogout, catalog }) {
   function close() {
     ++revision;
     ++queueRevision;
+    if (native.value) command('close');
+    nativeConflict.value = null;
     const written = save();
+    sync.close(visit);
+    visit = null;
     ++sourceVersion;
     probe?.abort();
     loading = false;
@@ -217,14 +309,30 @@ export function useAudio({ api, notice, signed, onLogout, catalog }) {
   }
   watch(sleep, minutes => {
     clearTimeout(timer);
+    if (native.value) return command('sleep', { value: minutes });
     if (minutes) timer = setTimeout(() => { ++revision; element.value?.pause(); sleep.value = 0; }, minutes * 60000);
   });
   watch(queueSize, () => { if (queueOpen.value) showQueue(); });
-  watch(rate, speed => { if (element.value) element.value.playbackRate = speed; });
+  watch(rate, speed => { if (native.value) return command('rate', { value: speed }); if (element.value) element.value.playbackRate = speed; });
   watch(signed, active => { if (!active) { close(); mode.value = 'order'; rate.value = 1; } });
-  onLogout(close);
+  onLogout(async ()=>{
+    const wait=native.value && client.capabilities>=3 && (current.value || client.audioSnapshot);
+    await close();
+    if(!wait)return;
+    await new Promise((resolve,reject)=>{
+      const done=event=>{
+        clearTimeout(timer);window.removeEventListener('wb:audioFinished',done);
+        if(event || !client.audioSnapshot)resolve();
+        else reject(Error('收听进度尚未保存，请稍后再退出'));
+      };
+      const timer=setTimeout(done,10000);
+      window.addEventListener('wb:audioFinished',done);
+      send('finishAudio',{reader:identity.value.readerKey});
+    });
+  });
+  listen('background', () => { if (native.value) command('flush'); });
   window.addEventListener('pagehide', save);
   onUnmounted(() => { clearTimeout(timer); window.removeEventListener('pagehide', save); });
-  return { element, current, quality, output, playing, time, duration, rate, mode, sleep, index, total, queue, start, queueOpen, queueSize, error,
-    list, select, playAlbumFrom, step, showQueue, jump: offset => select(filter, offset), close, seek, ready, update, paused, ended, failed, play };
+  return { resumeQueue,restoreQueue,pause, localQueue, nativeConflict, command, element, current, quality, output, playing, time, duration, rate, mode, sleep, index, total, queue, start, queueOpen, queueSize, error,
+    list, select, playAlbumFrom, step, showQueue, jump: offset => localQueue.value ? command('jump', { index: offset }) : select(filter, offset), close, seek, ready, update, paused, ended, failed, play };
 }

@@ -7,9 +7,9 @@ export function useNavigation({ signed, admin, catalog, query, ensureCatalog }) 
   const page = computed(() => parts.value[0] || 'home');
   const adminNavigation = [['admin-libraries', '书库管理'], ['admin-ai', 'AI 书目治理'], ['admin-users', '用户管理'], ['admin', '后台管理']];
   const pages = new Set(['home', 'favorites', 'tags', 'authors', 'publishers', 'series', 'library', 'search', 'read',
-    'music', 'video', 'images', 'profile', 'about', ...adminNavigation.map(([route]) => route)]);
+    'music', 'video', 'images', 'profile', 'about', 'device', ...adminNavigation.map(([route]) => route)]);
   const adminPage = computed(() => adminNavigation.find(([route]) => route === page.value)?.[1]);
-  const standalone = computed(() => !!adminPage.value || ['search','read','profile','about'].includes(page.value));
+  const standalone = computed(() => !!adminPage.value || ['search','read','profile','about','device'].includes(page.value));
   const book = computed(() => catalog.value.books.find(b => String(b.ID) === parts.value[1]));
   const library = computed(() => catalog.value.libraries.find(l => String(l.ID) === parts.value[1]));
 

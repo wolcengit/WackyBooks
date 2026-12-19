@@ -30,7 +30,7 @@ function prepareChapter(section, signal) {
   };
 }
 
-export async function openFoliate(host, response, start = 0, onRelocate, onError, signal, format, applyZoom) {
+export async function openFoliate(host, response, start = 0, onRelocate, onError, signal, format, applyZoom, cfi) {
   const blob = await response.blob();
   signal.throwIfAborted();
   const file = new File([blob], `book.${format}`, { type: blob.type });
@@ -58,12 +58,12 @@ export async function openFoliate(host, response, start = 0, onRelocate, onError
     view.book?.destroy?.();
     view.remove();
   }
-  view.addEventListener('relocate', ({ detail: { section, fraction } }) => {
+  view.addEventListener('relocate', ({ detail: { section, fraction, cfi } }) => {
     if (signal.aborted || !section) return;
     // The paginator briefly enters a blank column when crossing sections.
     const { page, pages } = view.renderer;
     if (!view.isFixedLayout && (page < 1 || page >= pages - 1)) return;
-    onRelocate?.(section.current, section.total, fraction);
+    onRelocate?.(section.current, section.total, fraction, cfi);
   });
   view.addEventListener('external-link', event => {
     if (!/^https?:\/\//i.test(event.detail.href)) event.preventDefault();
@@ -91,10 +91,25 @@ export async function openFoliate(host, response, start = 0, onRelocate, onError
     }
     // open() only prepares the renderer. init() displays the first readable
     // section, or restores a numeric section index from the previous visit.
-    await view.init({ lastLocation: sections[start]?.load ? start : undefined });
+    try {
+      await view.init({ lastLocation: cfi || (sections[start]?.load ? start : undefined) });
+    } catch(error) {
+      if(!cfi || signal.aborted)throw error;
+      host.dispatchEvent(new CustomEvent('wb:locatorFallback',{bubbles:true}));
+      await view.goTo(sections[start]?.load ? start : 0);
+    }
     signal.throwIfAborted();
     if (!view.renderer.getContents().length) throw new Error('No chapter rendered');
     return {
+      titles: sections.map((s,i)=>s.label || '第 '+(i+1)+(format==='cbz'?' 页':' 章')),
+      sectionText: view.isFixedLayout ? undefined : async index=>{
+        const doc=await sections[index]?.createDocument?.();signal.throwIfAborted();
+        if(!doc)return '';
+        doc.querySelectorAll('script,style,noscript').forEach(el=>el.remove());
+        return (doc.body||doc.documentElement).textContent;
+      },
+      locate: (index,range)=>view.goTo(view.getCFI(index,range)),
+      frame: index => view.renderer.getContents().find(c=>c.index===index)?.doc,
       relayout() {
         if (view.isFixedLayout) return;
         for (const { doc } of view.renderer.getContents()) applyZoom(doc);

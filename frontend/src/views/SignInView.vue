@@ -1,4 +1,5 @@
 <script setup>
+import { android, send } from '../platform/index.js';
 import { ref } from 'vue';
 import { ArrowRight, BookOpen, Eye, EyeOff, LoaderCircle, LockKeyhole, UserRound } from '@lucide/vue';
 import { Button } from '@/components/ui/button';
@@ -44,6 +45,7 @@ const showPassword = ref(false);
         {{ busy ? '正在登录…' : setup ? '设置并登录' : '登录' }}<ArrowRight v-if="!busy" class="size-[18px]" />
       </Button>
       <Button v-if="!setup && oidcEnabled" as="a" class="mt-3 h-12 w-full" variant="outline" href="/api/oidc/login">使用单点登录</Button>
+      <Button v-if="android" type="button" class="mt-2 w-full" variant="ghost" @click="send('settings')">切换服务器</Button>
     </form>
     <LoaderCircle v-else class="animate-spin justify-self-center text-primary" aria-label="正在连接书库" />
     <footer aria-hidden="true">春江潮水连海平<span></span>海上明月共潮生</footer>

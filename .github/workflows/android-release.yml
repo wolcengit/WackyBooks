@@ -1,0 +1,51 @@
+name: Android release
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK packages
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Build and verify the signed installer
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/release.jks"
+          trap 'rm -- "$ANDROID_KEYSTORE"' EXIT
+          umask 077
+          printf '%s' "${KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64}" | base64 --decode > "$ANDROID_KEYSTORE"
+          unset KEYSTORE_BASE64
+          bash build.sh --apk
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess
+          apk = pathlib.Path('dist/android/WackyBooks.apk')
+          aapt = pathlib.Path(os.environ['ANDROID_HOME']) / 'build-tools/35.0.0/aapt'
+          metadata = subprocess.check_output([aapt, 'dump', 'badging', apk], text=True).splitlines()[0]
+          info = dict(code=int(re.search(r"versionCode='([0-9]+)'", metadata)[1]),
+                      version=re.search(r"versionName='([^']+)'", metadata)[1], size=apk.stat().st_size,
+                      sha256=apk.with_suffix('.apk.sha256').read_text().split()[0],
+                      notes=pathlib.Path('android/release-notes.txt').read_text()[:1600])
+          apk.with_suffix('.json').write_text(json.dumps(info, ensure_ascii=False))
+          PY
+      - name: Attach APK and SHA-256 to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/android/WackyBooks.apk dist/android/WackyBooks.apk.sha256 dist/android/WackyBooks.json

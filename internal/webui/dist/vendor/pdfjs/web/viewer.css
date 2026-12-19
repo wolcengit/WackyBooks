@@ -8292,3 +8292,33 @@ dialog :link {
     display: none;
   }
 }
+
+/* Compact toolbar for older WebViews without CSS light-dark() / nested rules. */
+@supports not (color: light-dark(black, white)) {
+  :root {
+    --main-color: #23362f;
+    --body-bg-color: #e4e8e4;
+    --toolbar-bg-color: #f8f9f6;
+    --toolbar-icon-bg-color: #246151;
+    --toolbar-icon-hover-bg-color: #183b32;
+    --field-bg-color: white;
+    --field-color: #23362f;
+    --field-border-color: #bccbc1;
+    --doorhanger-bg-color: white;
+    --doorhanger-border-color: #bccbc1;
+    --page-margin: 0 auto 8px;
+    --toolbar-height: 44px;
+  }
+  #toolbarContainer, #toolbarViewer { height: 44px; background: var(--toolbar-bg-color); }
+  .toolbarHorizontalGroup { display: flex; align-items: center; gap: 3px; }
+  #toolbarViewer { justify-content: space-between; padding: 0 6px; }
+  #toolbarViewer .toolbarButton { position: relative; width: 32px; height: 36px; }
+  #toolbarViewer .toolbarButton::before { background-color: var(--toolbar-icon-bg-color); }
+  #pageNumber { width: 44px; height: 32px; }
+  #numPages { white-space: nowrap; }
+  #mainContainer { min-width: 0; }
+  .pdfViewer .page { margin: 0 auto 8px; }
+  @media (max-width: 600px) {
+    #toolbarViewerRight, #scaleSelectContainer, #editorModeButtons { display: none; }
+  }
+}

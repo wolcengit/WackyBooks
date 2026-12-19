@@ -6,7 +6,7 @@
 
 [快速开始](../README.md#快速开始)使用预构建镜像 `registry.cn-hangzhou.aliyuncs.com/wolcen/wackybooks`，支持 `linux/amd64` 和 `linux/arm64`。请指定已发布的日期标签或带后缀的日期标签。镜像内置前端、CA 证书和用于读取 PDF 信息及生成封面的 Poppler 工具。当前 Dockerfile 还会安装 7-Zip、FFmpeg、FluidSynth 和 TimGM6mb 音色库。
 
-如需从源码构建，在仓库根目录运行 `docker build -t wackybooks:local .`，然后跳过拉取步骤，使用 `wackybooks:local` 启动容器。
+如需从源码构建，在仓库根目录运行 `docker build -t wackybooks:local .`，然后跳过拉取步骤，使用 `wackybooks:local` 启动容器。普通源码构建的「关于」页面链接到 GitHub 下载。如需在局域网直接从站点获取安装包，使用[内嵌 APK 的发布流程](android.md#发布-apk)。
 
 如果没有默认基础镜像仓库的访问权限，可指定 Docker Hub 的官方基础镜像构建同一版本。
 
@@ -76,6 +76,8 @@ TIFF/TIF、HEIC/HEIF、AVIF 和 SVG 的缩略图与预览依赖可执行的 `vip
 | 变量 | 直接运行 | Docker | 说明 |
 | --- | --- | --- | --- |
 | `WACKY_ADDR` | `127.0.0.1:8080` | `0.0.0.0:8080` | HTTP 监听地址 |
+| `WACKY_PROGRESS_SYNC` | `1` | `1` | 设为 `0` 停止向新页面声明跨端同步协议，保留旧接口与已存数据 |
+| `WACKY_NATIVE_AUDIO` | `1` | `1` | 设为 `0` 停用 Android 原生播放和播放凭据签发，改用网页音频 |
 | `WACKY_DATA` | `data` | `/data` | 数据目录，相对路径以进程工作目录为准 |
 | `WACKY_VIDEO_ACCEL` | `auto` | `auto` | 可选 `auto`、`cpu`、`vaapi`、`qsv`、`nvenc` |
 | `WACKY_VIDEO_DEVICE` | `/dev/dri/renderD128` | 同左 | VAAPI 或 QSV 渲染设备路径 |

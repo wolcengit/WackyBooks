@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' blob: data:; connect-src 'self' blob:; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'">
+<title>离线书架 · WackyBooks</title>
+<style>
+:root{--paper:#f8f9f6;--panel:white;--ink:#23362f;--accent:#246151;--line:#dfe6df;--muted:#67736d;color-scheme:light}
+.dark{--paper:#15201e;--panel:#1d2b27;--ink:#e7eee9;--accent:#8bceb0;--line:#34483f;--muted:#aac0b7;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+header,footer,nav,.row{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;gap:8px;flex-wrap:wrap}header{flex-wrap:nowrap;border-bottom:1px solid var(--line)}
+button,select,input{font:inherit;min-height:40px;padding:6px 10px;color:var(--accent);background:var(--panel);border-radius:9px;border:1px solid var(--line);max-width:100%}button:active{background:var(--line)}button:disabled{opacity:.5}input{min-width:0;flex:1}input[type=range]{width:100%;accent-color:var(--accent)}
+strong{font-size:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}header button{flex:none}
+main{flex:1;min-height:0;overflow:auto;position:relative}main.reading{background:var(--panel)}
+iframe,video{border:0;height:100%;width:100%}video{background:#111}p,small{color:var(--muted);font-size:13px}p{margin:10px 14px}small{display:block}footer[hidden],nav[hidden]{display:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:14px;padding:0 14px 18px}.list{grid-template-columns:1fr;gap:8px}
+article{padding:10px;background:var(--panel);border:1px solid var(--line);border-radius:12px;min-width:0}article button{font-size:13px;border:0;padding:4px 7px}.cover{padding:0;text-align:left;width:100%;color:inherit;overflow-wrap:anywhere}.art{display:grid;place-items:center;width:100%;height:150px;font:700 23px Georgia,serif;background:var(--line);border-radius:7px;margin-bottom:8px;color:var(--accent);object-fit:contain}.list .art{width:54px;height:72px;float:left;margin:0 12px 0 0}.actions{display:flex;justify-content:space-between;border-top:1px solid var(--line);margin-top:8px}.article{padding:16px;line-height:1.85;overflow-wrap:anywhere}.article pre{white-space:pre-wrap;font:inherit}.article img,.image{max-width:100%}.image{display:block;margin:auto;max-height:100%;object-fit:contain}.article td{border:1px solid var(--line);padding:6px}.article table{border-collapse:collapse}.player{margin:auto;padding:20px;text-align:center;max-width:540px}.player .art{width:180px;height:180px;margin:auto}.player h2{overflow-wrap:anywhere}.player .row{justify-content:center;padding-inline:0}.primary{background:var(--accent);color:var(--panel)}nav{justify-content:start}nav select{flex:1}#tools{flex-wrap:nowrap;overflow:auto}#tools button{flex:none}footer{border-top:1px solid var(--line)}
+dialog{color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px;width:min(440px,94vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere}dialog::backdrop{background:#0a241c66}dialog h2{font-size:18px;margin:0 0 10px}dialog p{margin:10px 0}dialog button{margin:4px}dialog input,dialog textarea{width:100%;padding:8px;font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px}dialog section{border-top:1px solid var(--line);padding:10px 0}dialog textarea{min-height:80px}.actions{flex-wrap:wrap}
+</style>
+<header><strong>离线书架</strong><button id="back">返回在线书库</button></header>
+<nav id="tools" hidden></nav>
+<main></main><dialog></dialog>
+<footer hidden><button id="prev">上一页</button><span></span><button id="next">下一页</button></footer>
+<script src="/offline.js" type="module"></script>
+</html>

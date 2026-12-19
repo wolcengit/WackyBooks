@@ -48,18 +48,19 @@ async function chapterHTML(body, kind) {
   return '<!doctype html>' + doc.documentElement.outerHTML;
 }
 
-export async function openProse(container, response, format, position, signal, onPosition, onError, applyZoom) {
+export async function openProse(container, response, format, position, signal, onPosition, onError, applyZoom, cfi) {
   const isEpub = format === 'epub';
-  let archive;
+  let archive,data,plain;
   if (isEpub) {
-    const data = await response.arrayBuffer();
+    data = await response.arrayBuffer();
     try {
       archive = await createArchiveFromJszip(await JSZip.loadAsync(data));
     } catch (error) {
       throw new Error('EPUB 文件损坏，无法读取压缩包。', { cause: error });
     }
   } else {
-    archive = await createArchiveFromText(await response.blob(), { mimeType: 'text/plain' });
+    plain=await response.blob();
+    archive = await createArchiveFromText(plain, { mimeType: 'text/plain' });
   }
   let reader;
   let updates;
@@ -91,7 +92,7 @@ export async function openProse(container, response, format, position, signal, o
     reader = createReader({
       manifest,
       theme: theme(),
-      target: isEpub ? { type: 'spineItem', value: Math.max(0, Math.min(position, manifest.spineItems.length - 1)) } : undefined,
+      target: cfi ? { type: 'cfi', value: cfi } : isEpub ? { type: 'spineItem', value: Math.max(0, Math.min(position, manifest.spineItems.length - 1)) } : undefined,
       getResource: item => defer(async () => {
         const resourcePath = item.containerUri ?? decodeURIComponent(item.href.replace(/^file:\/\//, '').split(/[?#]/, 1)[0]);
         const { body, params } = await generateResourceFromArchive(archive, resourcePath);
@@ -121,7 +122,7 @@ export async function openProse(container, response, format, position, signal, o
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     if ((await ready).status === 'error') throw new Error(isEpub ? 'EPUB 章节无法加载。' : 'TXT 内容无法加载。');
     signal.throwIfAborted();
-    if (!isEpub && position > 0) {
+    if (!cfi && !isEpub && position > 0) {
       // The document can be ready while pagination still reports a single page.
       const { begin } = await firstValueFrom(reader.pagination.state$.pipe(
         filter(state => state.isSettled), timeout(15000),
@@ -137,12 +138,25 @@ export async function openProse(container, response, format, position, signal, o
       const pages = Math.max(1, begin.numberOfPagesInSpineItem);
       const count = manifest.spineItems.length;
       onPosition(isEpub ? chapter : page, isEpub ? count : pages,
-        Math.round(100 * (chapter + (page + 1) / pages) / count));
+        Math.round(100 * (chapter + (page + 1) / pages) / count), begin.cfi);
     });
     navigation = reader.navigation.readingPosition$.subscribe(value => {
       if (value.status === 'error') onError();
     });
     return {
+      titles: manifest.spineItems.map((item,i)=>item.title || item.id || '第 '+(i+1)+' 章'),
+      async sectionText(index) {
+        const item=manifest.spineItems[index];
+        const path=item.containerUri ?? decodeURIComponent(item.href.replace(/^file:\/\//,'').split(/[?#]/,1)[0]);
+        const {body}=await generateResourceFromArchive(archive,path);
+        const text=typeof body==='string'?body:await body.text();
+        if(!isEpub)return text;
+        const doc=new DOMParser().parseFromString(await chapterHTML(text,'text/html'),'text/html');
+        doc.querySelectorAll('script,style,noscript').forEach(n=>n.remove());
+        return doc.body.textContent;
+      },
+      locate(index,range){reader.navigation.goToCfi(reader.cfi.generateCfiFromRange(range,manifest.spineItems[index]));},
+      frame(index){return reader.spineItemsManager.get(manifest.spineItems[index]?.id)?.renderer.getDocumentFrame()?.contentDocument;},
       relayout: () => reader.layout(),
       turn(forward) {
         const right = forward !== (manifest.readingDirection === 'rtl');
@@ -157,6 +171,10 @@ export async function openProse(container, response, format, position, signal, o
     };
   } catch (error) {
     destroy();
+    if (cfi && !signal.aborted) {
+      container.dispatchEvent(new CustomEvent('wb:locatorFallback',{bubbles:true}));
+      return openProse(container,new Response(isEpub?data:plain),format,position,signal,onPosition,onError,applyZoom);
+    }
     throw error;
   }
 }

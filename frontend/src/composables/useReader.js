@@ -1,3 +1,4 @@
+import { sectionProgress } from '../lib/readingTools.js';
 import { videoFormats, imageFormats, downloadFormats } from '../lib/media.js';
 import { playbackMode, preferredSubtitle } from '../lib/video.js';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
@@ -5,7 +6,7 @@ import { useStorage } from '@vueuse/core';
 import { zoomText } from '../lib/readerZoom.js';
 import { bookURL } from '../format.js';
 
-export function useReader({ api, catalog, signed, identity, notice }, { page, book }, audio) {
+export function useReader({ api, catalog, signed, identity, notice, sync, onLogout }, { page, book }, audio) {
   const position = ref(0), progress = ref(null), pageCount = ref(null), textReader = ref(null);
   const proseReader = ref(null), foliateReader = ref(null), imageHost = ref(null), imageSource = ref(null), videoSource = ref(null);
   let readerView;
@@ -25,6 +26,14 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
   watch(zoom, () => readerView?.relayout?.());
   const emptyVideo = () => ({ audio: [], subtitles: [], audioID: '', subtitleID: '', duration: 0, mode: '', delay: 0, delayDraft: 0, streaming: false, hdr: '', tone: false, bitmap: false });
   const videoState = ref(emptyVideo()), videoReload = ref(0);
+  function nativePosition(state) {
+    if (!activeReading || activeReading.id !== state.id) return;
+    position.value = Math.floor(state.position);
+    progress.value = state.progress;
+    videoStarted = true;
+    savePosition(activeReading);
+    if (state.closed) readerView?.restart?.(false);
+  }
   function retryVideo() { videoReload.value++; }
   watch(audio.playing, playing => {
     if (playing) videoSource.value?.querySelector('video')?.pause();
@@ -59,11 +68,43 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
   function readingActive() {
     return document.visibilityState === 'visible' && document.hasFocus();
   }
+  const pdfStart = ref(null);
+  let locator, visit, videoStarted;
+  function pdfPage(index, count) {
+    if (!activeReading || !count || index < 0) return;
+    position.value = index;
+    progress.value = Math.round(100 * (index + 1) / count);
+    locator = { V: 1 };
+    savePosition(activeReading);
+  }
+  let jumpTarget;
+  function jumpFromLibrary(mark) { jumpTarget=mark; }
+  function mark() {
+    if (!visit || !activeReading) return null;
+    return { ...snapshot(), ID: visit.id, ContentVersion: visit.record.ContentVersion };
+  }
+  function jump(mark) {
+    if (!visit || visit.id !== mark.ID || visit.record.ContentVersion !== mark.ContentVersion) return;
+    jumpTarget = mark;
+    videoReload.value++;
+  }
+  function snapshot() {
+    return { Position: csvRows.value ? position.value * csvPageSize : position.value,
+      Progress: progress.value, Locator: locator };
+  }
   function savePosition(reading, keepalive = false) {
     if (reading !== activeReading || !signed.value) return;
     const now = performance.now();
     const elapsedMS = reading.since === null ? 0 : Math.min(30000, Math.round(now - reading.since));
     reading.since = readingActive() ? now : null;
+    if (reading.visit) {
+      const data = snapshot();
+      const signature = JSON.stringify(data);
+      const Heartbeat = signature === reading.last;
+      reading.last = signature;
+      reading.pending = sync.save(reading.visit, { ...data, ElapsedMS: elapsedMS, Heartbeat });
+      return reading.pending;
+    }
     const savedPosition = csvRows.value ? position.value * csvPageSize : position.value;
     const payload = { id: reading.id, position: savedPosition, progress: progress.value, elapsedMS };
     // Keep writes for the current reading visit in the order that changes occurred.
@@ -73,10 +114,14 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
       catalog.value.reading[reading.id] = record;
     }).catch(error => { if (activeReading === reading) notice.value = error.message; });
   }
+  function markNavigation() {
+    if (activeReading) activeReading.navigated = true;
+  }
   function setPage(value) {
+    markNavigation();
     if (Number.isInteger(value) && value >= 0 && value < pageCount.value) readerView?.go(value);
   }
-  function turnProse(forward) { readerView?.turn(forward); }
+  function turnProse(forward) { markNavigation(); readerView?.turn(forward); }
   function followCHMLink(event) {
     const link = event.target.closest('a[data-chapter]');
     if (!link) return;
@@ -93,14 +138,38 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     if (document.fullscreenElement === imageHost.value) void document.exitFullscreen();
     else void imageHost.value?.requestFullscreen().catch(error => { notice.value = error.message; });
   }
+  function restoreScroll(fallback) {
+    const el = textReader.value;
+    if (el) el.scrollTop = locator ? (locator.Ratio || 0) * Math.max(0, el.scrollHeight - el.clientHeight) : fallback;
+  }
   function textProgress() {
     const element = textReader.value;
     if (!element) return null;
     const range = element.scrollHeight - element.clientHeight;
     return range <= 0 ? 100 : Math.min(100, Math.max(0, Math.round(100 * element.scrollTop / range)));
   }
+  function chmScroll(){
+    const el=chmReader.value, reading=activeReading;
+    if(!el||!reading?.navigated||previewBusy.value)return;
+    const {Ratio,percent}=sectionProgress(el,position.value,pageCount.value);
+    locator={V:1,Ratio};
+    progress.value=percent;
+    clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>savePosition(reading),250);
+  }
   function textScroll() {
-    if (!activeReading || !textReader.value || configPreview.value?.chunked) return;
+    if (!activeReading || !textReader.value) return;
+    const el = textReader.value;
+    locator = { V: 1, Ratio: el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight), Encoding: detectedEncoding.value };
+    locator.Ratio = Math.max(0, Math.min(1, locator.Ratio));
+    if (configPreview.value?.chunked) {
+      const {Ratio,percent}=sectionProgress(el,position.value,pageCount.value);
+      locator.Ratio=Ratio;
+      progress.value=percent;
+      clearTimeout(scrollTimer);
+      const reading = activeReading;
+      scrollTimer = setTimeout(() => savePosition(reading), 250);
+      return;
+    }
     position.value = Math.max(0, Math.round(textReader.value.scrollTop));
     progress.value = textProgress();
     clearTimeout(scrollTimer);
@@ -140,6 +209,10 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     flushReading();
     const lastSave = activeReading?.pending;
     if (activeReading) clearInterval(activeReading.timer);
+    sync.close(visit);
+    visit = locator = null;
+    pdfStart.value = null;
+    videoStarted = false;
     activeReading = null;
     const generation = ++readerGeneration;
     readerView?.destroy();
@@ -161,14 +234,26 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     if (!item) return;
     await lastSave;
     if (generation !== readerGeneration) return;
-    const previous = catalog.value.reading[id];
-    position.value = previous?.Position || 0;
     try {
+      const opened = await sync.open('book', item, () => videoReload.value++);
+      if (generation !== readerGeneration) { sync.close(opened); return; }
+      visit = opened;
+      if (visit) visit.snapshot = snapshot;
+      const target = jumpTarget;
+      jumpTarget = null;
+      const jumping = target && target.ID === id && target.ContentVersion === visit?.record.ContentVersion;
+      if(target && target.ID===id && !jumping)notice.value='文件版本已变化，已恢复当前版本进度';
+      const previous = jumping ? target : visit?.record || catalog.value.reading[id];
+      position.value = previous?.Position || 0;
+      locator = previous?.Locator ?? null;
+      if (encoding && encoding !== locator?.Encoding) locator = null;
+      let initialCFI = locator?.CFI;
       if (downloadFormats.includes(item.Format)) {
         previewError.value = '此格式暂不支持在线预览，请下载原文件查看。';
         return;
       }
       if (item.Format === 'pdf') {
+        pdfStart.value = { id, generation, page: locator || position.value ? position.value : undefined };
         progress.value = previous?.Progress ?? null;
       } else if (item.Format === 'chm') {
         previewBusy.value = true;
@@ -178,7 +263,7 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
         chmTitles.value = titles;
         pageCount.value = titles.length;
         position.value = Math.max(0, Math.min(position.value, titles.length - 1));
-        const go = async (index, fragment) => {
+        const go = async (index, fragment, ratio=0) => {
           if (index < 0 || index >= titles.length || controller.signal.aborted) return;
           previewBusy.value = true;
           previewError.value = '';
@@ -189,8 +274,8 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
               chmBody.value = body;
               position.value = index;
               progress.value = Math.round(100 * (index + 1) / titles.length);
-              if (activeReading) savePosition(activeReading);
             }
+            locator = fragment ? { V: 1, Anchor: fragment.slice(0, 256) } : ratio ? {V:1,Ratio:ratio} : null;
           } catch (error) {
             if (!controller.signal.aborted) previewError.value = error.message;
             return;
@@ -200,13 +285,17 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
           await nextTick();
           const host = chmReader.value;
           if (controller.signal.aborted || !host) return;
-          host.scrollTop = 0;
+          host.scrollTop = ratio*Math.max(0,host.scrollHeight-host.clientHeight);
           if (fragment) {
             host.querySelector('[data-anchor="' + CSS.escape(fragment) + '"]')?.scrollIntoView({ block: 'start' });
           }
+          const measurement=sectionProgress(host,index,titles.length);
+          progress.value=measurement.percent;
+          locator={...locator,V:1,Ratio:measurement.Ratio};
+          if (activeReading) savePosition(activeReading);
         };
         readerView = { go, turn: forward => go(position.value + (forward ? 1 : -1)), destroy() {} };
-        await go(position.value);
+        await go(position.value, locator?.Anchor,locator?.Ratio);
         if (generation !== readerGeneration) return;
       } else {
         previewBusy.value = true;
@@ -215,6 +304,10 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
         const response = videoFormats.includes(item.Format) || imageFormats.includes(item.Format) ? null : await fetchPage(position.value);
         if (generation !== readerGeneration) return;
         detectedEncoding.value = response?.headers.get('X-Text-Encoding') || '';
+        if (locator?.Encoding && locator.Encoding !== detectedEncoding.value) {
+          initialCFI = undefined;
+          locator = null;
+        }
         if (response?.headers.has('X-Text-Pages')) {
           const show = async part => {
             const text = await part.text();
@@ -223,7 +316,15 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
             pageCount.value = Number(part.headers.get('X-Text-Pages'));
             progress.value = Math.round(100 * (position.value + 1) / pageCount.value);
             configPreview.value = { text, chunked: true };
-            if (textReader.value) textReader.value.scrollTop = 0;
+            await nextTick();
+            if (generation !== readerGeneration) return;
+            if (activeReading) locator = null;
+            restoreScroll(0);
+            if (textReader.value) {
+              const {Ratio,percent}=sectionProgress(textReader.value,position.value,pageCount.value);
+              locator={V:1,Ratio,Encoding:detectedEncoding.value};
+              progress.value=percent;
+            }
             if (activeReading) savePosition(activeReading);
           };
           await show(response);
@@ -248,26 +349,31 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
             markdownPreview.value = `<pre>${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</pre>`;
           }
           await nextTick();
+          restoreScroll(position.value);
         } else if (foliateFormats.includes(item.Format)) {
           const { openFoliate } = await loadReaderModule('/vendor/readers/foliate.js');
           await nextTick();
           if (generation !== readerGeneration) return;
           const view = await openFoliate(foliateReader.value, response, position.value,
-            (index, count, fraction) => {
+            (index, count, fraction, cfi) => {
               if (generation !== readerGeneration) return;
               const percent = Math.round(100 * (Number.isFinite(fraction) ? fraction : (index + 1) / count));
-              const changed = index !== position.value || percent !== progress.value;
+              const changed = index !== position.value || percent !== progress.value || cfi !== locator?.CFI;
+              locator = cfi ? { V: 1, CFI: cfi, Encoding: detectedEncoding.value } : null;
               position.value = index;
               pageCount.value = count;
               progress.value = percent;
-              if (changed && activeReading) savePosition(activeReading);
+              if (changed && activeReading) {
+                if (activeReading.navigated || !activeReading.visit) savePosition(activeReading);
+                else activeReading.last = JSON.stringify(snapshot());
+              }
             }, () => {
               if (generation !== readerGeneration) return;
               previewError.value = '章节加载失败，请重新打开书籍。';
               pageCount.value = null;
               readerView?.destroy();
               readerView = undefined;
-            }, controller.signal, item.Format, applyZoom);
+            }, controller.signal, item.Format, applyZoom, initialCFI);
           if (generation !== readerGeneration) { view.destroy(); return; }
           readerView = view;
         } else if (['epub', 'txt'].includes(item.Format)) {
@@ -283,14 +389,18 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
             readerView = undefined;
           };
           const view = await openProse(proseReader.value, response, item.Format, position.value, controller.signal,
-            (index, count, percent) => {
+            (index, count, percent, cfi) => {
               if (generation !== readerGeneration) return;
-              const changed = index !== position.value || percent !== progress.value;
+              const changed = index !== position.value || percent !== progress.value || cfi !== locator?.CFI;
+              locator = cfi ? { V: 1, CFI: cfi, Encoding: detectedEncoding.value } : null;
               position.value = index;
               pageCount.value = count;
               progress.value = percent;
-              if (changed && activeReading) savePosition(activeReading);
-            }, stopWithError, applyZoom);
+              if (changed && activeReading) {
+                if (activeReading.navigated || !activeReading.visit) savePosition(activeReading);
+                else activeReading.last = JSON.stringify(snapshot());
+              }
+            }, stopWithError, applyZoom, initialCFI);
           if (generation !== readerGeneration) {
             view.destroy();
             return;
@@ -369,10 +479,11 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
               onPlay() {
                 if (!active()) return;
                 requestedPlay = true;
-                audio.element.value?.pause();
+                videoStarted = true;
+                audio.pause();
               },
               onPosition(seconds, percent, flush) {
-                if (!active()) return;
+                if (!active() || (!videoStarted && seconds === 0 && position.value > 0)) return;
                 position.value = seconds;
                 // A replay without a known duration must clear the old completion flag.
                 progress.value = percent ?? (progress.value === 100 || progress.value === 0 ? 0 : null);
@@ -443,7 +554,7 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
             configPreview.value = { text, html };
             await nextTick();
             if (generation !== readerGeneration) return;
-            textReader.value.scrollTop = position.value;
+            restoreScroll(position.value);
             position.value = Math.round(textReader.value.scrollTop);
             progress.value = textProgress();
           }
@@ -451,12 +562,12 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
         if (generation !== readerGeneration) return;
         previewBusy.value = false;
       }
-      const reading = { id, identity: identity.value, since: readingActive() ? performance.now() : null, pending: Promise.resolve() };
+      const reading = { id, visit, last: jumping || imageFormats.includes(item.Format) ? '' : JSON.stringify(snapshot()), identity: identity.value, since: readingActive() ? performance.now() : null, pending: Promise.resolve() };
       activeReading = reading;
       savePosition(reading);
       reading.timer = setInterval(() => {
         if (readingActive()) savePosition(reading);
-      }, 15000);
+      }, 5000);
     } catch (error) {
       if (generation !== readerGeneration) return;
       previewBusy.value = false;
@@ -466,7 +577,11 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     }
   });
 
+  onLogout(() => { flushReading(); return activeReading?.pending; });
   const listeners = [
+    [window, 'keydown', markNavigation],
+    [window, 'pointerdown', markNavigation],
+    [window, 'wheel', markNavigation],
     [window, 'focus', trackVisibility],
     [window, 'blur', trackVisibility],
     [window, 'pageshow', trackVisibility],
@@ -485,5 +600,17 @@ export function useReader({ api, catalog, signed, identity, notice }, { page, bo
     if (activeReading) clearInterval(activeReading.timer);
   });
 
-  return { zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, seekVideo, selectAudio, selectSubtitle, delaySubtitle, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
+  function sections() {
+    if(readerView?.sectionText)return readerView;
+    if(chmTitles.value.length)return {titles:chmTitles.value,sectionText:async i=>{
+      const html=await (await api(bookURL(book.value,'chapter')+'?index='+i)).json();
+      return new DOMParser().parseFromString(html,'text/html').body.textContent;
+    }};
+    if(configPreview.value?.chunked)return {titles:{length:pageCount.value},sectionText:async i=>(await api(bookURL(book.value,'file')+'?preview=1&page='+i+'&encoding='+encodeURIComponent(detectedEncoding.value))).text()};
+  }
+  function fallbackVideo(){
+    if(compatibleVideo.value)readerView?.restart?.(true);
+    else {retryPlayback=true;compatibleVideo.value=true;}
+  }
+  return { jumpFromLibrary, chmScroll, sections, fallbackVideo, nativePosition, mark, jump, markNavigation, pdfStart, pdfPage, zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, seekVideo, selectAudio, selectSubtitle, delaySubtitle, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
 }

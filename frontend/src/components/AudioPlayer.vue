@@ -1,13 +1,25 @@
 <script setup>
 import { ListMusic, Play, Pause, SkipBack, SkipForward, RotateCcw, RotateCw, X, Download, Timer } from '@lucide/vue';
 import { useAppContext } from '../context.js';
+import { ref, watch } from 'vue';
 import { clock } from '../composables/useAudio.js';
 import MediaSeek from './MediaSeek.vue';
 import AudioArt from './AudioArt.vue';
 import MediaActions from './MediaActions.vue';
-const { audio } = useAppContext();
+const { audio, session } = useAppContext();
 const { element, current, playing, time, duration, rate, mode, sleep, index, total, queue, start, queueOpen, queueSize, error, quality, output } = audio;
+const history=ref(null);
+watch(current,()=>{history.value=null;});
+async function loadHistory(){
+  if(history.value){history.value=null;return;}
+  const item=current.value;
+  try{
+    const result=await (await session.api('/api/progress?kind=track&history=1&id='+item.ID)).json();
+    if(item===current.value)history.value=result;
+  }catch(e){session.notice.value=e.message;}
+}
 function toggleQueue() {
+  history.value=null;
   queueOpen.value = !queueOpen.value;
   if (queueOpen.value) audio.showQueue();
 }
@@ -21,24 +33,36 @@ function toggleQueue() {
         <button :disabled="start + queueSize>=total" @click="audio.showQueue(start + queueSize)" title="下一页">下一页</button>
         <button @click="toggleQueue" title="收起队列"><X /></button>
       </div>
-      <div v-for="(t,i) in queue" :key="t.ID" class="queue-row" :class="{ selected:t.ID===current.ID }">
+      <button v-if="session.identity.value?.offlineSync && !audio.localQueue.value" @click="loadHistory">{{ history?'返回队列':'收听历史' }}</button>
+      <template v-if="history">
+        <p v-if="!history.length">暂无收听历史</p>
+        <div v-for="h in history" :key="h.Revision" class="queue-row">
+          <button @click="audio.seek(h.Position);toggleQueue()">{{ clock(h.Position) }} · {{ h.Device }} · {{ new Date(h.Opened).toLocaleString() }}</button>
+        </div>
+      </template>
+      <div v-else v-for="(t,i) in queue" :key="t.ID" class="queue-row" :class="{ selected:t.ID===current.ID }">
         <button @click="audio.jump(start+i)"><span>{{ start+i+1 }}. {{ t.Title }} · {{ t.Artist }}</span></button>
         <MediaActions :item="t" compact />
       </div>
     </section>
+    <div v-if="audio.nativeConflict.value" class="error" role="alert">
+      {{ audio.nativeConflict.value.Device || '其他设备' }}已播放到 {{ clock(audio.nativeConflict.value.Position) }}
+      <button @click="audio.command('resolve', { keep: false })">跳到最新</button>
+      <button @click="audio.command('resolve', { keep: true })">保留当前位置</button>
+    </div>
     <div v-if="error" class="error" role="alert">{{ error }} <a :href="'/api/audio/file?download&id='+current.ID" download>下载原文件</a></div>
     <div class="now"><AudioArt :id="current.Cover && current.ID" /><div><strong>{{ current.Title }}</strong><small>{{ current.Artist }} · {{ current.Album }}</small>
       <small class="signal" role="status">{{ current.Cue ? 'CUE · ' : '' }}{{ current.Format.toUpperCase() }} · {{ output === 'direct' ? (current.Codec === 'midi' ? '合成播放' : '直放') : output ? '转为 '+output.toUpperCase() : '准备中' }}</small></div><MediaActions :item="current" compact /></div>
     <div class="transport">
       <button title="上一首" aria-label="上一首" :disabled="!index && ['order','one'].includes(mode)" @click="audio.step(-1)"><SkipBack /></button>
       <button title="后退 15 秒" aria-label="后退 15 秒" @click="audio.seek(time-15)"><RotateCcw /></button>
-      <button class="primary" :title="playing?'暂停':'播放'" :aria-label="playing?'暂停':'播放'" @click="playing ? element.pause() : audio.play()"><Pause v-if="playing" /><Play v-else /></button>
+      <button class="primary" :title="playing?'暂停':'播放'" :aria-label="playing?'暂停':'播放'" @click="playing ? audio.pause() : audio.play()"><Pause v-if="playing" /><Play v-else /></button>
       <button title="前进 15 秒" aria-label="前进 15 秒" @click="audio.seek(time+15)"><RotateCw /></button>
       <button title="下一首" aria-label="下一首" :disabled="index+1>=total && ['order','one'].includes(mode)" @click="audio.step(1)"><SkipForward /></button>
     </div>
     <div class="timeline"><span>{{ clock(time) }}</span><MediaSeek :key="current.ID" :duration="duration" :position="time" step="0.1" aria-label="播放进度" @seek="audio.seek" /><span>{{ clock(duration) }}</span></div>
     <div class="tools">
-      <select v-model="quality" aria-label="音频输出" title="自动优先直放，可强制转换为 FLAC 或 MP3">
+      <select v-if="!audio.localQueue.value" v-model="quality" aria-label="音频输出" title="自动优先直放，可强制转换为 FLAC 或 MP3">
         <option value="auto">自动</option><option value="flac">FLAC</option><option value="mp3">MP3</option>
       </select>
       <select v-model="mode" aria-label="播放模式"><option value="order">顺序</option><option value="random">随机</option><option value="loop">列表循环</option><option value="one">单曲循环</option></select>

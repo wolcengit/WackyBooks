@@ -1,0 +1,127 @@
+package org.wackybooks.app
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.os.Bundle
+import android.webkit.CookieManager
+import org.json.JSONObject
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
+
+/** Self-contained instrumentation smoke test. No real server or account required. */
+class OfflineChecks:Instrumentation() {
+    override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
+    override fun onStart() {
+        val result=runCatching { exercise() }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, chunk checkpoints, range resume, content version and reader isolation") }
+        finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
+    }
+    private fun exercise() {
+        val reader="a".repeat(32)
+        val bytes=ByteArray(400000){(it%199).toByte()}
+        val server=ServerSocket(0,8,InetAddress.getByName("127.0.0.73"))
+        val site=Site("http://127.0.0.73:"+server.localPort)
+        val shelf=OfflineShelf(targetContext,site,reader)
+        val other=OfflineShelf(targetContext,site,"b".repeat(32))
+        var resumed=false
+        val requests=java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val responder=thread(isDaemon=true) {
+            while(!server.isClosed) {
+                val socket=runCatching {server.accept()}.getOrNull() ?: break
+                runCatching {socket.use {
+                    val input=it.getInputStream().bufferedReader()
+                    val url=input.readLine().split(' ')[1]
+                    val headers=generateSequence {input.readLine()}.takeWhile {h->h.isNotEmpty()}.toList()
+                    val range=headers.firstOrNull {h->h.startsWith("Range:",true)}?.substringAfter("bytes=")?.substringBefore('-')?.toInt() ?: 0
+                    val payload=when {
+                        url=="/device.xml"->"""<root><device><friendlyName>TV</friendlyName><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/control</controlURL></service></device></root>""".toByteArray()
+                        url=="/control"->"""<root><RelTime>00:12:34</RelTime></root>""".toByteArray()
+                        url=="/api/session"->"""{"readerKey":"$reader"}""".toByteArray()
+                        url.startsWith("/api/progress")->"""{"Revision":1,"Position":0,"ContentVersion":"v1"}""".toByteArray()
+                        url.startsWith("/api/book/2/file")-> {
+                            val part=url.substringAfterLast('=').toInt();requests.add(part);"part-$part".toByteArray()
+                        }
+                        url.contains("/file")->bytes.copyOfRange(range,bytes.size)
+                        else->ByteArray(0)
+                    }
+                    val status=if(range>0) {resumed=true;"206 Partial Content\r\nContent-Range: bytes $range-${bytes.lastIndex}/${bytes.size}"} else "200 OK"
+                    val pages=if(url.startsWith("/api/book/2/file"))"X-Text-Pages: 4\r\n" else ""
+                    val out=it.getOutputStream();out.write("HTTP/1.1 $status\r\nConnection: close\r\n${pages}Content-Length: ${payload.size}\r\n\r\n".toByteArray());out.write(payload);out.flush()
+                }}
+            }
+        }
+        try {
+            runOnMainSync { CookieManager.getInstance().setCookie(site.origin,"wacky_session=offline-test; Path=/") }
+            val peer=InetAddress.getByName("127.0.0.73")
+            val tv=Dlna.describe(peer,site.origin+"/device.xml")
+            check(tv.label=="TV" && Dlna.millis(Dlna.action(tv,"GetPositionInfo")["RelTime"])==754000L)
+            check(runCatching {Dlna.describe(peer,"http://127.0.0.1/device.xml")}.isFailure)
+            val item=JSONObject("""{"kind":"book","id":1,"format":"pdf","title":"test"}""")
+            check(runCatching {shelf.download(item){n,_->if(n>=65536)error("paused")}}.isFailure)
+            check(shelf.partial("book-1").length()>0 && shelf.list().length()==0)
+            shelf.download(item){_,_->}
+            check(resumed && shelf.file("book-1")!!.readBytes().contentEquals(bytes))
+            check(shelf.verify("book-1")=="ok")
+            val plain=requireNotNull(shelf.file("book-1"))
+            java.io.RandomAccessFile(plain,"rw").use { it.write(17) }
+            check(shelf.verify("book-1")=="damaged")
+            check(runCatching {shelf.encryptExisting("book-1"){true}}.isFailure)
+            java.io.RandomAccessFile(plain,"rw").use { it.write(0) }
+            check(other.list().length()==0 && other.file("book-1")==null)
+            shelf.update("book-1",JSONObject("""{"Revision":2,"Position":8,"ContentVersion":"v1"}"""))
+            shelf.update("book-1",JSONObject("""{"Revision":1,"Position":3,"ContentVersion":"v1"}"""))
+            check(shelf.entry("book-1")!!.getJSONObject("record").getInt("Position")==8)
+            shelf.update("book-1",JSONObject("""{"Revision":3,"Position":1,"ContentVersion":"v2"}"""))
+            check(shelf.entry("book-1")!!.getBoolean("outdated"))
+            check(runCatching {shelf.download(item){n,_->if(n>=65536)error("paused")}}.isFailure)
+            check(shelf.file("book-1")!!.readBytes().contentEquals(bytes))
+            check(runCatching {shelf.encryptExisting("book-1"){false}}.isFailure)
+            check(shelf.file("book-1")==plain)
+            shelf.encryptExisting("book-1"){true}
+            check(!plain.exists() && shelf.verify("book-1")=="ok")
+            check(shelf.open("book-1").use{it.readBytes()}.contentEquals(bytes))
+            check(shelf.entry("book-1")!!.getJSONObject("record").getInt("Position")==8)
+            shelf.remove("book-1");check(shelf.list().length()==0)
+            val roots=shelf.destinations()
+            if(roots.length()>1)shelf.selectVolume(roots.getJSONObject(1).getString("id"))
+            shelf.encrypted=true
+            shelf.download(item){_,_->}
+            val encrypted=requireNotNull(shelf.file("book-1"))
+            check(!encrypted.readBytes().contentEquals(bytes))
+            check(shelf.open("book-1",260000).use {it.readBytes()}.contentEquals(bytes.copyOfRange(260000,bytes.size)))
+            CastRelay(InetAddress.getByName("127.0.0.1"),site,1,shelf,"mp4").use {relay->
+                val c=java.net.URL(relay.url).openConnection() as java.net.HttpURLConnection
+                try{
+                    c.setRequestProperty("Range","bytes=260000-269999")
+                    check(c.responseCode==206 && c.contentLengthLong==10000L)
+                    check(c.inputStream.use {it.readBytes()}.contentEquals(bytes.copyOfRange(260000,270000)))
+                }finally{c.disconnect()}
+            }
+            java.io.RandomAccessFile(encrypted,"rw").use {f->val b=f.read();f.seek(0);f.write(b xor 1)}
+            check(runCatching {shelf.open("book-1").use {it.read()}}.isFailure)
+            shelf.remove("book-1")
+            val text=JSONObject("""{"kind":"book","id":2,"format":"txt","title":"parts"}""")
+            check(runCatching {shelf.download(text){n,_->if(n>12)error("paused")}}.isFailure)
+            shelf.download(text){_,_->}
+            check(requests==listOf(0,1,2,2,3)){requests.toString()}
+            check(shelf.open("book-2").bufferedReader().use {it.readText()}=="part-0part-1part-2part-3")
+            check(shelf.entry("book-2")!!.getJSONArray("offsets").length()==5)
+            shelf.selectVolume("internal")
+            check(shelf.open("book-2").bufferedReader().use {it.readText()}=="part-0part-1part-2part-3")
+            shelf.partial("local-123").writeText("portable")
+            shelf.finishImport(123,"test.txt","txt")
+            val archive=DocumentArchive(shelf);val bytesOut=java.io.ByteArrayOutputStream()
+            check(archive.write(bytesOut)==1)
+            val backup=bytesOut.toByteArray()
+            check(runCatching {DocumentArchive(other).read(backup.inputStream()){true}}.isFailure)
+            shelf.remove("local-123")
+            check(archive.read(backup.inputStream()){true}==1)
+            check(archive.read(backup.inputStream()){true}==0)
+            check(shelf.open("local-123").bufferedReader().use {it.readText()}=="portable")
+        } finally {
+            server.close();responder.join(1000);shelf.clear()
+            runOnMainSync { CookieManager.getInstance().setCookie(site.origin,"wacky_session=; Max-Age=0; Path=/") }
+        }
+    }
+}

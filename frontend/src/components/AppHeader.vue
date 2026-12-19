@@ -1,4 +1,5 @@
 <script setup>
+import { android, client, send } from '../platform/index.js';
 import { ref, watch } from 'vue';
 import { onClickOutside, onKeyStroke } from '@vueuse/core';
 import { LayoutGrid, List, ArrowLeft, ChevronDown, Download, House, Info, LogOut, Menu, Search, UserRound, Settings, Users, LibraryBig, Sparkles, X } from '@lucide/vue';
@@ -12,7 +13,7 @@ import LibrarySidebar from './LibrarySidebar.vue';
 
 const {
   listMode,
-  session: { identity, admin, query, logout },
+  session: { identity, admin, query, logout, sync },
   routing: { standalone, parts, page, book, adminPage, account, adminNavigation, back, go },
   searchState: { search },
 } = useAppContext();
@@ -39,6 +40,7 @@ watch(parts, closeMenus);
       <Button variant="outline" size="sm" @click="back"><ArrowLeft />返回</Button>
       <Button variant="ghost" size="sm" as="a" href="#home" aria-label="首页"><House /><span class="max-sm:hidden">首页</span></Button>
       <strong v-if="page==='read'" class="truncate">{{ book?.DisplayName || book?.Title }}</strong>
+      <strong v-else-if="page==='device'">{{ client.capabilities ? '下载与同步' : '同步状态' }}</strong>
       <strong v-else-if="page==='about'">关于</strong>
       <strong v-else-if="adminPage || page==='profile'" class="truncate">{{ adminPage || '个人中心' }}</strong>
     </template>
@@ -76,8 +78,11 @@ watch(parts, closeMenus);
           <template v-if="admin">
             <Button variant="ghost" v-for="[route, label] in adminNavigation" :key="route" @click="go(route)"><component :is="adminIcons[route]" />{{ label }}</Button>
           </template>
+          <Button v-if="sync.supported()" variant="ghost" @click="go('device')"><Download />{{ client.capabilities ? '下载与同步' : '同步状态' }}</Button>
           <Button variant="ghost" @click="go('about')"><Info />关于</Button>
-          <Button variant="ghost" class="text-destructive" @click="logout"><LogOut />退出登录</Button>
+          <Button v-if="android && sync.supported()" variant="ghost" @click="send('offline')"><Download />离线书架</Button>
+          <Button v-if="android" variant="ghost" @click="send('settings')"><Settings />切换服务器</Button>
+          <Button variant="ghost" class="text-destructive"  @click="logout"><LogOut />退出登录</Button>
         </div>
       </details>
     </div>

@@ -1,0 +1,245 @@
+"""Run from the repository root with Python Playwright and Chromium installed."""
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import tempfile
+import time
+import wave
+import zipfile
+
+from playwright.sync_api import sync_playwright
+
+
+def wait_for(fetch, condition):
+    for _ in range(100):
+        value = fetch()
+        if condition(value):
+            return value
+        time.sleep(0.1)
+    raise AssertionError(value)
+
+
+def exercise(browser, base, directory):
+    errors = []
+    rejected = []
+    password = secrets.token_urlsafe(16)
+    setup = browser.new_page()
+    setup.set_content("".join(
+        f'<div style="break-after:page">WackyBooks Page {i}</div>' for i in range(1, 13)))
+    setup.pdf(path=directory / "demo.pdf")
+    (directory / "story.txt").write_text("A paragraph for cross-screen reading.\n" * 1500)
+    with zipfile.ZipFile(directory / 'journey.epub', 'w') as epub:
+        epub.writestr('mimetype', 'application/epub+zip')
+        epub.writestr('META-INF/container.xml', '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+        epub.writestr('book.opf', '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">wb-journey</dc:identifier><dc:title>Journey</dc:title><dc:language>en</dc:language></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/><item id="two" href="two.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/><itemref idref="two"/></spine></package>')
+        for name in ('one','two'):
+            epub.writestr(name+'.xhtml', f'<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{name}</title></head><body><p>Chapter {name} destination</p></body></html>')
+    with wave.open(str(directory / "music.wav"), "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", "NONE"))
+        audio.writeframes(bytes(8000 * 2 * 90))
+    for _ in range(100):
+        try:
+            if setup.request.get(base + "/api/session").ok:
+                break
+        except Exception:
+            time.sleep(0.1)
+    assert setup.request.post(base + "/api/login", data={"password": password}).ok
+    assert setup.request.post(base + "/api/library", data={
+        "Name": "Progress test", "Directory": str(directory), "Kind": "mixed"}).ok
+    wait_for(lambda: setup.request.get(base + "/api/scan/status").json(), lambda busy: not busy)
+    books = setup.request.get(base + "/api/catalog?view=library&library=1").json()["books"]
+    ids = {book["Format"]: book["ID"] for book in books}
+    setup.close()
+
+    def client(width):
+        page = browser.new_page(viewport={"width": width, "height": 860}, has_touch=width < 600)
+        def check_response(response):
+            if response.status == 409:
+                rejected.append(response.request.post_data_json)
+        page.on("response", check_response)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(base, wait_until="networkidle")
+        page.locator("#password").fill(password)
+        page.locator("button[type=submit]").click()
+        page.wait_for_selector(".layout")
+        page.wait_for_load_state("networkidle")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        return page
+
+    # A browser must retain ordinary web actions. Enhanced controls appear only
+    # after the native host has announced its capabilities.
+    pc, mobile = client(1366), client(390)
+    assert not pc.get_by_text('下载本页到离线书架').count()
+    app = browser.new_page(viewport={"width": 390, "height": 860}, has_touch=True)
+    app.on("pageerror", lambda e: errors.append(str(e)))
+    app.add_init_script("""window.sent=[];window.WackyBooksHost={postMessage(raw){
+      const msg=JSON.parse(raw);sent.push(msg);
+      const reply=data=>queueMicrotask(()=>this.onmessage({data:JSON.stringify(data)}));
+      if(msg.type==='ready')reply({type:'client',capabilities:3,version:'1.2.0',code:4,brightness:-1});
+      if(msg.type==='downloads')reply({type:'downloads',count:2,free:2048,used:100,wifi:false,
+        tasks:[{key:'book-3',title:'Demo task',state:'running',done:512,size:1024,speed:64}]});
+    }}""")
+    app.goto(base)
+    app.locator('#password').fill(password)
+    app.locator('button[type=submit]').click()
+    app.wait_for_selector('.layout')
+    app.get_by_role('button',name='保存离线').first.click()
+    assert app.evaluate("sent.some(m=>m.type==='downloads' && m.action==='enqueue' && m.items[0].id>0)")
+    app.get_by_role('button', name='多选').first.click()
+    app.locator('dialog[open] input[type=checkbox]').first.check()
+    app.get_by_text('跨页继续选',exact=True).first.click()
+    app.get_by_role('button',name='多选').first.click()
+    app.get_by_role('button',name='下载所选 1 项').click()
+    app.goto(base+'/#device')
+    app.get_by_text('Demo task').wait_for()
+    app.get_by_role('button',name='暂停',exact=True).click()
+    assert app.evaluate("sent.some(m=>m.type==='downloads' && m.action==='pause' && m.key==='book-3')")
+    assert app.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    app.get_by_text('查看登录设备',exact=True).click()
+    app.locator('.device article strong').filter(has_text='· 本机').wait_for()
+    app.get_by_label('同时下载').select_option('3')
+    assert app.evaluate("sent.some(m=>m.type==='downloads' && m.action==='parallel' && m.value===3)")
+    app.evaluate("""async()=>{
+      const reader=(await (await fetch('/api/session')).json()).readerKey;
+      const prefix='wackybooks:shelf:'+reader+':';
+      localStorage.setItem(prefix+'cleanup',JSON.stringify({days:1}));
+      localStorage.setItem(prefix+'book-9',JSON.stringify({favorite:true,tags:['test']}));
+    }""")
+    app.once('dialog',lambda d:d.accept())
+    app.get_by_text('备份阅读记录',exact=True).click()
+    backup=app.evaluate("JSON.parse(sent.find(m=>m.type==='exportText').text)")
+    assert len(backup['entries'])==1 and backup['entries'][0][0].endswith(':book-9')
+    import json
+    fake=dict(backup,entries=[['wackybooks:shelf:'+backup['reader']+':cleanup','{"days":1}']])
+    def restore(data):
+        app.locator('input[type=file]').set_input_files(dict(name='records.json',mimeType='application/json',buffer=json.dumps(data).encode()))
+    restore(fake)
+    app.get_by_text('恢复失败',exact=False).first.wait_for()
+    app.evaluate('(k)=>localStorage.removeItem(k)',backup['entries'][0][0])
+    app.once('dialog',lambda d:d.accept())
+    with app.expect_navigation():restore(backup)
+    assert app.evaluate('(k)=>JSON.parse(localStorage.getItem(k)).favorite',backup['entries'][0][0])
+    # A subscription schedules each new track once, even when refreshed twice.
+    app.evaluate("""reader=>localStorage.setItem('wackybooks:subscriptions:'+reader, JSON.stringify({albums:[{name:'Test',library:'1',initialized:true,seen:[1]}]}))""",backup['reader'])
+    app.route('**/api/audio?*album=Test*',lambda r:r.fulfill(json={'total':2,'items':[dict(ID=i,Kind='music',Format='mp3',Title='Part '+str(i)) for i in (1,2)]}))
+    app.reload()
+    app.wait_for_function("sent.some(m=>m.action==='enqueue'&&m.items[0].automatic)")
+    app.get_by_text('已订阅专辑',exact=False).first.click()
+    with app.expect_response(lambda r:'album=Test' in r.url):app.get_by_text('检查新增曲目').click()
+    assert app.evaluate("sent.filter(m=>m.action==='enqueue'&&m.items[0].automatic).map(m=>m.items.map(i=>i.id))")==[[2]]
+    app.get_by_text('取消订阅',exact=True).click()
+    app.goto(base+'/#about')
+    app.get_by_text('检查更新',exact=False).first.click()
+    assert app.evaluate("sent.some(m=>m.type==='checkUpdate')")
+    app.get_by_text('从 GitHub 检查更新',exact=True).click()
+    assert app.evaluate("sent.some(m=>m.type==='checkRelease')")
+    app.close()
+
+    def progress(fmt):
+        return pc.request.get(f"{base}/api/progress?kind=book&id={ids[fmt]}").json()
+
+    def pdf(page):
+        page.goto(f"{base}/#read/{ids['pdf']}")
+        page.wait_for_function("""() => document.querySelector('iframe')?.contentWindow
+            .PDFViewerApplication?.isInitialViewSet""")
+        page.wait_for_timeout(400)
+        return page.frames[1]
+
+    desktop = pdf(pc)
+    desktop.evaluate("PDFViewerApplication.page = 5")
+    wait_for(lambda: progress("pdf"), lambda p: p["Position"] == 4)
+    pc.get_by_role('button', name='书签、笔记与阅读设置').click()
+    pc.get_by_placeholder('写下想法，留空可保存为书签').fill('Cross-device bookmark')
+    pc.get_by_role('button', name='保存笔记').click()
+    pc.locator('.marks article').get_by_text('Cross-device bookmark').wait_for()
+    pc.locator('.marks article').get_by_text('编辑',exact=True).click()
+    pc.get_by_placeholder('写下想法，留空可保存为书签').fill('Updated bookmark')
+    pc.get_by_text('保存修改',exact=True).click()
+    pc.locator('.marks article').get_by_text('Updated bookmark').wait_for()
+    with pc.expect_download() as download:
+        pc.get_by_text('导出 Markdown',exact=True).click()
+    assert 'Updated bookmark' in download.value.path().read_text()
+    pc.get_by_text('进度历史',exact=True).click()
+    pc.locator('.marks .results button').first.wait_for()
+    pc.locator('.marks header button').click()
+    phone = pdf(mobile)
+    mobile.get_by_role('button', name='书签、笔记与阅读设置').click()
+    mobile.locator('.marks article').get_by_text('Updated bookmark').wait_for()
+    mobile.locator('.marks header button').click()
+    assert phone.evaluate("PDFViewerApplication.page") == 5
+    phone.evaluate("PDFViewerApplication.page = 8")
+    wait_for(lambda: progress("pdf"), lambda p: p["Position"] == 7)
+    desktop.evaluate("PDFViewerApplication.page = 3")
+    pc.locator(".sync-choice").wait_for()
+    assert progress("pdf")["Position"] == 7
+    pc.get_by_text("跳到最新").click()
+    pc.wait_for_function("""() => document.querySelector('iframe')?.contentWindow
+        .PDFViewerApplication?.page === 8""")
+    pc.goto(f"{base}/#read/{ids['txt']}")
+    pc.get_by_text("下一页", exact=True).first.click()
+    saved = wait_for(lambda: progress("txt"), lambda p: bool(p["Locator"]))
+    assert saved["Locator"]["CFI"].startswith("epubcfi(")
+    pc.get_by_role('button',name='书签、笔记与阅读设置').click()
+    pc.get_by_placeholder('查找正文').fill('cross-screen')
+    pc.get_by_role('button',name='查找',exact=True).click()
+    pc.locator('.marks .results button').first.wait_for()
+    pc.locator('.marks header button').click()
+    mobile.goto(f"{base}/#read/{ids['txt']}")
+    mobile.get_by_text("下一页", exact=True).first.wait_for()
+    mobile.wait_for_timeout(600)
+    assert progress("txt")["Revision"] == saved["Revision"]
+    mobile.context.set_offline(True)
+    mobile.get_by_text("下一页", exact=True).first.click()
+    mobile.wait_for_function("Object.keys(localStorage).some(k => k.startsWith('wackybooks:progress:'))")
+    mobile.context.set_offline(False)
+    mobile.evaluate("window.dispatchEvent(new Event('online'))")
+    wait_for(lambda: progress("txt"), lambda p: p["Revision"] > saved["Revision"])
+    pc.goto(f"{base}/#read/{ids['epub']}")
+    pc.get_by_text('下一页',exact=True).first.wait_for()
+    pc.get_by_role('button',name='书签、笔记与阅读设置').click()
+    pc.get_by_placeholder('查找正文').fill('Chapter two destination')
+    pc.get_by_role('button',name='查找',exact=True).click()
+    pc.locator('.marks .results button').filter(has_text='Chapter two').click(timeout=8000)
+    chapter=wait_for(lambda: progress('epub'),lambda p:p['Position']==1 and p.get('Locator'))
+    mobile.goto(f"{base}/#read/{ids['epub']}")
+    mobile.wait_for_function("document.querySelector('.reader-pagination input')?.value==='2'")
+    mobile.wait_for_timeout(700)
+    assert progress('epub')['Revision']==chapter['Revision']
+    mobile.close()
+    pc.goto(base + "/#music")
+    pc.get_by_text("music", exact=True).first.click()
+    pc.wait_for_function("document.querySelector('audio').currentTime > 0.5")
+    pc.locator('button[aria-label="暂停"]').click()
+    sound = wait_for(lambda: pc.request.get(base + "/api/progress?kind=track&id=1").json(),
+                     lambda p: p["Position"] > 0)
+    assert sound["Duration"] == 90
+    pc.locator('button[aria-label="播放队列"]').click()
+    pc.get_by_text('收听历史',exact=True).click()
+    pc.locator('.queue-row button').first.click()
+    assert not errors, errors
+    assert pc.locator(".sync-choice").count() == 0
+    assert [v["Position"] for v in rejected if not v.get("Heartbeat")] == [2], rejected
+    print("Rejected stale heartbeats", sum(bool(v.get("Heartbeat")) for v in rejected))
+    print("PASS desktop/mobile PDF conflict, EPUB cross-chapter search and resume, TXT CFI, offline retry, audio progress, subscription deduplication")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as temp, sync_playwright() as playwright:
+        root = Path(temp)
+        media = root / "books"
+        media.mkdir()
+        binary = root / "wackybooks"
+        subprocess.run(["go", "build", "-o", binary, "./cmd/wackybooks"], check=True)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            addr = f"127.0.0.1:{sock.getsockname()[1]}"
+        env = dict(os.environ, WACKY_ADDR=addr, WACKY_DATA=str(root / "data"), WACKY_PROGRESS_SYNC="1")
+        server = subprocess.Popen([binary], env=env)
+        try:
+            with playwright.chromium.launch() as browser:
+                exercise(browser, "http://" + addr, media)
+        finally:
+            server.terminate()
+            server.wait(timeout=10)

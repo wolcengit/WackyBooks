@@ -141,3 +141,10 @@ func TestVideoFFmpeg(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeSubtitleShift(t *testing.T) {
+	in := []byte("WEBVTT\n\n00:12.010 --> 00:00:13.210 align:start\nHello\n")
+	if out := string(shiftVTT(in, -11000)); out != "WEBVTT\n\n00:00:01.010 --> 00:00:02.210 align:start\nHello\n" {
+		t.Fatal(out)
+	}
+}

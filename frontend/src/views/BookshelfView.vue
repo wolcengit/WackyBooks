@@ -1,4 +1,7 @@
 <script setup>
+import OfflineSelection from '../components/OfflineSelection.vue';
+import { client } from '../platform/index.js';
+import { enqueue } from '../platform/download.js';
 import { audioFormats, videoFormats, imageFormats } from '../lib/media.js';
 import { computed } from 'vue';
 import { BookPlus, LibraryBig, Plus, BookOpen, ArrowRight, FolderClosed, ChevronsRight } from '@lucide/vue';
@@ -112,6 +115,8 @@ function playTrack(track) {
         </div>
         <button v-if="page==='favorites'" class="danger" @click="deleteList(section.name)">删除清单</button>
       </div>
+      <OfflineSelection v-if="client.capabilities >= 3" :items="[...section.books,...section.tracks]" />
+      <button class="batch-save" v-if="client.capabilities && (section.books.length || section.tracks.length)" @click="enqueue([...section.books,...section.tracks])">下载本页到离线书架</button>
       <div v-if="section.books.length || section.tracks.length" class="book-grid">
         <article v-for="item in section.books" :key="item.key">
           <BookCover :item="item" />
@@ -159,6 +164,7 @@ function playTrack(track) {
 </template>
 
 <style scoped>
+.batch-save { margin-bottom: 14px; color:var(--accent-dark); font-size:.86rem; }
 .bookshelf { max-width: 1680px; margin-inline: auto; padding-top: clamp(20px, 2.2vw, 36px); }
 .home-banner {
   position: relative;

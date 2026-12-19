@@ -1,3 +1,5 @@
+import { android, client } from '../platform/index.js';
+import { useProgress } from "./useProgress.js";
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 
 export function useSession() {
@@ -85,7 +87,7 @@ export function useSession() {
         resetCatalog();
         void loadSession().catch(() => {});
       }
-      throw Object.assign(new Error(error.error || '请求失败'), { status: response.status });
+      throw Object.assign(new Error(error.error || '请求失败'), { status: response.status, current: error.current });
     }
     return response;
   }
@@ -169,18 +171,24 @@ export function useSession() {
   }
   function login() {
     return task(async () => {
-      const user = await (await api('/api/login', 'POST', { username: username.value, password: password.value })).json();
+      await (await api('/api/login', 'POST', { username: username.value, password: password.value })).json();
       password.value = '';
       setup.value = false;
-      identity.value = { username: user.Username, admin: user.Admin, source: user.Source, version: user.Version };
+      identity.value = await loadSession();
       catalogLoaded.value = false;
       signed.value = true;
     });
   }
   function logout() {
+    if (android && !window.confirm('退出将删除本账号的服务器下载和下载任务。确定退出？')) return;
+    const keepLocal = android && client.capabilities >= 3 && !window.confirm('同时永久删除本机导入的文档和笔记？选择取消可保留，重新登录同一账号后可访问。');
     return task(async () => {
-      await beforeLogout?.();
+      for (const fn of [...beforeLogout].reverse()) await fn();
+      if (sync.pendingCount()) await sync.manual();
+      if (sync.pendingCount() && !window.confirm('仍有 '+sync.pendingCount()+' 项记录没有同步。确定永久删除并退出？取消可返回“下载与同步”处理。')) return;
       await api('/api/logout', 'POST');
+      sync.clear(keepLocal);
+      window.dispatchEvent(new CustomEvent('wb:logout',{detail:{keepLocal}}));
       signed.value = false;
       identity.value = null;
       username.value = 'Admin';
@@ -189,8 +197,9 @@ export function useSession() {
       await loadSession();
     });
   }
-  let beforeLogout;
-  function onLogout(fn) { beforeLogout = fn; }
+  const beforeLogout = [];
+  function onLogout(fn) { beforeLogout.push(fn); }
+  const sync = useProgress({ api, identity, signed, notice, catalog, onLogout });
   function changePassword() {
     return task(async () => {
       await api('/api/password', 'POST', { current: currentPassword.value, password: newPassword.value });
@@ -222,5 +231,5 @@ export function useSession() {
   });
   onUnmounted(resetCatalog);
 
-  return { catalog, ensureCatalog, browsePage, setCatalogTags, setCatalogFavorites, watchScan, scanPending, catalogLoading, catalogLoaded, catalogError, ready, signed, setup, busy, notice, query, password, currentPassword, newPassword, imageVersion, username, ldapEnabled, oidcEnabled, identity, admin, api, loadCatalog, loadSession, task, login, logout, onLogout, changePassword };
+  return { sync, catalog, ensureCatalog, browsePage, setCatalogTags, setCatalogFavorites, watchScan, scanPending, catalogLoading, catalogLoaded, catalogError, ready, signed, setup, busy, notice, query, password, currentPassword, newPassword, imageVersion, username, ldapEnabled, oidcEnabled, identity, admin, api, loadCatalog, loadSession, task, login, logout, onLogout, changePassword };
 }

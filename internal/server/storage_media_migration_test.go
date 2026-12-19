@@ -36,7 +36,7 @@ func TestRetireAudiobooksOnUpgrade(t *testing.T) {
  (3,2,'old.M4B','','audiobook','old','','','','',1,1,'','',1,'','old'),
  (4,3,'old.M4B/#001.M4B','','music','old','','','','',1,1,'','',1,'','old');
  UPDATE audio_tracks SET active=0,source='old.M4B' WHERE id=4;
- INSERT INTO audio_playback SELECT 1,id,15.5,60,1 FROM audio_tracks;
+ INSERT INTO audio_playback(reader_id,track_id,position,duration,updated) SELECT 1,id,15.5,60,1 FROM audio_tracks;
  INSERT INTO audio_favorites SELECT 1,id,20 FROM audio_tracks;
  INSERT INTO audio_tags SELECT 1,id FROM audio_tracks;
  INSERT INTO audio_covers VALUES('shared',X'01'),('old',X'02');
@@ -66,7 +66,7 @@ func TestRetireAudiobooksOnUpgrade(t *testing.T) {
 			t.Fatalf("%s: got %d, want %d, err %v", query, got, want, err)
 		}
 	}
-	check(db, "PRAGMA user_version", 22)
+	check(db, "PRAGMA user_version", 23)
 	check(db, "SELECT count(*) FROM pragma_foreign_key_check", 0)
 	check(db, "SELECT count(*) FROM libraries WHERE instr(lower(formats),'m4b')>0", 0)
 	check(db, "SELECT count(*) FROM audio_covers WHERE hash='shared'", 1)

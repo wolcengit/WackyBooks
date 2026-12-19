@@ -35,6 +35,7 @@ type oidcSettings struct {
 }
 
 type oidcFlow struct {
+	mobile   string
 	config   OIDCConfig
 	nonce    string
 	verifier string
@@ -122,7 +123,14 @@ func (s *Server) oidcLogin(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusTooManyRequests, "OIDC 登录请求过多，请稍后重试")
 		return
 	}
-	s.oidcFlows[state] = oidcFlow{config: config, nonce: nonce, verifier: verifier, expires: now.Add(5 * time.Minute)}
+	mobile := r.URL.Query().Get("mobile")
+	if mobile != "" {
+		if b, err := hex.DecodeString(mobile); err != nil || len(b) != 32 {
+			fail(w, 400, "登录校验码无效")
+			return
+		}
+	}
+	s.oidcFlows[state] = oidcFlow{mobile: mobile, config: config, nonce: nonce, verifier: verifier, expires: now.Add(5 * time.Minute)}
 	http.SetCookie(w, &http.Cookie{
 		Name: "wacky_oidc_state", Value: state, Path: "/api/oidc/callback", HttpOnly: true,
 		Secure: strings.HasPrefix(config.RedirectURL, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: 300,
@@ -222,6 +230,10 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID := token()
 	s.sessions[sessionID] = session
+	if flow.mobile != "" {
+		s.finishMobileLogin(w, flow.mobile, sessionID)
+		return
+	}
 	cookie(w, r, sessionID, 86400, strings.HasPrefix(flow.config.RedirectURL, "https://"))
 	http.Redirect(w, r, "/#home", http.StatusFound)
 }

@@ -59,6 +59,10 @@ npm --prefix frontend/readers run build
 
 Go 和 Docker 构建都会直接嵌入 `internal/webui/dist/`。构建后重新启动 Go 服务验证页面。提交源码时一并提交更新后的入口、入口引用的资源或对应阅读器产物。请保留 `vendor/` 中的资源和许可证，避免提交本地构建遗留的无关文件。
 
+## Android 与跨端回归
+
+Android 独立构建步骤见 [Android 使用说明](docs/android.md)。在已安装 Python Playwright 与 Chromium 的环境中，从仓库根目录执行 `python3 frontend/tests/progress.py`。脚本编译测试服务，使用临时目录、随机端口及独立登录会话，覆盖桌面与移动视口、PDF 并发冲突、TXT 定位、断网恢复和音频进度。
+
 ## 提交前检查
 
 用 `gofmt` 格式化改动的 Go 文件，为行为变化补充测试。运行与改动相关的检查：

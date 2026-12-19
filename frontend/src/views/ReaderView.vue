@@ -1,4 +1,5 @@
 <script setup>
+import ReaderTools from '../components/ReaderTools.vue';
 import { videoFormats } from '../lib/media.js';
 import { ChevronLeft, ChevronRight, Minus, Plus } from '@lucide/vue';
 import { Button } from '@/components/ui/button';
@@ -11,10 +12,10 @@ import MediaActions from '../components/MediaActions.vue';
 import PdfReader from '../components/PdfReader.vue';
 
 const {
-  reader: { zoom, canZoom, paginatedBook, txtEncoding, detectedEncoding, chmReader, chmTitles, chmBody, followCHMLink, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, selectSubtitle, seekVideo, selectAudio, delaySubtitle },
+  reader: { chmScroll, zoom, canZoom, paginatedBook, txtEncoding, detectedEncoding, chmReader, chmTitles, chmBody, followCHMLink, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, selectSubtitle, seekVideo, selectAudio, delaySubtitle },
   session: { catalog, catalogLoading, catalogError, loadCatalog },
   routing: { book },
-  reader: { position, progress, pageCount, textReader, proseReader, foliateReader, imageHost, imageSource, videoSource, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll },
+  reader: { pdfStart, pdfPage, position, progress, pageCount, textReader, proseReader, foliateReader, imageHost, imageSource, videoSource, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll },
 } = useAppContext();
 </script>
 
@@ -22,6 +23,7 @@ const {
   <main class="reader" :style="canZoom ? { '--reader-zoom': zoom + '%' } : undefined">
     <div v-if="book" class="reader-tools">
       <MediaActions :item="book" compact />
+      <ReaderTools :key="book.ID" :item="book" />
       <template v-if="videoFormats.includes(book.Format)">
         <label><input v-model="compatibleVideo" type="checkbox"> 兼容播放</label>
         <label v-if="videoState.hdr" :title="'检测到 ' + videoState.hdr + '，在普通屏幕上建议开启'">
@@ -88,14 +90,14 @@ const {
       未能读取完整视频信息，时长、音轨或内嵌字幕可能缺失。<button type="button" @click="retryVideo">重新读取</button>
     </p>
     <p v-else-if="videoWarning" class="reader-message" role="status">{{ videoWarning }}</p>
-    <PdfReader v-if="book?.Format === 'pdf'" :key="book.ID" :src="bookURL(book, 'file')" />
+    <PdfReader v-if="book?.Format === 'pdf' && pdfStart?.id === book.ID" :key="pdfStart.generation" :initial-page="pdfStart.page" @page="pdfPage" :src="bookURL(book, 'file')" />
     <div v-if="paginatedBook && !configPreview && !previewError" :key="book.ID" class="book-viewport">
       <div v-if="['epub','txt'].includes(book.Format)" ref="proseReader" class="prose-reader" :aria-label="book.Format.toUpperCase() + ' 阅读器'"></div>
       <div v-else ref="foliateReader" class="foliate-reader" aria-label="电子书阅读器"></div>
     </div>
-    <article v-if="markdownPreview" class="markdown-reader" v-html="markdownPreview"></article>
+    <article v-if="markdownPreview" ref="textReader" @scroll.passive="textScroll" class="markdown-reader" v-html="markdownPreview"></article>
     <article v-if="book?.Format === 'chm'" ref="chmReader" class="markdown-reader chm-reader"
-      aria-label="CHM 阅读器" :inert="previewBusy" @click="followCHMLink">
+      aria-label="CHM 阅读器" @scroll.passive="chmScroll" :inert="previewBusy" @click="followCHMLink">
       <div v-html="chmBody"></div>
     </article>
     <div v-if="configPreview" ref="textReader" class="text-reader config-reader" @scroll.passive="textScroll">

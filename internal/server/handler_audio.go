@@ -132,7 +132,7 @@ func (s *Server) audioProgress(w http.ResponseWriter, r *http.Request, session S
 	reader, err := ensureReader(tx, session.readerID)
 	if err == nil {
 		_, err = tx.Exec(`INSERT INTO audio_playback(reader_id,track_id,position,duration,updated) VALUES(?,?,?,?,?)
- ON CONFLICT(reader_id,track_id) DO UPDATE SET position=excluded.position,duration=excluded.duration,updated=excluded.updated`, reader, id, in.Position, in.Duration, time.Now().UnixMilli())
+ ON CONFLICT(reader_id,track_id) DO UPDATE SET revision=audio_playback.revision+1,mutation='',position=excluded.position,duration=excluded.duration,updated=excluded.updated`, reader, id, in.Position, in.Duration, time.Now().UnixMilli())
 	}
 	if err == nil {
 		err = tx.Commit()

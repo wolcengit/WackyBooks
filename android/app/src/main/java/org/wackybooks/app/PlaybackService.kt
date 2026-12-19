@@ -1,0 +1,467 @@
+package org.wackybooks.app
+
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import androidx.media3.common.*
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.Executors
+import kotlin.math.max
+
+/** Playback is owned by this service even when the activity has been destroyed. */
+@androidx.media3.common.util.UnstableApi
+class PlaybackService : MediaSessionService() {
+    companion object {
+        @Volatile var online=false
+        var observer: ((String,String) -> Unit)? = null
+        private var service: PlaybackService? = null
+        fun widgetState(context:Context):Boolean? {
+            val owner=service ?:return null
+            val t=owner.track ?:return null
+            val prefs=context.getSharedPreferences("sites",0)
+            if(t.reader!=prefs.getString("reader",null) || t.site.origin!=prefs.getString("origin",null))return null
+            return owner.player.isPlaying
+        }
+        fun toggleWidget(context:Context){
+            val playing=widgetState(context) ?:return
+            val owner=service ?:return
+            owner.command(JSONObject().put("reader",owner.track?.reader).put("action",if(playing)"pause" else "play"))
+        }
+        fun reconnect(site:Site,reader:String){
+            val owner=service ?: return
+            val t=owner.track ?: return
+            if(t.reader==reader && t.site.origin==site.origin && t.queue!=null) {
+                t.cookie=site.cookie().orEmpty();t.expires=0;owner.save()
+            }
+        }
+        // Wait behind the last persisted playback snapshot before reporting logout losses.
+        fun finishWrites(done:()->Unit) {
+            val owner=service ?: return done()
+            owner.io.execute {owner.handler.post {done()}}
+        }
+        fun ownsPending(site: Site, reader: String, id: Long): Boolean =
+            service?.track?.let { it.site.origin == site.origin && it.reader == reader && it.id == id } == true
+        fun dispatch(context: Context, site: Site, data: JSONObject) {
+            if (data.optString("action")=="load") {
+                context.startService(Intent(context,PlaybackService::class.java)
+                    .putExtra("origin",site.origin).putExtra("data",data.toString()))
+            } else service?.takeIf { it.track?.site?.origin==site.origin }?.command(data)
+        }
+    }
+
+    private class Track(val site: Site, val item: JSONObject, val filter: String, val index: Int, val total: Int,
+                        val reader: String, @Volatile var cookie: String, @Volatile var record: JSONObject, val queue: List<Long>?=null) {
+        var local=false
+        val id=item.getLong("ID")
+        val storageKey="${site.origin}|${reader}|$id"
+        var duration=max(item.optDouble("Seconds",0.0),record.optDouble("Duration",0.0))
+        var offset=0.0
+        var output="direct"
+        var ticket=""
+        @Volatile var expires=0L
+        @Volatile var conflict: JSONObject?=null
+        @Volatile var pending: JSONObject?=null
+        var lastPosition = -1.0
+        @Synchronized fun authorize(): String {
+            if (SystemClock.elapsedRealtime()>=expires) {
+                check(cookie==site.cookie())
+                val grant=site.json("/api/audio/ticket",JSONObject(),cookie=cookie)
+                check(grant.getString("readerKey")==reader)
+                ticket=grant.getString("token")
+                expires=SystemClock.elapsedRealtime()+15*60*1000
+            }
+            return ticket
+        }
+    }
+    private val pendingStore by lazy { getSharedPreferences("pending-audio", MODE_PRIVATE) }
+    private val handler=Handler(Looper.getMainLooper())
+    private val io=Executors.newSingleThreadExecutor()
+    private lateinit var player: ExoPlayer
+    private lateinit var session: MediaSession
+    @Volatile private var track: Track?=null
+    private var mode="order"
+    private var quality="auto"
+    private var nextSave=0L
+    private var generation=0
+    private var sleepUntil=0L
+    private var ready=false
+    private var error=""
+    private var changing=false
+    private var reconnectAttempts=0
+
+    override fun onCreate() {
+        super.onCreate()
+        service=this
+        player=ExoPlayer.Builder(this).build().apply {
+            setAudioAttributes(AudioAttributes.DEFAULT,true)
+            setHandleAudioBecomingNoisy(true)
+            setWakeMode(C.WAKE_MODE_LOCAL)
+            addListener(object: Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    val t=track ?: return
+                    if (state==Player.STATE_READY) {
+                        reconnectAttempts=0
+                        ready=true
+                        if (duration>0 && (t.output=="direct" || t.duration<=0)) t.duration=t.offset+duration/1000.0
+                    }
+                    if (state==Player.STATE_ENDED && ready) {
+                        save(true)
+                        ready=false
+                        step(1,true)
+                    }
+                    publish()
+                }
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (!isPlaying && ready && !changing) save()
+                    LibraryWidget.refresh(this@PlaybackService)
+                    publish()
+                }
+                override fun onPlayerError(e: PlaybackException) {
+                    val t=track ?: return
+                    if(!t.local && e.errorCode in 2000..2002 && reconnectAttempts<5){
+                        val attempt=++reconnectAttempts
+                        val version=generation;val at=position(t);val resume=player.playWhenReady
+                        error="连接中断，正在重试 $attempt/5";publish()
+                        handler.postDelayed({if(version==generation && track===t && player.playerError!=null && resume && player.playWhenReady)load(t,at,true,t.output)},1000L shl attempt)
+                    } else if (t.queue==null && quality=="auto" && t.output!="mp3") load(t,position(t),true,"mp3")
+                    else { error="音频无法播放，请检查网络或切换输出格式"; publish() }
+                }
+            })
+        }
+        val controls = object : ForwardingPlayer(player) {
+            override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
+                .add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .build()
+            override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
+            override fun seekToNext() = step(1)
+            override fun seekToNextMediaItem() = step(1)
+            override fun seekToPrevious() = step(-1)
+            override fun seekToPreviousMediaItem() = step(-1)
+        }
+        session=MediaSession.Builder(this,controls).build()
+        handler.post(tick)
+    }
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val raw=intent?.getStringExtra("data")
+        if (raw==null) return super.onStartCommand(intent,flags,startId)
+        val site=Site(intent.getStringExtra("origin")!!)
+        val d=JSONObject(raw)
+        val reader=d.optString("reader")
+        val prefs=getSharedPreferences("sites",0)
+        if(reader!=prefs.getString("reader",null) || site.origin!=prefs.getString("origin",null)) return START_NOT_STICKY
+        val cookie=site.cookie().orEmpty()
+        val t=if(d.optBoolean("local")) {
+            val shelf=OfflineShelf(this,site,reader)
+            val q=d.optJSONArray("queue") ?: return START_NOT_STICKY
+            val ids=(0 until q.length()).map { q.optLong(it) }.filter {it>0}.distinct()
+            localTrack(shelf,ids,ids.indexOf(d.optLong("id"))) ?: return START_NOT_STICKY
+        } else {
+            if(cookie.isEmpty()) return START_NOT_STICKY
+            Track(site,d.getJSONObject("item"),d.getString("filter"),d.getInt("index"),d.getInt("total"),reader,cookie,d.getJSONObject("record"))
+        }
+        save()
+        reconnectAttempts=0
+        mode=d.optString("mode","order")
+        quality=d.optString("quality","auto")
+        player.setPlaybackSpeed(d.optDouble("rate",1.0).toFloat().coerceIn(0.5f,3f))
+        load(t,resumeAt(t),true)
+        return START_NOT_STICKY
+    }
+
+    private fun localTrack(shelf:OfflineShelf,ids:List<Long>,index:Int):Track? {
+        val id=ids.getOrNull(index) ?: return null
+        val meta=shelf.entry("track-$id") ?: return null
+        val item=JSONObject().put("ID",id).put("Kind","music").put("Title",meta.optString("title"))
+            .put("Artist",meta.optString("artist")).put("Album",meta.optString("album")).put("Format",meta.optString("format"))
+        val t=Track(shelf.site,item,"",index,ids.size,shelf.reader,shelf.site.cookie().orEmpty(),meta.getJSONObject("record"),ids)
+        val pending=pendingStore.getString(t.storageKey,null)?.let { JSONObject(it).optJSONObject("data") }
+        if(pending!=null && pending.optString("ContentVersion")==t.record.optString("ContentVersion")) {
+            t.pending=pending;t.duration=pending.optDouble("Duration",t.duration)
+            t.record.put("Revision",pending.getLong("BaseRevision"))
+        }
+        return t
+    }
+    private fun resumeAt(t: Track): Double {
+        val seconds=(t.pending ?: t.record).optDouble("Position",0.0)
+        return if (t.duration>0 && seconds>=t.duration) 0.0 else seconds
+    }
+    private fun position(t:Track) = (t.offset+player.currentPosition.coerceAtLeast(0)/1000.0)
+        .coerceAtMost(if (t.duration>0) t.duration else Double.MAX_VALUE)
+
+    private fun load(t:Track, seconds:Double, autoplay:Boolean, forced:String?=null) {
+        val version=++generation
+        changing=true
+        ready=false
+        player.stop()
+        track=t
+        error=""
+        t.output=forced ?: if (quality!="auto") quality else if (t.item.optBoolean("Cue")) "flac" else "direct"
+        t.offset=if (t.output=="direct") 0.0 else seconds
+        val shelf=OfflineShelf(this,t.site,t.reader)
+        if(t.queue==null && t.index+1<t.total && mode=="order" && getSharedPreferences("downloads",0).getBoolean(shelf.scope+"prefetch",false)) {
+            covers.execute {runCatching {
+                val result=t.site.json("/api/audio?kind=music&view=tracks&limit=1&offset="+(t.index+1)+"&"+t.filter,ticket=t.authorize())
+                val next=result.getJSONArray("items").getJSONObject(0)
+                val id=next.getLong("ID");val format=next.getString("Format")
+                if(track!==t || shelf.file("track-$id")!=null || !getSharedPreferences("downloads",0).getBoolean(shelf.scope+"prefetch",false))return@execute
+                val item=JSONObject().put("id",id).put("kind","track").put("format",format).put("title",next.optString("Title"))
+                    .put("artist",next.optString("Artist")).put("album",next.optString("Album")).put("order",t.index+1)
+                    .put("cue",next.optBoolean("Cue")).put("convert",format !in listOf("mp3","mp4","m4a","aac","wav","flac","ogg","opus"))
+                DownloadService.control(this,t.site,t.reader,JSONObject().put("action","enqueue").put("items",org.json.JSONArray().put(item)))
+            }}
+        }
+        val key="track-"+t.id
+        val cached=if(forced==null && (t.queue!=null || quality=="auto")) shelf.entry(key) else null
+        val file=if(cached?.optJSONObject("record")?.optString("ContentVersion")==t.record.optString("ContentVersion")) shelf.file(key) else null
+        t.local=file!=null
+        if(file!=null) {
+            t.output="direct";t.offset=0.0
+            val metadata=MediaMetadata.Builder().setTitle(t.item.optString("Title")).setArtist(t.item.optString("Artist")).setAlbumTitle(t.item.optString("Album"))
+            val art=shelf.cover(key)
+            if(art.isFile && art.length()<=1024*1024) runCatching {metadata.setArtworkData(art.readBytes(),MediaMetadata.PICTURE_TYPE_FRONT_COVER)}
+            val media=MediaItem.Builder().setMediaId(t.id.toString()).setUri(android.net.Uri.fromFile(file)).setMediaMetadata(metadata.build()).build()
+            player.setMediaSource(ShelfSource.factory(shelf,key).createMediaSource(media),(seconds*1000).toLong());player.prepare();player.playWhenReady=autoplay
+            nextSave=SystemClock.elapsedRealtime()+5000;changing=false;publish();return
+        }
+        if(t.queue!=null) { changing=false;error="离线文件已移除";publish();return }
+        val path="/api/audio/file?id="+t.id
+        io.execute {
+            try {
+                val ticket=t.authorize()
+                if (t.duration<=0 && t.output!="direct") {
+                    t.duration=t.site.json("$path&info=1",ticket=ticket).optDouble("Seconds",0.0)
+                }
+                handler.post {
+                    if (generation!=version) return@post
+                    val query=if (t.output=="direct") "" else "&compat=${t.output}&start=$seconds"
+                    val metadata=MediaMetadata.Builder().setTitle(t.item.optString("Title")).setArtist(t.item.optString("Artist"))
+                        .setAlbumTitle(t.item.optString("Album")).build()
+                    val media=MediaItem.Builder().setMediaId(t.id.toString()).setUri(t.site.origin+path+query).setMediaMetadata(metadata).build()
+                    val source=ProgressiveMediaSource.Factory { AudioSource(t.site,path+query,t::authorize) }
+                        .createMediaSource(media)
+                    player.setMediaSource(source,((seconds-t.offset)*1000).toLong())
+                    if(t.item.optBoolean("Cover"))artwork(t,version)
+                    player.prepare()
+                    player.playWhenReady=autoplay
+                    nextSave=SystemClock.elapsedRealtime()+5000
+                    changing=false
+                    publish()
+                }
+            } catch (e:Exception) { failed(t,e) }
+        }
+    }
+
+    private val covers=Executors.newSingleThreadExecutor()
+    private fun artwork(t:Track,version:Int){
+        covers.execute {
+            val bytes=runCatching {
+                check(t.site.cookie()==t.cookie)
+                val c=t.site.connect("/api/audio/cover?id="+t.id,t.cookie)
+                try {
+                    check(c.responseCode==200 && c.contentLengthLong<=2L*1024*1024)
+                    c.inputStream.use { stream->
+                        val out=java.io.ByteArrayOutputStream();val buf=ByteArray(8192)
+                        while(true){val n=stream.read(buf);if(n<0)break;require(out.size()+n<=2*1024*1024);out.write(buf,0,n)}
+                        out.toByteArray()
+                    }
+                } finally {c.disconnect()}
+            }.getOrNull() ?:return@execute
+            handler.post {
+                if(generation!=version || track!==t)return@post
+                val current=player.currentMediaItem ?:return@post
+                val meta=current.mediaMetadata.buildUpon().setArtworkData(bytes,MediaMetadata.PICTURE_TYPE_FRONT_COVER).build()
+                player.replaceMediaItem(0,current.buildUpon().setMediaMetadata(meta).build())
+            }
+        }
+    }
+    private fun save(ended:Boolean=false) {
+        val t=track ?: return
+        if (!ready || t.duration<=0 || t.conflict!=null || changing) return
+        val value=if (ended) t.duration else position(t)
+        if (value==t.lastPosition && t.pending==null) return
+        t.lastPosition=value
+        val duration=t.duration
+        io.execute {
+            if (t.conflict!=null) return@execute
+            try {
+                fun write(body:JSONObject):Boolean {
+                    val p=t.site.json("/api/audio/progress?sync=1&id="+t.id,body,t.authorize())
+                    if (p.has("current")) {
+                        t.conflict=p.getJSONObject("current")
+                        handler.post { if (track===t) { player.pause(); publish() } }
+                        return false
+                    }
+                    pendingStore.edit().remove(t.storageKey).apply()
+                    t.record=p
+                    runCatching { OfflineShelf(applicationContext,t.site,t.reader).update("track-"+t.id,p) }
+                    t.pending=null
+                    return true
+                }
+                val previous=t.pending
+                val body=if(previous!=null && previous.getDouble("Position")==value) previous else
+                    JSONObject().put("ReaderKey",t.reader).put("Position",value).put("Duration",duration).put("Device","Android · "+android.os.Build.MODEL.take(28))
+                        .put("BaseRevision",t.record.getLong("Revision")).put("MutationID",UUID.randomUUID().toString()).put("ContentVersion",t.record.getString("ContentVersion"))
+                t.pending=body
+                val prefs=getSharedPreferences("sites",MODE_PRIVATE)
+                if(prefs.getString("reader",null)!=t.reader || prefs.getString("origin",null)!=t.site.origin) return@execute
+                val entry=JSONObject().put("id",t.id).put("kind","track").put("title",t.item.optString("Title")).put("data",body)
+                if(previous!=null && previous!==body) entry.put("parent",previous.getString("MutationID"))
+                pendingStore.edit().putString(t.storageKey,entry.toString()).commit()
+                // The short-lived ticket is bound to the reader even while the offline shelf is open.
+                if (t.queue!=null && t.cookie.isEmpty()) return@execute
+                if(previous!=null && previous!==body) {
+                    val latest=t.site.json("/api/progress?kind=track&id="+t.id,ticket=t.authorize())
+                    if(latest.optString("MutationID")==previous.getString("MutationID")) {
+                        t.record=latest;body.put("BaseRevision",latest.getLong("Revision"))
+                    }
+                }
+                if(write(body)) handler.post { if(track===t) error="" }
+            } catch (e:Exception) { failed(t,e) }
+        }
+    }
+
+    private fun failed(t:Track,e:Exception) {
+        handler.post {
+            if (t!==track) return@post
+            if (!t.local && (e is IllegalStateException || e is ResponseError && e.status in listOf(401,403,404))) {
+                ready=false
+                player.stop()
+                error="登录已过期或曲目不可用，请重新登录"
+            } else error=if (t.pending!=null) "进度待同步" else "连接失败，请重新选择曲目"
+            publish()
+        }
+    }
+
+    private fun step(delta:Int, automatic:Boolean=false) {
+        val t=track ?: return
+        if (automatic && mode=="one") { load(t,0.0,true); return }
+        var next=t.index+delta
+        if (mode=="random" && t.total>1) next=(t.index+(1 until t.total).random())%t.total
+        if (next !in 0 until t.total) {
+            if (mode!="loop" && mode!="random") return
+            next=(next+t.total)%t.total
+        }
+        if (!automatic) save()
+        if(t.queue!=null) {
+            val shelf=OfflineShelf(this,t.site,t.reader)
+            val newTrack=localTrack(shelf,t.queue,next)
+            if(newTrack!=null) load(newTrack,resumeAt(newTrack),true) else {error="该曲目已移除";publish()}
+            return
+        }
+        val version=++generation
+        io.execute {
+            try {
+                val result=t.site.json("/api/audio?kind=music&view=tracks&limit=1&offset=$next&"+t.filter,ticket=t.authorize())
+                val item=result.getJSONArray("items").getJSONObject(0)
+                val record=t.site.json("/api/progress?kind=track&id="+item.getLong("ID"),ticket=t.authorize())
+                val newTrack=Track(t.site,item,t.filter,next,result.getInt("total"),t.reader,t.cookie,record)
+                handler.post { if (version==generation) load(newTrack,resumeAt(newTrack),true) }
+            } catch (e:Exception) { failed(t,e) }
+        }
+    }
+
+    private fun command(d:JSONObject) {
+        val t=track ?: return
+        if (t.reader!=d.optString("reader")) return
+        when(d.optString("action")) {
+            "close" -> {
+                save(); ready=false; track=null; generation++; player.stop()
+                finishWrites {
+                    if(!ownsPending(t.site,t.reader,t.id)) {
+                        val pending=pendingStore.getString(t.storageKey,null)
+                        if(pending!=null)observer?.invoke(t.site.origin,JSONObject(pending).put("type","pendingAudio").toString())
+                        observer?.invoke(t.site.origin,JSONObject().put("type","audioClosed").put("reader",t.reader).put("id",t.id).toString())
+                    }
+                    if(track==null)stopSelf()
+                }
+            }
+            "flush" -> save()
+            "pause" -> player.pause()
+            "play" -> if (player.playerError!=null) load(t,position(t),true) else if (player.playbackState==Player.STATE_ENDED) load(t,0.0,true) else player.play()
+            "queue" -> {
+                val ids=t.queue ?: return
+                val start=d.optInt("offset").coerceIn(0,ids.size)
+                val count=d.optInt("limit",50).coerceIn(1,500)
+                io.execute {
+                    val shelf=OfflineShelf(this,t.site,t.reader)
+                    val items=org.json.JSONArray()
+                    for(i in start until minOf(ids.size,start+count)) {
+                        val row=localTrack(shelf,ids,i)?.item ?: JSONObject().put("ID",ids[i]).put("Kind","music").put("Title","已移除")
+                        items.put(row)
+                    }
+                    val event=JSONObject().put("type","localQueue").put("reader",t.reader).put("items",items).put("start",start).toString()
+                    handler.post {if(track===t)observer?.invoke(t.site.origin,event)}
+                }
+            }
+            "jump" -> t.queue?.let { ids ->
+                val next=localTrack(OfflineShelf(this,t.site,t.reader),ids,d.optInt("index",-1)) ?: return
+                save();load(next,resumeAt(next),true)
+            }
+            "step" -> step(d.optInt("delta",1))
+            "seek" -> {
+                val sec=d.optDouble("value",0.0).coerceIn(0.0,t.duration)
+                if (t.output=="direct") { player.seekTo((sec*1000).toLong()); save() }
+                else load(t,sec,player.playWhenReady)
+            }
+            "mode" -> mode=d.optString("value")
+            "rate" -> player.setPlaybackSpeed(d.optDouble("value",1.0).toFloat().coerceIn(0.5f,3f))
+            "quality" -> if(t.queue==null) {quality=d.getString("value");load(t,position(t),player.playWhenReady)}
+            "sleep" -> sleepUntil=if (d.optInt("value")==0) 0 else SystemClock.elapsedRealtime()+60000L*d.getInt("value")
+            "resolve" -> {
+                val remote=t.conflict ?: return
+                val keep=d.optBoolean("keep") && remote.optString("ContentVersion")==t.record.optString("ContentVersion")
+                t.record=remote; t.pending=null; t.conflict=null; t.lastPosition=-1.0
+                pendingStore.edit().remove(t.storageKey).apply()
+                if (keep) save() else {
+                    io.execute { runCatching { OfflineShelf(applicationContext,t.site,t.reader).update("track-"+t.id,remote) } }
+                    load(t,resumeAt(t),false)
+                }
+            }
+        }
+        publish()
+    }
+    private fun publish() {
+        val t=track ?: return
+        val listener=observer ?: return
+        listener(t.site.origin,JSONObject().put("type","audioState").put("item",t.item).put("reader",t.reader)
+            .put("index",t.index).put("total",t.total).put("filter",t.filter).put("position",position(t))
+            .put("duration",t.duration).put("playing",player.isPlaying).put("output",t.output)
+            .put("local",t.local).put("offlineQueue",t.queue!=null).put("rate",player.playbackParameters.speed.toDouble()).put("mode",mode)
+            .put("pending",t.pending!=null).put("error",error).put("conflict",t.conflict).put("sleeping",sleepUntil>0).toString())
+    }
+    private val tick=object:Runnable {
+        override fun run() {
+            val now=SystemClock.elapsedRealtime()
+            if (sleepUntil in 1..now) {sleepUntil=0;player.pause()}
+            if (now>=nextSave) {
+                if (player.isPlaying || track?.pending!=null) save()
+                nextSave=now+5000
+            }
+            publish()
+            handler.postDelayed(this,750)
+        }
+    }
+    override fun onDestroy() {
+        generation++
+        handler.removeCallbacks(tick)
+        save()
+        ready=false
+        track=null
+        service=null
+        LibraryWidget.refresh(this)
+        session.release()
+        player.release()
+        covers.shutdownNow();io.shutdown()
+        super.onDestroy()
+    }
+}

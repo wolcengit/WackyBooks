@@ -1,4 +1,7 @@
 <script setup>
+import OfflineSelection from '../components/OfflineSelection.vue';
+import { client } from '../platform/index.js';
+import { enqueue } from '../platform/download.js';
 import { audioFormats } from '../lib/media.js';
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { Play, Search, ChevronLeft } from '@lucide/vue';
@@ -7,9 +10,10 @@ import AudioTracks from '../components/AudioTracks.vue';
 import MediaPagination from '../components/MediaPagination.vue';
 import AudioArt from '../components/AudioArt.vue';
 
-const { session: { catalog, admin, scanPending }, routing: { parts, go }, audio } = useAppContext();
+const { subscriptions, session: { catalog, admin, scanPending }, routing: { parts, go }, audio } = useAppContext();
 const library = ref(parts.value[1] || ''), format = ref('');
 const libraries = computed(() => catalog.value.libraries.filter(l => l.Kind === 'music' || l.Kind === 'mixed' && l.Formats?.some(f => audioFormats.includes(f))));
+const subscribed=computed(()=>subscriptions.albums.value.find(a=>a.name===group.value?.Name&&a.library===String(group.value?.Library||library.value||'')));
 const tabs = { home: '概览', tracks: '歌曲', album: '专辑', artist: '歌手', genre: '流派', folder: '文件夹' };
 const tab = ref('home'), group = ref(null), search = ref(''), query = ref('');
 const data = ref(null), recent = ref(null), busy = ref(false), error = ref(''), offset = ref(0);
@@ -48,6 +52,21 @@ async function load(at = 0, resumeAt = 0) {
   } catch (e) { if (!controller.signal.aborted) error.value = e.message; }
   finally { if (!controller.signal.aborted) busy.value = false; }
 }
+async function saveGroup() {
+  const params = { ...filter.value, view: 'tracks', limit: 100 };
+  const items = [];
+  busy.value = true;
+  try {
+    const signal = request.signal;
+    while (!signal.aborted) {
+      const batch = await audio.list({ ...params, offset: items.length }, signal);
+      items.push(...batch.items);
+      if (!batch.items.length || items.length >= batch.total) break;
+    }
+    if (!signal.aborted) enqueue(items);
+  } catch (e) { if (e.name !== 'AbortError') error.value = e.message; }
+  finally { busy.value = false; }
+}
 let previous = 0;
 function openTab(key, selected = null, at = 0) {
   if (selected) previous = offset.value;
@@ -59,11 +78,14 @@ function openTab(key, selected = null, at = 0) {
 function name(g) { return g.Name === '.' ? '根目录' : g.Name; }
 function libraryName(id) { return libraries.value.find(l => l.ID === id)?.Name; }
 watch(scanPending, (pending, wasPending) => { if (wasPending && !pending) load(offset.value, recent.value?.offset); });
-onUnmounted(() => request?.abort());
+function resume() { if (!document.hidden) load(offset.value, recent.value?.offset); }
+document.addEventListener('visibilitychange', resume);
+onUnmounted(() => { request?.abort(); document.removeEventListener('visibilitychange', resume); });
 load();
 </script>
 <template>
   <main class="content audio-view">
+    <button v-if="audio.resumeQueue.value && !audio.current.value" @click="audio.restoreQueue">恢复播放队列 · {{ audio.resumeQueue.value.title }}</button>
     <div class="page-heading">
       <h1>音频</h1>
       <form @submit.prevent="openTab('tracks')">
@@ -90,6 +112,9 @@ load();
         <button v-if="group" @click="openTab(tab,null,previous)" :title="'返回'+tabs[tab]"><ChevronLeft :size="16" />{{ tabs[tab] }}</button>
         <h2>{{ group ? name(group) : tab==='home' ? '最近更新' : tabs[tab] }}</h2>
         <small v-if="tab!=='home'">{{ data.total }} 项</small>
+        <button v-if="client.capabilities>=3 && tab==='album' && group" @click="subscribed ? subscriptions.remove(subscribed) : subscriptions.subscribe(group,library)">{{ subscribed?'取消订阅':'订阅新增曲目' }}</button>
+        <OfflineSelection v-if="client.capabilities >= 3" :items="data.items" />
+      <button v-if="client.capabilities && data.items.length" :disabled="busy" @click="group ? saveGroup() : enqueue(data.items)">{{ group ? '下载全部' : '下载本页' }}</button>
         <button v-if="data.items.length && tab!=='home'" class="primary" @click="audio.select(filter)"><Play :size="15" />播放全部</button>
       </div>
       <div v-if="data.groups.length" class="art-grid">

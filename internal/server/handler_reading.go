@@ -245,6 +245,7 @@ func (s *Server) saveReading(w http.ResponseWriter, r *http.Request, session Ses
 	}
 	err = tx.QueryRow(`INSERT INTO reading (reader_id,book_id,position,opened_ms,duration_ms,progress) VALUES (?,?,?,?,0,?)
  ON CONFLICT(reader_id,book_id) DO UPDATE SET position=excluded.position,
+ revision=reading.revision+1, mutation='', locator=CASE WHEN reading.position=excluded.position THEN reading.locator ELSE '' END,
  duration_ms=reading.duration_ms+min(?,max(0,excluded.opened_ms-reading.opened_ms)),
  opened_ms=max(reading.opened_ms,excluded.opened_ms),progress=coalesce(excluded.progress,reading.progress)
  RETURNING position,opened_ms,duration_ms,progress`, id, in.ID, in.Position, opened, in.Progress, in.ElapsedMS).
