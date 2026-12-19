@@ -618,20 +618,33 @@ class MainActivity : Activity() {
                 "flushTracks" -> flushTracks(target,key,shelf,view)
                 "resolveTrack" -> {
                     val id=d.optLong("id")
+                    val mutation=d.optString("mutation")
                     val name="${target.origin}|$key|$id"
-                    val raw=pendingAudio.getString(name,null) ?: return@addWebMessageListener
-                    val entry=JSONObject(raw)
-                    val body=entry.getJSONObject("data")
-                    val remote=entry.optJSONObject("conflict") ?: return@addWebMessageListener
-                    if(id<=0 || PlaybackService.ownsPending(target,key,id) ||
-                        body.optString("MutationID")!=d.optString("mutation") || remote.optLong("Revision")!=d.optLong("revision"))return@addWebMessageListener
-                    if(d.optBoolean("keep")){
-                        if(body.getString("ContentVersion")!=remote.getString("ContentVersion"))return@addWebMessageListener
-                        body.put("BaseRevision",remote.getLong("Revision")).put("MutationID",java.util.UUID.randomUUID().toString())
-                        entry.remove("conflict");entry.remove("parent")
-                        pendingAudio.edit().putString(name,entry.toString()).apply()
-                    } else pendingAudio.edit().remove(name).apply()
-                    post("refresh")
+                    shelfWorker.execute {
+                        val ok=runCatching {
+                            check(id>0 && prefs.getString("reader",null)==key && prefs.getString("origin",null)==target.origin)
+                            check(!PlaybackService.ownsPending(target,key,id))
+                            val entry=JSONObject(requireNotNull(pendingAudio.getString(name,null)))
+                            val body=entry.getJSONObject("data")
+                            val remote=entry.getJSONObject("conflict")
+                            check(body.optString("MutationID")==mutation && remote.optLong("Revision")==d.optLong("revision"))
+                            if(d.optBoolean("keep")){
+                                check(body.getString("ContentVersion")==remote.getString("ContentVersion"))
+                                body.put("BaseRevision",remote.getLong("Revision")).put("MutationID",java.util.UUID.randomUUID().toString())
+                                entry.remove("conflict");entry.remove("parent")
+                                check(pendingAudio.edit().putString(name,entry.toString()).commit())
+                            } else {
+                                val version=shelf.entry("track-$id")?.getJSONObject("record")?.optString("ContentVersion")
+                                check(body.getString("ContentVersion")==remote.getString("ContentVersion") ||
+                                    version==remote.getString("ContentVersion") && version==d.optString("version"))
+                                check(pendingAudio.edit().remove(name).commit())
+                            }
+                        }.isSuccess
+                        runOnUiThread {if(view===web){
+                            post("trackResolved",JSONObject().put("id",id).put("mutation",mutation).put("ok",ok))
+                            if(!d.has("version"))post("refresh")
+                        }}
+                    }
                 }
                 "pull" -> {
                     val id=d.optLong("id");val kind=d.optString("kind")
@@ -773,7 +786,17 @@ class MainActivity : Activity() {
                     runCatching {
                         val entry=JSONObject(raw);val body=entry.getJSONObject("data")
                         check(body.getString("ReaderKey")==key && entry.getLong("id")==id)
-                        if(entry.has("conflict"))return@runCatching
+                        if(entry.has("conflict")){
+                            val remote=entry.getJSONObject("conflict")
+                            if(remote.getString("ContentVersion")==body.getString("ContentVersion"))return@runCatching
+                            val latest=target.json("/api/progress?kind=track&id=$id",cookie=cookie)
+                            if(!PlaybackService.ownsPending(target,key,id) && pendingAudio.getString(name,null)==raw){
+                                shelf.update("track-$id",latest)
+                                pendingAudio.edit().putString(name,entry.put("conflict",latest).toString()).apply()
+                                runOnUiThread {if(view===web)post("trackConflict",entry)}
+                            }
+                            return@runCatching
+                        }
                         if(entry.has("parent")){
                             val latest=target.json("/api/progress?kind=track&id=$id",cookie=cookie)
                             if(latest.optString("MutationID")==entry.getString("parent"))body.put("BaseRevision",latest.getLong("Revision"))

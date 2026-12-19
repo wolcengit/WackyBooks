@@ -278,8 +278,20 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
     v.closed = true;
     if (!v.next && !v.pending && !v.remote) remove(v);
   }
+  const versionChanged = v => !!v?.next?.ContentVersion && v.next.ContentVersion !== v.remote?.ContentVersion;
+  function oldPosition(v) {
+    const { Position, Progress } = v.next;
+    if (v.kind === 'track') return Math.floor(Position / 60) + ':' + String(Math.floor(Position % 60)).padStart(2,'0');
+    return Progress != null ? Progress + '%' : '位置 ' + (Position + 1);
+  }
+  async function reviewVersion(v) {
+    if (!active(v) || !versionChanged(v)) return;
+    const previous = oldPosition(v);
+    await resolve(v, false);
+    notice.value = '旧版停在 ' + previous + '。请在新版中重新定位。';
+  }
   async function resolve(v, keep) {
-    if (!active(v)) return;
+    if (!active(v) || !v.remote || (keep && versionChanged(v))) return;
     const latest = v.remote;
     v.remote = null;
     conflicts.value = conflicts.value.filter(x => x !== v);
@@ -374,5 +386,5 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
   const events = [[window,'online'],[window,'pageshow'],[document,'visibilitychange']];
   events.forEach(([target, event]) => target.addEventListener(event, resume));
   onUnmounted(() => events.forEach(([target, event]) => target.removeEventListener(event, resume)));
-  return { lastSync, syncing, audioSnapshot, resolveExtra, pendingItems, retryItem, recent, pendingCount, manual, clear, device, conflicts, resolve, open, close, save, supported };
+  return { lastSync, syncing, audioSnapshot, resolveExtra, pendingItems, retryItem, recent, pendingCount, manual, clear, device, conflicts, resolve, versionChanged, oldPosition, reviewVersion, open, close, save, supported };
 }

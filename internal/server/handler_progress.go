@@ -170,7 +170,7 @@ func (s *Server) writeProgress(w http.ResponseWriter, r *http.Request, session S
 			fail(w, 400, "播放进度无效")
 			return
 		}
-	} else if limit := s.books[id].Pages; in.Position != math.Trunc(in.Position) || in.Position > 1<<40 || (limit > 0 && in.Position >= float64(limit)) {
+	} else if in.Position != math.Trunc(in.Position) || in.Position > 1<<40 {
 		fail(w, 400, "阅读位置无效")
 		return
 	}
@@ -212,6 +212,10 @@ func (s *Server) writeProgress(w http.ResponseWriter, r *http.Request, session S
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
 		reply(w, map[string]any{"error": "另一台设备已更新进度", "current": p})
+		return
+	}
+	if limit := s.books[id].Pages; kind == "book" && limit > 0 && in.Position >= float64(limit) {
+		fail(w, 400, "阅读位置无效")
 		return
 	}
 	now := time.Now().UnixMilli()

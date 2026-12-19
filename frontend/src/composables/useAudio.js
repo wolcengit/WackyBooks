@@ -68,7 +68,7 @@ export function useAudio({ api, notice, signed, onLogout, catalog, sync, identit
     playing.value = state.playing;
     output.value = state.output;
     error.value = state.error;
-    nativeConflict.value = state.conflict;
+    nativeConflict.value = state.conflict && {...state.conflict, versionChanged: state.conflictVersionChanged};
     if (!state.sleeping) sleep.value = 0;
   });
   function save() {

@@ -181,7 +181,7 @@ class PlaybackService : MediaSessionService() {
         mode=d.optString("mode","order")
         quality=d.optString("quality","auto")
         player.setPlaybackSpeed(d.optDouble("rate",1.0).toFloat().coerceIn(0.5f,3f))
-        load(t,resumeAt(t),true)
+        load(t,resumeAt(t),d.optBoolean("autoplay",true))
         return START_NOT_STICKY
     }
 
@@ -191,15 +191,25 @@ class PlaybackService : MediaSessionService() {
         val item=JSONObject().put("ID",id).put("Kind","music").put("Title",meta.optString("title"))
             .put("Artist",meta.optString("artist")).put("Album",meta.optString("album")).put("Format",meta.optString("format"))
         val t=Track(shelf.site,item,"",index,ids.size,shelf.reader,shelf.site.cookie().orEmpty(),meta.getJSONObject("record"),ids)
-        val pending=pendingStore.getString(t.storageKey,null)?.let { JSONObject(it).optJSONObject("data") }
+        val entry=pendingStore.getString(t.storageKey,null)?.let { JSONObject(it) }
+        val pending=entry?.optJSONObject("data")
+        t.conflict=entry?.optJSONObject("conflict")
+        t.pending=pending
         if(pending!=null && pending.optString("ContentVersion")==t.record.optString("ContentVersion")) {
-            t.pending=pending;t.duration=pending.optDouble("Duration",t.duration)
+            t.duration=pending.optDouble("Duration",t.duration)
             t.record.put("Revision",pending.getLong("BaseRevision"))
         }
         return t
     }
+    private fun stalePending(t: Track): Boolean =
+        t.pending?.optString("ContentVersion")?.let { it != t.record.optString("ContentVersion") } == true
+
+    private fun versionConflict(t: Track): Boolean = stalePending(t) ||
+        t.conflict?.optString("ContentVersion")?.let { it != t.record.optString("ContentVersion") } == true
+
     private fun resumeAt(t: Track): Double {
-        val seconds=(t.pending ?: t.record).optDouble("Position",0.0)
+        val record = t.pending?.takeUnless { stalePending(t) } ?: t.record
+        val seconds=record.optDouble("Position",0.0)
         return if (t.duration>0 && seconds>=t.duration) 0.0 else seconds
     }
     private fun position(t:Track) = (t.offset+player.currentPosition.coerceAtLeast(0)/1000.0)
@@ -237,7 +247,7 @@ class PlaybackService : MediaSessionService() {
             val art=shelf.cover(key)
             if(art.isFile && art.length()<=1024*1024) runCatching {metadata.setArtworkData(art.readBytes(),MediaMetadata.PICTURE_TYPE_FRONT_COVER)}
             val media=MediaItem.Builder().setMediaId(t.id.toString()).setUri(android.net.Uri.fromFile(file)).setMediaMetadata(metadata.build()).build()
-            player.setMediaSource(ShelfSource.factory(shelf,key).createMediaSource(media),(seconds*1000).toLong());player.prepare();player.playWhenReady=autoplay
+            player.setMediaSource(ShelfSource.factory(shelf,key).createMediaSource(media),(seconds*1000).toLong());player.prepare();player.playWhenReady=autoplay && t.conflict==null && !stalePending(t)
             nextSave=SystemClock.elapsedRealtime()+5000;changing=false;publish();return
         }
         if(t.queue!=null) { changing=false;error="离线文件已移除";publish();return }
@@ -259,7 +269,7 @@ class PlaybackService : MediaSessionService() {
                     player.setMediaSource(source,((seconds-t.offset)*1000).toLong())
                     if(t.item.optBoolean("Cover"))artwork(t,version)
                     player.prepare()
-                    player.playWhenReady=autoplay
+                    player.playWhenReady=autoplay && t.conflict==null && !stalePending(t)
                     nextSave=SystemClock.elapsedRealtime()+5000
                     changing=false
                     publish()
@@ -293,7 +303,7 @@ class PlaybackService : MediaSessionService() {
     }
     private fun save(ended:Boolean=false) {
         val t=track ?: return
-        if (!ready || t.duration<=0 || t.conflict!=null || changing) return
+        if (!ready || t.duration<=0 || t.conflict!=null || stalePending(t) || changing) return
         val value=if (ended) t.duration else position(t)
         if (value==t.lastPosition && t.pending==null) return
         t.lastPosition=value
@@ -304,7 +314,12 @@ class PlaybackService : MediaSessionService() {
                 fun write(body:JSONObject):Boolean {
                     val p=t.site.json("/api/audio/progress?sync=1&id="+t.id,body,t.authorize())
                     if (p.has("current")) {
-                        t.conflict=p.getJSONObject("current")
+                        val remote=p.getJSONObject("current")
+                        t.conflict=remote
+                        val saved=pendingStore.getString(t.storageKey,null)?.let(::JSONObject)
+                        if(saved!=null && saved.optJSONObject("data")?.optString("MutationID")==body.optString("MutationID")){
+                            pendingStore.edit().putString(t.storageKey,saved.put("conflict",remote).toString()).apply()
+                        }
                         handler.post { if (track===t) { player.pause(); publish() } }
                         return false
                     }
@@ -394,7 +409,12 @@ class PlaybackService : MediaSessionService() {
             }
             "flush" -> save()
             "pause" -> player.pause()
-            "play" -> if (player.playerError!=null) load(t,position(t),true) else if (player.playbackState==Player.STATE_ENDED) load(t,0.0,true) else player.play()
+            "play" -> {
+                if (t.conflict != null || stalePending(t)) return
+                if (player.playerError != null) load(t, position(t), true)
+                else if (player.playbackState == Player.STATE_ENDED) load(t, 0.0, true)
+                else player.play()
+            }
             "queue" -> {
                 val ids=t.queue ?: return
                 val start=d.optInt("offset").coerceIn(0,ids.size)
@@ -426,7 +446,9 @@ class PlaybackService : MediaSessionService() {
             "sleep" -> sleepUntil=if (d.optInt("value")==0) 0 else SystemClock.elapsedRealtime()+60000L*d.getInt("value")
             "resolve" -> {
                 val remote=t.conflict ?: return
-                val keep=d.optBoolean("keep") && remote.optString("ContentVersion")==t.record.optString("ContentVersion")
+                val keep=d.optBoolean("keep")
+                val changed=versionConflict(t)
+                if(changed && (keep || t.queue!=null))return
                 t.record=remote; t.pending=null; t.conflict=null; t.lastPosition=-1.0
                 pendingStore.edit().remove(t.storageKey).apply()
                 if (keep) save() else {
@@ -444,7 +466,9 @@ class PlaybackService : MediaSessionService() {
             .put("index",t.index).put("total",t.total).put("filter",t.filter).put("position",position(t))
             .put("duration",t.duration).put("playing",player.isPlaying).put("output",t.output)
             .put("local",t.local).put("offlineQueue",t.queue!=null).put("rate",player.playbackParameters.speed.toDouble()).put("mode",mode)
-            .put("pending",t.pending!=null).put("error",error).put("conflict",t.conflict).put("sleeping",sleepUntil>0).toString())
+            .put("pending",t.pending!=null).put("error",error).put("conflict",t.conflict)
+            .put("conflictVersionChanged",versionConflict(t))
+            .put("sleeping",sleepUntil>0).toString())
     }
     private val tick=object:Runnable {
         override fun run() {

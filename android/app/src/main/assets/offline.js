@@ -23,6 +23,45 @@ function panel(label,...children){
 }
 const extraKey=(e,key)=>'wackybooks:offline:'+e.reader+':'+key;
 const collectionKey=e=>extraKey(e,'collection-'+e.key);
+const migrationKey=e=>storeKey(e)+':version-change';
+function positionLabel(e,record){
+  if(e.media || e.kind==='track')return clock(record.Position);
+  if(e.format==='pdf')return '第 '+(record.Position+1)+' 页';
+  if(e.offsets || ['epub','chm','cbz','mobi','azw','azw3','fb2'].includes(e.format))return '第 '+(record.Position+1)+' 节';
+  return record.Progress!=null ? record.Progress+'%' : '位置 '+record.Position;
+}
+let awaitingTrackResolution;
+function versionConflict(e,local,remote,discard){
+  const current=e.record.ContentVersion!==local.ContentVersion && !e.outdated &&
+    (!remote || e.record.ContentVersion===remote.ContentVersion);
+  const location=positionLabel(e,local);
+  const buttons=[];
+  if(current){
+    const choose=review=>{
+      if(e.kind==='track'&&!e.conflict)return;
+      if(!review)localStorage.removeItem(migrationKey(e));
+      if(review){
+        const version=e.record.ContentVersion;
+        write(migrationKey(e),{label:location,version});
+        if(read(migrationKey(e))?.version!==version)return;
+      }
+      if(!discard()){if(review)localStorage.removeItem(migrationKey(e));return;}
+      if(e.kind==='track')awaitingTrackResolution={key:e.key,mutation:local.MutationID,review};
+      dialog.close();
+      if(e.kind!=='track'){
+        if(review)show(e);
+        else {localStorage.removeItem(migrationKey(e));send('list');}
+      }
+    };
+    buttons.push(button('打开新版并重新定位',()=>choose(true),'primary'));
+    buttons.push(button('使用服务器位置',()=>choose(false)));
+  }else{
+    buttons.push(button('下载新版文件',()=>{dialog.close();send('batch',{keys:[e.key],remove:false});},'primary'));
+  }
+  panel('《'+e.title+'》文件版本已变化',
+    node('p','旧版停在 '+location+'。下载新版后，可参照旧位置重新定位。'),
+    ...buttons);
+}
 function collection(e,patch){
   const old=prefs(e);change(e,patch);
   if(e.kind==='local')return;
@@ -147,7 +186,7 @@ function render(result) {
   const policyKey='wackybooks:shelf:'+entries[0]?.reader+':cleanup';
   const policy=read(policyKey,{cap:0,days:0});
   const unsyncedBooks=new Set(Object.keys(localStorage).filter(k=>k.startsWith('wackybooks:offline:'+entries[0]?.reader+':')||k.startsWith('wackybooks:progress:'+entries[0]?.reader+':')).map(k=>{const v=read(k);return v?.id??v?.ID;}));
-  const candidates=entries.filter(e=>!e.outdated&&e.kind!=='local'&&!unsyncedBooks.has(e.id)&&!prefs(e).favorite&&!read(progressKey(e))&&!e.pending&&!read(collectionKey(e))&&!(e.kind==='track'&&playing?.item.ID===e.id)).sort((a,b)=>(prefs(a).last||a.saved)-(prefs(b).last||b.saved));
+  const candidates=entries.filter(e=>!e.outdated&&e.kind!=='local'&&!read(migrationKey(e))&&!unsyncedBooks.has(e.id)&&!prefs(e).favorite&&!read(progressKey(e))&&!e.pending&&!read(collectionKey(e))&&!(e.kind==='track'&&playing?.item.ID===e.id)).sort((a,b)=>(prefs(a).last||a.saved)-(prefs(b).last||b.saved));
   let used=result.used;
   const outdated=candidates.filter(e=>{
     if(!finished(e,position(e)))return false;
@@ -160,7 +199,7 @@ function render(result) {
     const days=select({0:'不限时间',1:'1 天',7:'7 天',30:'30 天'},policy.days,x=>policy.days=+x);
     panel('已读自动清理',node('p','打开离线书架时，按时间或容量清理已完成的服务器副本。保留收藏、本机导入和有待同步进度的文件。'),node('p','容量目标'),cap,node('p','完成后按最近打开时间保留'),days,button('保存',()=>{write(policyKey,policy);dialog.close();send('list');},'primary'));
   });
-  nav.append(button('同步',()=>{blocked.clear();retryAfter.clear();syncNow();pull();flushTracks();}));
+  nav.append(button('同步',()=>{blocked.clear();retryAfter.clear();syncNow();pull();flushTracks();send('list');}));
   filters.append(select({all:'所有内容',book:'图书',track:'音频',video:'视频',image:'图片',star:'我的收藏',unfinished:'未读完',finished:'已读完'},category,x=>{category=x;draw();}),
     select({recent:'最近打开',saved:'最近下载',name:'按名称',album:'按专辑'},sort,x=>{sort=x;draw();}));
   const lastQueue=read('wackybooks:shelf:'+entries[0]?.reader+':queue');
@@ -186,18 +225,35 @@ function render(result) {
       const card=node('article'),open=button('',()=>show(e),'cover');
       open.append(artwork(e),node('b',e.title),node('small',[e.artist,e.album,...(local.tags||[])].filter(Boolean).join(' · ')),node('small',`${e.format.toUpperCase()} · ${percent}% · ${size(e.bytes||0)}`));
       const actions=node('div','','actions');
-      if(e.conflict && e.pending)actions.append(button('处理收听冲突',()=>{
+      const localProgress=e.pending || read(progressKey(e))?.data;
+      const versionChanged=localProgress?.ContentVersion && (e.outdated || localProgress.ContentVersion!==e.record.ContentVersion ||
+        e.conflict && e.conflict.ContentVersion!==localProgress.ContentVersion);
+      if(versionChanged && e.kind!=='local'){
+        const resolveVersion=()=>{
+          const discard=()=>{
+            if(e.kind==='track'){
+              if(!e.conflict)return false;
+              send('resolveTrack',{id:e.id,mutation:localProgress.MutationID,revision:e.conflict.Revision,keep:false,version:e.record.ContentVersion});
+              return true;
+            }
+            if(read(progressKey(e))?.data?.MutationID!==localProgress.MutationID)return false;
+            localStorage.removeItem(progressKey(e));blocked.delete(progressKey(e));return true;
+          };
+          versionConflict(e,localProgress,e.conflict,discard);
+        };
+        if(localProgress.ContentVersion!==e.record.ContentVersion)open.onclick=resolveVersion;
+        actions.append(button('处理版本冲突',resolveVersion));
+      }else if(e.conflict && e.pending)actions.append(button('处理收听冲突',()=>{
         const remote=e.conflict,local=e.pending;
         const resolve=keep=>{dialog.close();send('resolveTrack',{id:e.id,mutation:local.MutationID,revision:remote.Revision,keep});};
         panel(e.title+' · 收听冲突',node('p','本机 '+clock(local.Position)+' · 服务器 '+clock(remote.Position)),
-          button('使用服务器位置',()=>resolve(false)),
-          ...(remote.ContentVersion===local.ContentVersion?[button('保留本机位置',()=>resolve(true),'primary')]:[]));
+          button('使用服务器位置',()=>resolve(false)),button('保留本机位置',()=>resolve(true),'primary'));
       }));
       if(e.vault)open.append(node('small','已加密'));
       if(e.outdated){open.append(node('small','服务器已有新版'));actions.append(button('更新文件',()=>batch([e.key],false)));}
       actions.append(button(local.favorite?'★ 已收藏':'☆ 收藏',()=>{collection(e,{favorite:!local.favorite});draw();}),button('标签',()=>{
         const text=prompt('标签，用逗号分隔',(local.tags||[]).join('，'));if(text!==null){collection(e,{tags:[...new Set(text.split(/[,，]/).map(x=>x.trim()).filter(Boolean))]});draw();}
-      }),button('移除',()=>{if(confirm('移除本机文件《'+e.title+'》？')){if(playing?.item.ID===e.id&&e.kind==='track')audio('close');if(e.kind==='local')localStorage.removeItem(progressKey(e));localStorage.removeItem(storeKey(e));send('remove',{key:e.key});}}));
+      }),button('移除',()=>{if(confirm('移除本机文件《'+e.title+'》？')){if(playing?.item.ID===e.id&&e.kind==='track')audio('close');if(e.kind==='local')localStorage.removeItem(progressKey(e));localStorage.removeItem(storeKey(e));localStorage.removeItem(migrationKey(e));send('remove',{key:e.key});}}));
       if(e.kind==='local'&&!e.image)actions.append(button('关联',()=>{
         const id=Number(prompt('输入在线阅读链接 #read/ 后的图书编号。将联网校验文件，保留导入原件。'));
         if(Number.isSafeInteger(id)&&id>0){title.textContent='正在核对文件…';send('associate',{key:e.key,id});}
@@ -222,7 +278,13 @@ function conflict(key,value,p){
   if(!remote || !e){title.textContent=p.error||'记录待同步';return;}
   const discard=()=>{if(JSON.stringify(read(key))!==JSON.stringify(value))return false;localStorage.removeItem(key);blocked.delete(key);dialog.close();return true;};
   const note=!!data.UID;
-  const info=note?'服务器笔记已修改或删除。'+(remote.Note||''):'本机位置 '+(data.Position+1)+' · 服务器位置 '+(remote.Position+1);
+  if(!note && remote.ContentVersion!==data.ContentVersion){
+    e.outdated=e.record.ContentVersion!==remote.ContentVersion;
+    drawShelf?.();
+    versionConflict(e,data,remote,discard);
+    return;
+  }
+  const info=note?'服务器笔记已修改或删除。'+(remote.Note||''):'本机 '+positionLabel(e,data)+' · 服务器 '+positionLabel(e,remote);
   const buttons=[button('使用服务器记录',()=>{if(!discard())return;if(note)pull();else{if(remote.ContentVersion===e.record.ContentVersion)e.record=remote;else e.outdated=true;drawShelf?.();}syncNow();})];
   if(note && !data.Delete)buttons.push(button('另存本机副本',()=>{if(discard()){saveMark(e,{...data,UID:uuid(),Revision:0});pull();}}));
   if(!note && remote.ContentVersion===data.ContentVersion)buttons.push(button('保留本机位置',()=>{
@@ -236,7 +298,8 @@ function syncNow() {
   if(dialog.open||!reader||!navigator.onLine||document.hidden||syncing&&Date.now()-syncStamp<60000)return;
   if(syncing){retryAfter.set(syncing.key,Date.now()+30000);syncing=null;}
   const key=Object.keys(localStorage).find(k=>!blocked.has(k)&&!(retryAfter.get(k)>Date.now())&&
-    (k.startsWith('wackybooks:offline:'+reader+':')||k.startsWith('wackybooks:progress:'+reader+':offline-book-')&&k!==progressKey(opened||{}))&&read(k));
+    (k.startsWith('wackybooks:offline:'+reader+':')||k.startsWith('wackybooks:progress:'+reader+':offline-book-')&&k!==progressKey(opened||{}))&&read(k)&&
+    !entries.some(e=>e.kind==='book'&&progressKey(e)===k&&read(k)?.data?.ContentVersion!==e.record.ContentVersion));
   if(!key)return;
   const value=read(key);if(!value)return;
   syncStamp=Date.now();syncing={key,value,request:uuid()};send('sync',{key,request:syncing.request,data:value.data||value});
@@ -271,6 +334,18 @@ host.onmessage=({data})=>{
     const e=entries.find(x=>x.key==='track-'+result.id && x.reader===result.data?.ReaderKey);
     if(e){e.pending=result.data;e.conflict=result.conflict;if(!opened)drawShelf?.();}return;
   }
+  if(result.action==='trackResolved'){
+    const request=awaitingTrackResolution;
+    if(!request || request.key!=='track-'+result.id || request.mutation!==result.mutation)return;
+    awaitingTrackResolution=null;
+    const e=entries.find(x=>x.key===request.key);
+    if(!e)return;
+    if(!result.ok){localStorage.removeItem(migrationKey(e));title.textContent='同步记录已变化，请刷新后重试';send('list');return;}
+    delete e.pending;delete e.conflict;
+    if(request.review && !opened)show(e);
+    else if(!opened)send('list');
+    return;
+  }
   if(result.action==='trackSynced'){
     const e=entries.find(x=>x.key==='track-'+result.id);
     if(e){if(result.record.ContentVersion===e.record.ContentVersion&&result.record.Revision>=e.record.Revision)e.record=result.record;
@@ -299,7 +374,7 @@ host.onmessage=({data})=>{
     syncNow();return;
   }
   if(result.type==='videoState'&&opened?.id===result.id){media?.native?.(result);return;}
-  if(result.type==='audioClosed'){playing=null;return;}
+  if(result.type==='audioClosed'){playing=null;if(!opened)send('list');return;}
   if(result.type==='audioState'){playing=result;player?.(result);return;}
   if(result.action==='back')return dialog.open?dialog.close():leave();
   if(result.action==='pause'){media?.pause();media?.flush?.();flush?.();audio('flush');}
@@ -321,24 +396,39 @@ function play(e) {
   const queue=node('details');queue.append(node('summary','播放队列 · '+items.length));
   items.forEach((id,index)=>{const t=entries.find(entry=>entry.kind==='track'&&entry.id===id);if(t)queue.append(button((index+1)+' · '+t.title,()=>audio('jump',{index})));});frame.append(queue);
   const resolve=node('div');frame.append(resolve);
+  let conflictKey;
   player=s=>{
-    if(s.conflict && !resolve.children.length){
-      resolve.append(node('p','服务器已听到 '+clock(s.conflict.Position)),button('采用服务器位置',()=>audio('resolve',{keep:false})));
-      if(s.conflict.ContentVersion===entries.find(a=>a.key==='track-'+s.item.ID)?.record.ContentVersion)resolve.append(button('保留本机位置',()=>audio('resolve',{keep:true})));
-    }else if(!s.conflict)resolve.replaceChildren();
     if(s.reader!==e.reader)return;
+    const key=s.conflictVersionChanged || s.conflict
+      ? [s.item.ID,s.conflict?.ContentVersion,s.conflict?.Revision,s.conflictVersionChanged].join(':') : null;
+    if(key!==conflictKey){
+      conflictKey=key;
+      resolve.replaceChildren();
+      if(s.conflictVersionChanged){
+        resolve.append(node('p','音频文件已更新。请在离线书架处理旧位置。'),
+          button('返回离线书架',()=>{audio('close');leave();}));
+      }else if(s.conflict)resolve.append(node('p','服务器已听到 '+clock(s.conflict.Position)),
+        button('采用服务器位置',()=>audio('resolve',{keep:false})),
+        button('保留本机位置',()=>audio('resolve',{keep:true})));
+    }
     if(current!==s.item.ID){current=s.item.ID;remember(current);const next=entries.find(a=>a.kind==='track'&&a.id===current);if(next){frame.firstChild.replaceWith(artwork(next));change(next,{last:Date.now()});}}
     title.textContent=name.textContent=s.item.Title;info.textContent=[s.item.Artist,s.item.Album,`${s.index+1} / ${s.total}`].filter(Boolean).join(' · ');
     if(!seeking){bar.max=s.duration||1;bar.value=s.position;}toggle.textContent=s.playing?'暂停':'播放';
     status.textContent=clock(s.position)+' / '+clock(s.duration)+(s.pending?' · 待同步':'')+(s.error?' · '+s.error:'');if(!s.sleeping)sleep.value='0';
   };
-  if(playing?.item.ID===e.id&&playing.offlineQueue)player(playing);else audio('load',{id:e.id,queue:items,rate:+rate.value,mode:mode.value});
+  if(playing?.item.ID===e.id&&playing.offlineQueue)player(playing);else audio('load',{id:e.id,queue:items,rate:+rate.value,mode:mode.value,autoplay:read(migrationKey(e))?.version!==e.record.ContentVersion});
 }
 function turn(forward){if(view?.turn)view.turn(forward);else if(opened&&!opened.media)main.scrollBy(0,main.clientHeight*(forward ? .86 : -.86));}
 $('#prev').onclick=()=>turn(false);$('#next').onclick=()=>turn(true);
 async function show(e,override) {
   close();opened=e;change(e,{last:Date.now()});wake=new AbortController();
   const session=generation;main.className='reading';title.textContent=e.title;back.textContent='离线书架';
+  const reference=read(migrationKey(e));
+  if(reference?.version===e.record.ContentVersion){
+    const hint=node('p','旧版停在 '+reference.label+'。请在新版确认位置后翻页、滚动或拖动进度。');
+    const dismiss=button('关闭旧位置提示',()=>{localStorage.removeItem(migrationKey(e));hint.remove();dismiss.remove();});
+    main.append(hint,dismiss);
+  }
   if(e.kind==='track')return play(e);
   const {id,reader,key}=e,url='/local/'+key,p=override||position(e);
   let format=e.format;

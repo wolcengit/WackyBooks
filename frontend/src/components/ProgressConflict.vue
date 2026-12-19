@@ -9,8 +9,10 @@ const visit = computed(() => sync.conflicts.value[0]);
 
 <template>
   <aside v-if="visit" class="notice sync-choice" role="alert">
-    <span>《{{ visit.title }}》{{ visit.record.Revision < 0 ? "已获取服务器进度" : "在另一台设备上有新进度" }}
+    <span v-if="sync.versionChanged(visit)">《{{ visit.title }}》文件已更新，旧版停在 {{ sync.oldPosition(visit) }}</span>
+    <span v-else>《{{ visit.title }}》{{ visit.record.Revision < 0 ? "已获取服务器进度" : "在另一台设备上有新进度" }}
       {{ visit.remote.Device }} {{ visit.kind === 'track' ? clock(visit.remote.Position) : visit.remote.Progress != null ? visit.remote.Progress + '%' : '' }}</span>
+    <Button v-if="sync.versionChanged(visit)" size="sm" variant="outline" @click="sync.reviewVersion(visit)">参照旧位置重新定位</Button>
     <Button size="sm" @click="sync.resolve(visit, false)">{{ visit.closed ? '使用最新进度' : '跳到最新' }}</Button>
     <Button v-if="visit.next && (!visit.next.ContentVersion || visit.next.ContentVersion === visit.remote.ContentVersion)" variant="outline" size="sm"
       @click="sync.resolve(visit, true)">保留当前位置</Button>

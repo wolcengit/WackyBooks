@@ -46,9 +46,10 @@ function toggleQueue() {
       </div>
     </section>
     <div v-if="audio.nativeConflict.value" class="error" role="alert">
-      {{ audio.nativeConflict.value.Device || '其他设备' }}已播放到 {{ clock(audio.nativeConflict.value.Position) }}
+      <span v-if="audio.nativeConflict.value.versionChanged">音频文件已更新，旧版停在 {{ clock(time) }}。加载新版后可拖动到相应位置。</span>
+      <span v-else>{{ audio.nativeConflict.value.Device || '其他设备' }}已播放到 {{ clock(audio.nativeConflict.value.Position) }}</span>
       <button @click="audio.command('resolve', { keep: false })">跳到最新</button>
-      <button @click="audio.command('resolve', { keep: true })">保留当前位置</button>
+      <button v-if="!audio.nativeConflict.value.versionChanged" @click="audio.command('resolve', { keep: true })">保留当前位置</button>
     </div>
     <div v-if="error" class="error" role="alert">{{ error }} <a :href="'/api/audio/file?download&id='+current.ID" download>下载原文件</a></div>
     <div class="now"><AudioArt :id="current.Cover && current.ID" /><div><strong>{{ current.Title }}</strong><small>{{ current.Artist }} · {{ current.Album }}</small>

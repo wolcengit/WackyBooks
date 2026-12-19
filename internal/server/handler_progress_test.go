@@ -192,6 +192,24 @@ func TestProgressHandoff(t *testing.T) {
 	if latest := read("book"); latest.Revision != 3 || latest.Locator != nil {
 		t.Fatal(latest)
 	}
+	// A replacement can have fewer pages than the copy read offline. Return the
+	// version conflict before validating the old page against the new file.
+	old := read("book")
+	book := s.books[1]
+	book.Pages = 5
+	book.Added = book.Added.Add(time.Second)
+	s.books[1] = book
+	stale := progressWrite{ID: 1, Position: 36, BaseRevision: &old.Revision, ContentVersion: old.ContentVersion,
+		ReaderKey: progressKey(admin), MutationID: "old-copy-01"}
+	var versionConflict struct{ Current progressRecord }
+	if err := json.Unmarshal(call("a", path, stale, 409).Body.Bytes(), &versionConflict); err != nil ||
+		versionConflict.Current.ContentVersion == old.ContentVersion {
+		t.Fatalf("missing version conflict: %v %+v", err, versionConflict)
+	}
+	stale.ContentVersion = versionConflict.Current.ContentVersion
+	call("a", path, stale, 400)
+	stale.Position = 2
+	call("a", path, stale, 200)
 	t.Setenv("WACKY_NATIVE_AUDIO", "1")
 	var ticket map[string]string
 	json.Unmarshal(call("a", "/api/audio/ticket", true, 200).Body.Bytes(), &ticket)

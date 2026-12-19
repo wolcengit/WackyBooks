@@ -82,6 +82,8 @@ onUnmounted(() => clearInterval(timer));
       <article v-for="entry in pending" :key="entry.key">
         <strong>{{ entry.title }}</strong><p>{{ entry.type }} · {{ entry.error || '等待确认' }}</p>
         <template v-if="entry.visit">
+          <p v-if="sync.versionChanged(entry.visit)">文件已更新，旧版停在 {{ sync.oldPosition(entry.visit) }}</p>
+          <button v-if="sync.versionChanged(entry.visit)" @click="sync.reviewVersion(entry.visit).then(refresh)">参照旧位置重新定位</button>
           <button @click="sync.resolve(entry.visit,false).then(refresh)">使用服务器位置</button>
           <button v-if="entry.visit.next && (!entry.visit.next.ContentVersion || entry.visit.next.ContentVersion===entry.visit.remote.ContentVersion)" @click="sync.resolve(entry.visit,true).then(refresh)">保留本机位置</button>
         </template>
