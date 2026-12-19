@@ -316,19 +316,7 @@ export function useAudio({ api, notice, signed, onLogout, catalog, sync, identit
   watch(rate, speed => { if (native.value) return command('rate', { value: speed }); if (element.value) element.value.playbackRate = speed; });
   watch(signed, active => { if (!active) { close(); mode.value = 'order'; rate.value = 1; } });
   onLogout(async ()=>{
-    const wait=native.value && client.capabilities>=3 && (current.value || client.audioSnapshot);
     await close();
-    if(!wait)return;
-    await new Promise((resolve,reject)=>{
-      const done=event=>{
-        clearTimeout(timer);window.removeEventListener('wb:audioFinished',done);
-        if(event || !client.audioSnapshot)resolve();
-        else reject(Error('收听进度尚未保存，请稍后再退出'));
-      };
-      const timer=setTimeout(done,10000);
-      window.addEventListener('wb:audioFinished',done);
-      send('finishAudio',{reader:identity.value.readerKey});
-    });
   });
   listen('background', () => { if (native.value) command('flush'); });
   window.addEventListener('pagehide', save);

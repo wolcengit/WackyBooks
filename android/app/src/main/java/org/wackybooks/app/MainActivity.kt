@@ -474,9 +474,17 @@ class MainActivity : Activity() {
                     }
                     "finishAudio" -> PlaybackService.finishWrites {
                         val reader=data.optString("reader")
-                        if(view===web && prefs.getString("reader",null)==reader) {
-                            val count=pendingAudio.all.keys.count {it.startsWith("${target.origin}|$reader|")}
-                            reply.postMessage(JSONObject().put("type","audioFinished").put("count",count).toString())
+                        if(view===web && reader.isNotBlank() && prefs.getString("reader",null)==reader) {
+                            if(data.optBoolean("retry"))flushTracks(target,reader,OfflineShelf(this,target,reader),view)
+                            shelfWorker.execute {
+                                val count=pendingAudio.all.keys.count {it.startsWith("${target.origin}|$reader|")}
+                                runOnUiThread {
+                                    if(view===web && prefs.getString("reader",null)==reader) {
+                                        reply.postMessage(JSONObject().put("type","audioFinished").put("count",count)
+                                            .put("reader",reader).put("request",data.optString("request")).toString())
+                                    }
+                                }
+                            }
                         }
                     }
                     "pendingStored" -> {

@@ -235,6 +235,44 @@ def exercise(browser, base, directory):
     assert app.evaluate("sent.some(m=>m.type==='checkUpdate')")
     app.get_by_text('从 GitHub 检查更新',exact=True).click()
     assert app.evaluate("sent.some(m=>m.type==='checkRelease')")
+    app.evaluate("""reader=>{
+      window.audioEntries=[
+        {id:81,title:'Pending A',data:{ReaderKey:reader,MutationID:'a',Position:8}},
+        {id:82,title:'Pending B',data:{ReaderKey:reader,MutationID:'b',Position:12}}
+      ];
+      WackyBooksHost.onmessage({data:JSON.stringify({type:'client',audioSnapshot:true,audioPendingList:true})});
+      window.logoutPrompts=[];
+      window.confirm=message=>{logoutPrompts.push(message);return logoutPrompts.length===1;};
+    }""",backup['reader'])
+    def logout():
+        app.get_by_label('账户菜单：',exact=False).click()
+        app.get_by_role('button',name='退出登录').click()
+    app.clock.install()
+    logout()
+    app.wait_for_function("()=>sent.some(m=>m.type==='finishAudio'&&m.retry)")
+    app.clock.fast_forward(13000)
+    app.get_by_text('未能确认收听记录已保存',exact=False).first.wait_for()
+    assert not app.evaluate("sent.some(m=>m.type==='signout')")
+    assert app.request.get(base+'/api/session').json()['authenticated']
+    app.evaluate("""()=>{
+      logoutPrompts.length=0;
+      const send=WackyBooksHost.postMessage;
+      WackyBooksHost.postMessage=function(raw){
+        send.call(this,raw);
+        const m=JSON.parse(raw);
+        if(m.type==='finishAudio')queueMicrotask(()=>this.onmessage({data:JSON.stringify({
+          type:'audioFinished',reader:m.reader,request:m.request,count:audioEntries.length
+        })}));
+      };
+    }""")
+    # The menu remains open after the timed-out attempt.
+    if not app.get_by_role('button',name='退出登录').is_visible():
+        app.get_by_label('账户菜单：',exact=False).click()
+    app.get_by_role('button',name='退出登录').click()
+    app.wait_for_function("()=>logoutPrompts.some(m=>m.includes('仍有 2 项记录'))")
+    assert not app.evaluate("sent.some(m=>m.type==='signout')")
+    assert app.request.get(base+'/api/session').json()['authenticated']
+    print('PASS logout remains signed in after missing snapshot and cancelled two-track warning')
     app.close()
 
     def progress(fmt):

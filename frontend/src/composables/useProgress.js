@@ -96,14 +96,42 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
     if (visit) return refresh(visit);
     await restore(owner,[key]);
   }
-  function pendingCount() {
+  function pendingCount(nativeCount = Number(nativePending.value)) {
     const key = identity.value?.readerKey;
-    return storedKeys(key).length + extraKeys(key).length + Number(nativePending.value);
+    return key ? storedKeys(key).length + extraKeys(key).length + nativeCount : 0;
+  }
+  async function prepareLogout() {
+    if(pendingCount())await manual();
+    const owner=identity.value;
+    if(!android || !client.audioSnapshot || !owner?.readerKey)return pendingCount();
+    const request=uuid();
+    const count=await new Promise((resolve,reject)=>{
+      const finish=({detail})=>{
+        if(detail.request && detail.request!==request || detail.reader && detail.reader!==owner.readerKey ||
+          !Number.isSafeInteger(detail.count) || detail.count<0)return;
+        clearTimeout(timer);
+        window.removeEventListener('wb:audioFinished',finish);
+        resolve(detail.count);
+      };
+      const timer=setTimeout(()=>{
+        window.removeEventListener('wb:audioFinished',finish);
+        reject(Error('未能确认收听记录已保存。当前仍保持登录，可稍后重试。'));
+      },12000);
+      window.addEventListener('wb:audioFinished',finish);
+      send('finishAudio',{reader:owner.readerKey,request,retry:true});
+    });
+    if(owner!==identity.value)throw Error('账号已切换，请重新确认退出。');
+    // The host counts native records independently of the web queue.
+    const native=client.audioPendingList ? await audioSnapshot(true) : null;
+    if(owner!==identity.value)throw Error('账号已切换，请重新确认退出。');
+    if(!native || !Array.isArray(native))return pendingCount(count);
+    const webKeys=new Set(storedKeys(owner.readerKey));
+    const outstanding=native.filter(row=>row.data?.ReaderKey===owner.readerKey && !webKeys.has(prefix(owner.readerKey)+'native-'+row.data.MutationID));
+    return pendingCount(outstanding.length);
   }
   let nativeId, nativeTitle;
   listen('audioState', e => { if(e.reader===identity.value?.readerKey){nativeId=e.item?.ID;nativeTitle=e.item?.Title;nativePending.value = !!e.pending;} });
   listen('audioClosed', e=>{if(e.reader===identity.value?.readerKey && e.id===nativeId)nativePending.value=false;});
-  listen('audioFinished',e=>{nativePending.value=e.count;});
   listen('logout',()=>{nativePending.value=false;});
   const recent = shallowRef([]);
   function synced(owner, label) {
@@ -446,5 +474,5 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
   const events = [[window,'online'],[window,'pageshow'],[document,'visibilitychange']];
   events.forEach(([target, event]) => target.addEventListener(event, resume));
   onUnmounted(() => events.forEach(([target, event]) => target.removeEventListener(event, resume)));
-  return { lastSync, syncing, audioSnapshot, refreshNative, resolveExtra, pendingItems, retryItem, recent, pendingCount, manual, clear, device, conflicts, resolve, versionChanged, oldPosition, reviewVersion, open, close, save, supported };
+  return { lastSync, syncing, audioSnapshot, refreshNative, resolveExtra, pendingItems, retryItem, recent, prepareLogout, manual, clear, device, conflicts, resolve, versionChanged, oldPosition, reviewVersion, open, close, save, supported };
 }

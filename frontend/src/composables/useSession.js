@@ -184,8 +184,8 @@ export function useSession() {
     const keepLocal = android && client.capabilities >= 3 && !window.confirm('同时永久删除本机导入的文档和笔记？选择取消可保留，重新登录同一账号后可访问。');
     return task(async () => {
       for (const fn of [...beforeLogout].reverse()) await fn();
-      if (sync.pendingCount()) await sync.manual();
-      if (sync.pendingCount() && !window.confirm('仍有 '+sync.pendingCount()+' 项记录没有同步。确定永久删除并退出？取消可返回“下载与同步”处理。')) return;
+      const remaining=await sync.prepareLogout();
+      if (remaining && !window.confirm('仍有 '+remaining+' 项记录没有同步。确定永久删除并退出？取消可返回“下载与同步”处理。')) return;
       await api('/api/logout', 'POST');
       sync.clear(keepLocal);
       window.dispatchEvent(new CustomEvent('wb:logout',{detail:{keepLocal}}));
