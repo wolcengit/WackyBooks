@@ -41,7 +41,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ### 阅读、笔记和导入
 
 - 离线支持 PDF、EPUB、TXT、CBZ、MOBI、AZW、AZW3、FB2、CHM、Markdown、CSV、文本预览和设备可解码的图片。DOCX、XLSX、PPTX、ODT、ODS、ODP 提供有限文本预览，CBT 支持未压缩 TAR 中的图片。旧版 Office 二进制文档、CBR、CB7 和完整 Office 排版仍有限制。
-- 在文件管理器用「打开方式」或「分享」导入 PDF、EPUB、TXT、Markdown、CSV、CBZ、MOBI、FB2。文本、Markdown、CSV 最大 16 MiB，其他为 512 MiB。导入件默认仅本机可见。在离线书架点「关联」，填写在线阅读链接中的图书编号。核对原文件字节一致后，可确认复制笔记和位置，原件保留。
+- 在离线书架点「导入文件」，也可从文件管理器使用「打开方式」或「分享」。支持 PDF、EPUB、TXT、Markdown、CSV、MOBI、FB2、AZW/AZW3、CBZ、未压缩 CBT，以及 PNG、JPEG、GIF、WebP。DOCX、XLSX、PPTX、ODT、ODS、ODP 为文本预览。MP4、WebM、MP3、M4A、WAV、FLAC、OGG 由本机播放器解码。TXT、Markdown、CSV 最大 16 MiB，其他为 512 MiB。导入件仅本机可见。可关联的文档在离线书架点「关联」，填写在线阅读链接中的图书编号。核对原文件字节一致后，可确认复制笔记和位置，原件保留。
 - 阅读设置支持字体、行距、主题、自定义前景和背景色、页边距和翻页手势。本机可导入一个不超过 32 MiB 的 TTF、OTF、WOFF 或 WOFF2 字体。PDF 由 PDF.js 控制。摘录可跨文字节点高亮，依赖浏览器的高亮支持，跨章节或跨独立页面的摘录可能无法完整显示。
 - EPUB、TXT、CHM 及能提取章节文字的 Foliate 文档支持跨章节搜索，最多列出 100 处。可编辑、检索笔记并导出 Markdown 或 TXT。朗读可选择已加载文字，或从本章开始连续朗读。普通 TXT 只有一个章节时从文首开始。Android 依赖系统语音引擎和语音包。可调整朗读或自动翻阅速度，离开阅读器会停止。
 

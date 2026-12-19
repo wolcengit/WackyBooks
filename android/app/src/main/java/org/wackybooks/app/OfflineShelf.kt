@@ -181,12 +181,14 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     }
     // Imported documents have no server id. Their positions stay on this device.
     fun importDocument(uri:android.net.Uri,title:String,format:String) {
-        require(uri.scheme=="content" && format in listOf("pdf","epub","txt","csv","md","cbz","mobi","fb2"))
-        val id=System.currentTimeMillis();val key="local-$id"
+        require(uri.scheme=="content" && LocalFormats.limit(format)>0)
+        var id=System.currentTimeMillis()
+        while(metadata("local-$id").exists() || partial("local-$id").exists())id++
+        val key="local-$id"
         directory.mkdirs()
         val tmp=partial(key)
         try {
-            val limit=minOf(importSpace()-32L*1024*1024,if(format in listOf("txt","md","csv")) 16L shl 20 else 512L shl 20)
+            val limit=minOf(importSpace()-(32L shl 20),LocalFormats.limit(format))
             requireNotNull(context.contentResolver.openInputStream(uri)).use {input->
                 tmp.outputStream().use {out->
                     val buf=ByteArray(65536);var size=0L
@@ -206,6 +208,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         check(!content(key).exists() && !metadata(key).exists())
         val record=JSONObject().put("Position",0).put("Revision",0).put("ContentVersion",key)
         val data=JSONObject().put("id",id).put("kind","local").put("format",format).put("title",title).put("key",key)
+            .put("image",LocalFormats.image(format)).put("media",LocalFormats.media(format)).put("audio",LocalFormats.audio(format))
             .put("reader",reader).put("record",record).put("saved",id).put("bytes",tmp.length())
         val prepared=prepare(key,tmp,data,encrypted)
         try {publish(key,prepared,data)}finally{prepared.delete();tmp.delete()}
@@ -461,7 +464,8 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 val key=path.removePrefix("local/")
                 if (!valid(key)) return empty
                 val meta=JSONObject(metadata(key).readText())
-                val mime=URLConnection.guessContentTypeFromName("item."+meta.getString("format")) ?: "application/octet-stream"
+                val format=meta.getString("format")
+                val mime=LocalFormats.mime(format) ?: URLConnection.guessContentTypeFromName("item."+format) ?: "application/octet-stream"
                 val size=meta.getLong("bytes")
                 val part=req.url.getQueryParameter("part")?.toIntOrNull()
                 val offsets=meta.optJSONArray("offsets")

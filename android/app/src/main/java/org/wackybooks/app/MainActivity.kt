@@ -154,23 +154,10 @@ class MainActivity : Activity() {
             val reader=prefs.getString("reader",null) ?: return false
             @Suppress("DEPRECATION") val uri=intent.data ?: intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: return false
             if(uri.scheme!="content" || uri.authority==packageName+".updates") return false
-            val format=when(intent.type){"application/pdf"->"pdf";"application/epub+zip"->"epub";"text/plain"->"txt";"text/csv"->"csv";"text/markdown"->"md"
-                "application/vnd.comicbook+zip"->"cbz";"application/x-mobipocket-ebook"->"mobi";"application/x-fictionbook+xml"->"fb2";else->return false}
             val target=Site(origin)
             AlertDialog.Builder(this).setTitle("保存到本机离线书架？").setMessage("本地文档和阅读位置仅保存在此设备，退出账号时可选择保留。")
-                .setPositiveButton("保存") {_,_->
-                    shelfWorker.execute {
-                        val result=runCatching {
-                            val field=android.provider.OpenableColumns.DISPLAY_NAME
-                            val name=contentResolver.query(uri,arrayOf(field),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null }
-                            OfflineShelf(this,target,reader).importDocument(uri,name?.take(180) ?: "本地文档.$format",format)
-                        }
-                        runOnUiThread {if(!isDestroyed && prefs.getString("reader",null)==reader && prefs.getString("origin",null)==origin) {
-                            if(result.isFailure)toast("导入失败，请检查文件大小、访问权限和剩余空间")
-                            offlineShelf(target)
-                        }}
-                    }
-                }.setNegativeButton("取消"){_,_->if(web==null)settings()}.setOnCancelListener {if(web==null)settings()}.show()
+                .setPositiveButton("保存") {_,_->importLocal(target,reader,uri,intent.type)}
+                .setNegativeButton("取消"){_,_->if(web==null)settings()}.setOnCancelListener {if(web==null)settings()}.show()
             return true
         }
         if(intent.action=="org.wackybooks.OFFLINE" && prefs.contains("reader")) { offlineShelf(Site(origin));return true }
@@ -598,6 +585,32 @@ class MainActivity : Activity() {
         view.loadUrl(target.origin+"/#"+prefs.getString("route","home"))
     }
 
+    private var importTarget: Pair<Site,String>?=null
+
+    private fun importLocal(target:Site,reader:String,uri:Uri,mime:String?) {
+        if(uri.scheme!="content" || uri.authority==packageName+".updates")return
+        fun active()=!isDestroyed && prefs.getString("reader",null)==reader && prefs.getString("origin",null)==target.origin
+        shelfWorker.execute {
+            val result=runCatching {
+                check(active())
+                val field=android.provider.OpenableColumns.DISPLAY_NAME
+                val name=contentResolver.query(uri,arrayOf(field),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null }
+                val format=LocalFormats.resolve(name,mime ?: contentResolver.getType(uri))
+                if(format==null) "不支持此文件格式"
+                else {
+                    OfflineShelf(this,target,reader).importDocument(uri,name?.take(180) ?: "本地文件.$format",format)
+                    null
+                }
+            }
+            runOnUiThread {if(active()) {
+                val message=result.getOrElse { "导入失败，请检查文件大小、访问权限和剩余空间" }
+                if(message!=null)toast(message) else toast("已导入到离线书架")
+                if(message==null){if(offline)post("refresh") else offlineShelf(target)}
+                else if(web==null)settings()
+            }}
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun offlineShelf(target:Site) {
         val key=prefs.getString("reader",null) ?: return toast("请先登录")
@@ -634,6 +647,11 @@ class MainActivity : Activity() {
             val d=runCatching { JSONObject(msg.data ?: "") }.getOrNull() ?: return@addWebMessageListener
             when(d.optString("action")) {
                 "online" -> { disposeWeb(); settings(); probe(target,true) }
+                "importLocal" -> if(!locked && importTarget==null) {
+                    importTarget=target to key
+                    val picker=Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                    runCatching { startActivityForResult(picker,55) }.onFailure {importTarget=null;toast("无法打开文件选择器")}
+                }
                 "speak" -> actions.speak(d)
                 "exportText" -> actions.export(d)
                 "reading" -> readerMode(d.optBoolean("value"))
@@ -876,6 +894,13 @@ class MainActivity : Activity() {
     @Deprecated("Android document picker")
     override fun onActivityResult(code: Int,result: Int,data: Intent?) {
         super.onActivityResult(code,result,data)
+        if(code==55){
+            val (target,reader)=importTarget ?: return
+            importTarget=null
+            val uri=data?.data?.takeIf {result==RESULT_OK} ?: return
+            importLocal(target,reader,uri,data.type)
+            return
+        }
         if(code==53 || code==54){
             val shelf=archive ?:return
             archive=null

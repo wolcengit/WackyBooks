@@ -204,7 +204,7 @@ function render(result) {
   const filters=node('nav');
   const selection=new Set();let choosing=false;
   const manage=button('管理',()=>{choosing=!choosing;if(choosing){blocked.clear();retryAfter.clear();syncNow();}manage.textContent=choosing?'完成':'管理';selection.clear();draw();});
-  const operations=node('nav');nav.append(manage);
+  const operations=node('nav');nav.append(manage,button('导入文件',()=>send('importLocal')));
   const batch=(keys,remove)=>{
     if(!keys.length || !confirm((remove?'移除':'重新下载')+'所选 '+keys.length+' 个服务器文件？'))return;
     send('batch',{keys,remove});selection.clear();choosing=false;manage.textContent='管理';draw();
@@ -244,14 +244,14 @@ function render(result) {
     if(choosing)operations.append(button('移除 '+selection.size,()=>batch([...selection],true)),button('重新下载',()=>batch([...selection],false)),cleanup);
     grid.className=list?'grid list':'grid';grid.replaceChildren();
     const data=entries.map(e=>{
-      const local=prefs(e), p=position(e), type=e.kind==='track'?'track':e.media?'video':e.image?'image':'book';
+      const local=prefs(e), p=position(e), type=e.kind==='track'||e.audio?'track':e.media?'video':e.image?'image':'book';
       const percent=finished(e,p)?100:Math.min(99,type==='track'&&p.Duration?Math.floor(p.Position*100/p.Duration):p.Progress||0);
       return {e,local,type,percent};
     }).filter(({e,local,type,percent})=>(!favoriteList||local.lists?.[favoriteList]===true)&&[e.title,e.artist,e.album,...(local.tags||[])].join(' ').toLowerCase().includes(query.trim().toLowerCase()) &&
       (category==='all'||category===type||category==='star'&&local.favorite||category==='finished'&&percent>=100||category==='unfinished'&&percent<100));
     data.sort((a,b)=>sort==='name'?a.e.title.localeCompare(b.e.title):sort==='album'?(a.e.album||'').localeCompare(b.e.album||'')||a.e.order-b.e.order:
       (sort==='recent'&&((b.local.last||0)-(a.local.last||0)))||b.e.saved-a.e.saved);
-    items=data.filter(x=>x.type==='track').map(x=>x.e.id);
+    items=data.filter(x=>x.e.kind==='track').map(x=>x.e.id);
     if(!data.length)grid.append(node('p',entries.length?'没有符合条件的内容':'联网后在书架、阅读器或播放器中选择“保存离线”。'));
     for(const {e,local,percent} of data){
       const card=node('article'),open=button('',()=>show(e),'cover');
@@ -301,7 +301,7 @@ function render(result) {
       actions.append(button(local.favorite?'★ 已收藏':'☆ 收藏',()=>{collection(e,{favorite:!local.favorite});draw();}),button('标签',()=>{
         const text=prompt('标签，用逗号分隔',(local.tags||[]).join('，'));if(text!==null){collection(e,{tags:[...new Set(text.split(/[,，]/).map(x=>x.trim()).filter(Boolean))]});draw();}
       }),button('移除',()=>{if(confirm('移除本机文件《'+e.title+'》？')){if(playing?.item.ID===e.id&&e.kind==='track')audio('close');if(e.kind==='local')localStorage.removeItem(progressKey(e));localStorage.removeItem(storeKey(e));localStorage.removeItem(migrationKey(e));send('remove',{key:e.key});}}));
-      if(e.kind==='local'&&!e.image)actions.append(button('关联',()=>{
+      if(e.kind==='local'&&!e.image&&!e.media)actions.append(button('关联',()=>{
         const id=Number(prompt('输入在线阅读链接 #read/ 后的图书编号。将联网校验文件，保留导入原件。'));
         if(Number.isSafeInteger(id)&&id>0){title.textContent='正在核对文件…';send('associate',{key:e.key,id});}
       }));
@@ -632,7 +632,7 @@ async function show(e,override) {
   }
   try {
     if(e.media){
-      audio('pause');const el=media=node('video');el.controls=true;el.src=url;
+      audio('pause');const el=media=node(e.audio?'audio':'video');el.controls=true;el.src=url;
       let resume=p.Progress===100?0:p.Position||0;
       let watching=false,native=false,stamp=0,lastPoint;
       const restore=(position)=>{
@@ -643,14 +643,14 @@ async function show(e,override) {
           el.currentTime=resume;
         }
       };
-      tools.hidden=false;tools.append(button('原生播放',()=>{
+      if(e.kind!=='local'){tools.hidden=false;tools.append(button('原生播放',()=>{
         if(native)return;
         el.pause();
         el.flush();
         const at=el.ended || here.Progress===100 ? 0 : el.readyState>=1 ? el.currentTime : resume;
         native=true;
         send('video',{id,position:Math.floor(at)});
-      }));
+      }));}
       el.native=s=>{
         native=!s.closed;
         if(Number.isFinite(s.position))save(s.position,s.progress);
@@ -673,7 +673,7 @@ async function show(e,override) {
       };
       el.onpause=el.onended=el.onseeking=el.onseeked=el.flush;
       el.ontimeupdate=()=>{if(Date.now()-stamp>5000)el.flush();};
-      el.onerror=()=>{if(opened===e)main.prepend(node('p','解码失败，请联网使用兼容播放。'));};main.append(el);return;
+      el.onerror=()=>{if(opened===e)main.prepend(node('p',e.kind==='local'?'设备无法解码此文件，请转换为兼容格式后重新导入。':'解码失败，请联网使用兼容播放。'));};main.append(el);return;
     }
     if(e.image){const img=Object.assign(node('img','','image'),{src:url});img.onload=()=>save(0,100);main.append(img);return;}
     if(format==='pdf'){

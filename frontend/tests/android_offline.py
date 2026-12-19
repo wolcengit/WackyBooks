@@ -336,3 +336,22 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     page.wait_for_function("key=>JSON.parse(localStorage.getItem(key))?.data.Progress<100",arg=key)
     assert not errors, errors
     print('PASS paused video seek, page reload, immediate back, native handover and completed video replay')
+    page.locator('#back').click()
+    page.get_by_text('导入文件',exact=True).click()
+    assert page.evaluate("sent.some(x=>x.action==='importLocal')")
+    page.evaluate("""()=>{
+      const entry=items[6];
+      Object.assign(entry,{kind:'local',key:'local-7',title:'Imported WebM',record:{Position:0,ContentVersion:'local-7'}});
+      OfflineHost.onmessage({data:JSON.stringify({items,free:12345,used:54321})});
+    }""")
+    page.get_by_text('Imported WebM',exact=True).click()
+    settled(0)
+    assert page.get_by_text('原生播放',exact=True).count()==0
+    page.locator('video').evaluate("""el=>{
+      el.currentTime=4;
+      document.querySelector('#back').click();
+    }""")
+    page.get_by_text('Imported WebM',exact=True).click()
+    settled(4)
+    assert page.evaluate("()=>!sent.some(x=>x.action==='sync'&&x.data.ContentVersion==='local-7')")
+    print('PASS local file picker request, WebM resume and local-only progress')

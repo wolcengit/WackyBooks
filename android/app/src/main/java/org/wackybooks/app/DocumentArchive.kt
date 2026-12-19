@@ -7,7 +7,6 @@ import java.util.zip.*
 
 /** Portable copies of imports. Server downloads and credentials never enter the archive. */
 class DocumentArchive(private val shelf:OfflineShelf) {
-    private val formats=setOf("txt","md","csv","epub","pdf","cbz","mobi","fb2")
     private val owner get()=shelf.scope
     fun write(stream:OutputStream):Int {
         val items=shelf.list()
@@ -45,8 +44,8 @@ class DocumentArchive(private val shelf:OfflineShelf) {
         for(i in 0 until files.length()){
             val item=files.getJSONObject(i);val id=item.getLong("id");val key="local-$id"
             val format=item.getString("format");val size=item.getLong("size")
-            require(active() && id>0 && seen.add(id) && format in formats && zip.nextEntry?.name==key)
-            val limit=if(format in listOf("txt","csv","md"))16L shl 20 else 512L shl 20
+            val limit=LocalFormats.limit(format)
+            require(active() && id>0 && seen.add(id) && limit>0 && zip.nextEntry?.name==key)
             require(size in 1..limit && size<shelf.importSpace()-(32L shl 20))
             val temp=shelf.partial(key);temp.parentFile!!.mkdirs()
             try {
