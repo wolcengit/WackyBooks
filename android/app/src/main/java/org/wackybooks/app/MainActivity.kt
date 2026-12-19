@@ -701,7 +701,11 @@ class MainActivity : Activity() {
                     worker.execute {
                         val result=runCatching {
                             check(cookie!=null && prefs.getString("reader",null)==key && cookie==target.cookie())
-                            check(target.json("/api/session",cookie=cookie).optString("readerKey")==key)
+                            val session=target.json("/api/session",cookie=cookie)
+                            check(session.optString("readerKey")==key)
+                            if(payload.optJSONObject("ListMembership")?.length()?.let{it>0}==true && !session.optBoolean("offlineLists")){
+                                return@runCatching JSONObject().put("error","当前服务不支持同步自定义收藏清单")
+                            }
                             val record=target.json(path,payload,cookie=cookie)
                             if(record.has("Revision"))shelf.update("book-$id",record)
                             if(record.optJSONObject("current")?.has("ContentVersion")==true && !payload.has("UID"))shelf.update("book-$id",record.getJSONObject("current"))

@@ -126,6 +126,15 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
     if (mark?.UID && !mark.Delete) state.marks.unshift({...mark,ID:data.ID});
     store(shelfKey,state);
   }
+  function updateCollection(owner, data, remote) {
+    const key='wackybooks:shelf:'+owner.readerKey+':'+data.Kind+'-'+data.ID;
+    const state=JSON.parse(localStorage.getItem(key)||'{}');
+    if(remote.missingList && state.lists)delete state.lists[remote.missingList];
+    if(typeof remote.favorite==='boolean')state.favorite=remote.favorite;
+    if(Array.isArray(remote.tags))state.tags=remote.tags;
+    if(remote.lists)state.lists=remote.lists;
+    store(key,state);
+  }
   async function resolveExtra(key, issue, copy) {
     const owner=identity.value;
     if(!owner || !signed.value || !key.startsWith(extras(owner.readerKey)) || sendingExtras.has(key) ||
@@ -144,8 +153,7 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
       try{
         const remote=await (await api('/api/offline/item?kind='+data.Kind+'&id='+data.ID)).json();
         if(owner!==identity.value || localStorage.getItem(key)!==issue.raw)return;
-        const k='wackybooks:shelf:'+owner.readerKey+':'+data.Kind+'-'+data.ID;
-        store(k,{...JSON.parse(localStorage.getItem(k)||'{}'),favorite:remote.favorite,tags:remote.tags});
+        updateCollection(owner,data,remote);
       }catch(e){if(![403,404].includes(e.status)){notice.value=e.message;return;}}
     }
     if(owner!==identity.value || localStorage.getItem(key)!==issue.raw)return;
@@ -165,10 +173,15 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
         const data = JSON.parse(raw);
         if (data.ReaderKey !== owner.readerKey || !Number.isSafeInteger(data.ID) || data.Collection && !['track','book'].includes(data.Kind)) continue;
         const url = data.Collection ? '/api/offline/item?kind='+data.Kind+'&id='+data.ID : data.Visit ? '/api/offline/time' : '/api/annotations?id=' + data.ID;
+        if (data.ListMembership && Object.keys(data.ListMembership).length && !owner.offlineLists) {
+          failures.set(key,'当前服务不支持同步自定义收藏清单');
+          continue;
+        }
         const result = await (await api(url,'POST',data)).json();
         if (owner !== identity.value) return;
-        if (result.mark && raw === localStorage.getItem(key)) {
-          updateMark(owner,data,data.Delete ? null : result.mark);
+        if (raw === localStorage.getItem(key)) {
+          if(result.mark)updateMark(owner,data,data.Delete ? null : result.mark);
+          if(data.Collection)updateCollection(owner,data,result);
         }
         failures.delete(key);extraErrors.delete(key);
         if (raw === localStorage.getItem(key)) store(key, null);
@@ -178,6 +191,16 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
         failures.set(key,e.message);
         if([400,403,404,409].includes(e.status) && raw===localStorage.getItem(key)){
           const data=JSON.parse(raw);
+          if(e.missingList && Object.hasOwn(data.ListMembership||{},e.missingList)){
+            delete data.ListMembership[e.missingList];
+            updateCollection(owner,data,e);
+            const pending=Object.keys(data.ListMembership).length||data.Favorite!=null||data.Add?.length||data.Remove?.length;
+            store(key,pending?data:null);
+            failures.delete(key);extraErrors.delete(key);
+            notice.value='收藏清单已删除：'+e.missingList;
+            if(pending)queueMicrotask(()=>void syncExtras(owner,[key]));
+            continue;
+          }
           extraErrors.set(key,{raw,current:e.current,local:data.Note||data.Quote,canCopy:!!(data.UID && !data.Delete && e.current)});
           notice.value='有离线记录需要处理，请打开「下载与同步」';
         } else notice.value='离线记录待同步';

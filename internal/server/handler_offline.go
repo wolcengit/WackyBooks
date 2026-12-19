@@ -10,8 +10,7 @@ import (
 	"unicode/utf8"
 )
 
-// Offline stars target only the default list. Tag changes are deltas so a
-// delayed upload cannot replace unrelated edits made on another device.
+// Offline updates set individual list memberships and apply tag deltas.
 func (s *Server) offlineItem(w http.ResponseWriter, r *http.Request, session Session) {
 	q := r.URL.Query()
 	kind := q.Get("kind")
@@ -29,12 +28,13 @@ func (s *Server) offlineItem(w http.ResponseWriter, r *http.Request, session Ses
 		var in struct {
 			ReaderKey, ContentVersion string
 			Favorite                  *bool
+			ListMembership            map[string]bool
 			Add, Remove               []string
 		}
 		if !decode(w, r, &in) {
 			return
 		}
-		if in.ReaderKey != progressKey(session) || len(in.Add)+len(in.Remove) > 200 {
+		if in.ReaderKey != progressKey(session) || len(in.Add)+len(in.Remove) > 200 || len(in.ListMembership) > 200 {
 			fail(w, 400, "收藏或标签无效")
 			return
 		}
@@ -55,6 +55,33 @@ func (s *Server) offlineItem(w http.ResponseWriter, r *http.Request, session Ses
 		}
 		defer tx.Rollback()
 		reader, err := ensureReader(tx, session.readerID)
+		for name, member := range in.ListMembership {
+			if err != nil {
+				break
+			}
+			if name == "" || name == "我的收藏" || name != strings.TrimSpace(name) || len(name) > 240 {
+				fail(w, 400, "收藏清单名称无效")
+				return
+			}
+			var listID int64
+			err = tx.QueryRow("SELECT id FROM lists WHERE reader_id=? AND name=?", reader, name).Scan(&listID)
+			if err == sql.ErrNoRows {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				reply(w, map[string]any{"error": "收藏清单已删除或不可用", "missingList": name})
+				return
+			}
+			if err != nil {
+				break
+			}
+			if !member {
+				_, err = tx.Exec("DELETE FROM "+fav+" WHERE list_id=? AND "+col+"=?", listID, id)
+			} else if kind == "book" {
+				_, err = tx.Exec("INSERT OR IGNORE INTO favorites(list_id,book_id,added_ms,sequence) SELECT ?,?,?,COALESCE(MAX(sequence)+1,0) FROM favorites WHERE list_id=?", listID, id, time.Now().UnixMilli(), listID)
+			} else {
+				_, err = tx.Exec("INSERT OR IGNORE INTO audio_favorites(list_id,track_id,added_ms) VALUES(?,?,?)", listID, id, time.Now().UnixMilli())
+			}
+		}
 		if err == nil && in.Favorite != nil {
 			if *in.Favorite {
 				_, err = tx.Exec("UPDATE readers SET initialized=1 WHERE id=?", reader)
@@ -106,6 +133,18 @@ func (s *Server) offlineItem(w http.ResponseWriter, r *http.Request, session Ses
 		}, session.readerID, id)
 	}
 	marks := []json.RawMessage{}
+	lists := map[string]bool{}
+	if err == nil {
+		err = readRows(s.db, "SELECT l.name, EXISTS(SELECT 1 FROM "+fav+" f WHERE f.list_id=l.id AND f."+col+"=?) FROM lists l JOIN readers r ON r.id=l.reader_id WHERE r.public_key=? AND l.name!='我的收藏' ORDER BY l.name", func(rows *sql.Rows) error {
+			var name string
+			var member bool
+			if err := rows.Scan(&name, &member); err != nil {
+				return err
+			}
+			lists[name] = member
+			return nil
+		}, id, session.readerID)
+	}
 	if err == nil && kind == "book" && r.Method == "GET" {
 		marks, err = s.annotationList(session, id)
 	}
@@ -113,7 +152,7 @@ func (s *Server) offlineItem(w http.ResponseWriter, r *http.Request, session Ses
 		storageError(w, err)
 		return
 	}
-	out := map[string]any{"ok": true, "favorite": star, "tags": names, "marks": marks, "version": version}
+	out := map[string]any{"ok": true, "favorite": star, "lists": lists, "tags": names, "marks": marks, "version": version}
 	if r.Method == "GET" {
 		progress, err := currentProgress(s.db, session.readerID, kind, id, version)
 		if err != nil {

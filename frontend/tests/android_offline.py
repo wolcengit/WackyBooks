@@ -249,6 +249,32 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     print('PASS queued offline note retained and relocated after file replacement')
     page.evaluate("localStorage.clear()")
     page.reload()
+    page.evaluate("""() => {
+      items[0].lists={'长篇':true,'待看':false};
+      items[4].lists={'长篇':false,'待看':true};
+      window.listReply=(data)=>{const m=sent.filter(x=>x.action==='sync'&&x.data.ListMembership).at(-1);
+        OfflineHost.onmessage({data:JSON.stringify({action:'synced',key:m.key,request:m.request,record:data})});};
+      OfflineHost.onmessage({data:JSON.stringify({items,free:12345,used:54321})});
+    }""")
+    page.get_by_label('收藏清单筛选').select_option('待看')
+    assert page.locator('article').count()==1
+    page.get_by_text('mp3 example',exact=True).wait_for()
+    page.get_by_text('收藏清单',exact=True).click()
+    page.get_by_label('长篇',exact=True).check()
+    page.get_by_label('待看',exact=True).uncheck()
+    page.get_by_text('保存清单',exact=True).click()
+    assert page.locator('article').count()==0
+    page.get_by_label('收藏清单筛选').select_option('长篇')
+    assert page.locator('article').count()==2
+    page.wait_for_function("()=>sent.some(x=>x.action==='sync'&&x.data.ListMembership)")
+    assert page.evaluate("sent.filter(x=>x.action==='sync').at(-1).data.ListMembership")=={'长篇':True,'待看':False}
+    page.evaluate("listReply({error:'收藏清单已删除或不可用',missingList:'待看'})")
+    assert page.evaluate("sent.filter(x=>x.action==='sync').at(-1).data.ListMembership")=={'长篇':True}
+    page.evaluate("listReply({ok:true,favorite:false,tags:[],lists:{'长篇':true}})")
+    assert page.evaluate("!Object.keys(localStorage).some(k=>k.endsWith('collection-track-5'))")
+    print('PASS offline custom list filter, track membership and replay after list deletion')
+    page.evaluate("localStorage.clear()")
+    page.reload()
     open_video=lambda: page.get_by_text('webm example',exact=True).click()
     key='wackybooks:progress:'+reader+':offline-book-7'
     def saved_video():

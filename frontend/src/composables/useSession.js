@@ -87,7 +87,7 @@ export function useSession() {
         resetCatalog();
         void loadSession().catch(() => {});
       }
-      throw Object.assign(new Error(error.error || '请求失败'), { status: response.status, current: error.current });
+      throw Object.assign(new Error(error.error || '请求失败'), { status: response.status, current: error.current, missingList: error.missingList });
     }
     return response;
   }

@@ -13,7 +13,7 @@ const size=n=>n<1048576?Math.ceil(n/1024)+' KB':n>1073741824?(n/1073741824).toFi
 const clock=n=>Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0');
 const storeKey=e=>'wackybooks:shelf:'+e.reader+':'+e.key;
 const progressKey=e=>e.kind==='local'?storeKey(e)+':position':'wackybooks:progress:'+e.reader+':offline-'+e.key;
-const prefs=e=>read(storeKey(e),{favorite:e.favorite,tags:e.tags||[],marks:e.marks||[]});
+const prefs=e=>({favorite:e.favorite,tags:e.tags||[],marks:e.marks||[],lists:e.lists,...read(storeKey(e))});
 const change=(e,patch)=>write(storeKey(e),{...prefs(e),...patch});
 const dialog=$('dialog');
 dialog.addEventListener('close',()=>queueMicrotask(syncNow));
@@ -76,13 +76,20 @@ function collection(e,patch){
   if(e.kind==='local')return;
   const k=collectionKey(e),data=read(k,{ID:e.id,Kind:e.kind,Title:e.title,ReaderKey:e.reader,ContentVersion:e.record.ContentVersion,Collection:true,Add:[],Remove:[]});
   if('favorite' in patch)data.Favorite=patch.favorite;
+  if(patch.lists){
+    const changes=new Map(Object.entries(data.ListMembership||{}));
+    for(const [name,member] of Object.entries(patch.lists)){
+      if(member!==old.lists?.[name])changes.set(name,member);
+    }
+    data.ListMembership=Object.fromEntries(changes);
+  }
   if(patch.tags){
     const add=new Set(data.Add),remove=new Set(data.Remove);
     for(const t of old.tags||[])if(!patch.tags.includes(t)){add.delete(t);remove.add(t);}
     for(const t of patch.tags)if(!old.tags?.includes(t)){remove.delete(t);add.add(t);}
     data.Add=[...add];data.Remove=[...remove];
   }
-  write(k,data);blocked.delete(k);syncNow();
+  write(k,data);blocked.delete(k);retryAfter.delete(k);mutations++;syncNow();
 }
 function saveMark(e,mark,Delete=false){
   const data={...mark,ID:e.id,Title:e.title,ReaderKey:e.reader,Delete,MutationID:uuid()};
@@ -136,10 +143,12 @@ function merge(e,p){
     e.record=latest;e.outdated=false;
   }
   const patch={};
-  if(!read(collectionKey(e))){
+  const pending=read(collectionKey(e));
+  if(!pending){
     if(typeof p.favorite==='boolean')patch.favorite=p.favorite;
     if(Array.isArray(p.tags))patch.tags=p.tags;
   }
+  if(p.lists)patch.lists={...p.lists,...pending?.ListMembership};
   if(e.kind==='book'&&Array.isArray(p.marks)){
     patch.marks=mergeMarks(e,p.marks);
   }
@@ -158,7 +167,7 @@ function artwork(e) {
   if(!e.cover) return node('div',e.format.toUpperCase(),'art');
   return Object.assign(node('img','','art'),{src:'/art/'+e.key,loading:'lazy',alt:''});
 }
-let entries=[],opened,view,media,wake,generation=0,flush,player,playing,items,query='',category='all',sort='recent';
+let entries=[],opened,view,media,wake,generation=0,flush,player,playing,items,query='',category='all',sort='recent',favoriteList='';
 let list=read('wackybooks-list-mode',false);
 const dark=localStorage.getItem('wackybooks-color-mode');
 document.documentElement.classList.toggle('dark',dark==='dark'||(!dark&&matchMedia('(prefers-color-scheme: dark)').matches));
@@ -203,7 +212,7 @@ function render(result) {
   const policyKey='wackybooks:shelf:'+entries[0]?.reader+':cleanup';
   const policy=read(policyKey,{cap:0,days:0});
   const unsyncedBooks=new Set(Object.keys(localStorage).filter(k=>k.startsWith('wackybooks:offline:'+entries[0]?.reader+':')||k.startsWith('wackybooks:progress:'+entries[0]?.reader+':')).map(k=>{const v=read(k);return v?.id??v?.ID;}));
-  const candidates=entries.filter(e=>!e.outdated&&e.kind!=='local'&&!read(migrationKey(e))&&!unsyncedBooks.has(e.id)&&!prefs(e).favorite&&!read(progressKey(e))&&!e.pending&&!read(collectionKey(e))&&!(e.kind==='track'&&playing?.item.ID===e.id)).sort((a,b)=>(prefs(a).last||a.saved)-(prefs(b).last||b.saved));
+  const candidates=entries.filter(e=>!e.outdated&&e.kind!=='local'&&!read(migrationKey(e))&&!unsyncedBooks.has(e.id)&&!prefs(e).favorite&&!Object.values(prefs(e).lists||{}).includes(true)&&!read(progressKey(e))&&!e.pending&&!read(collectionKey(e))&&!(e.kind==='track'&&playing?.item.ID===e.id)).sort((a,b)=>(prefs(a).last||a.saved)-(prefs(b).last||b.saved));
   let used=result.used;
   const outdated=candidates.filter(e=>{
     if(!finished(e,position(e)))return false;
@@ -223,8 +232,14 @@ function render(result) {
   const last=entries.find(e=>e.kind==='track'&&e.id===lastQueue?.id);
   if(last)filters.append(button('继续收听',()=>{items=lastQueue.ids.filter(id=>entries.some(e=>e.kind==='track'&&e.id===id));show(last);}));
   const grid=node('div');
+  const listFilter=Object.assign(node('select'),{onchange:()=>{favoriteList=listFilter.value;draw();}});
+  listFilter.setAttribute('aria-label','收藏清单筛选');filters.append(listFilter);
   main.append(nav,filters,operations,node('p',`共 ${entries.length} 项 · 已用 ${size(result.used)} · 可用 ${size(result.free)}`),grid);
   function draw(){
+    const names=[...new Set(entries.flatMap(e=>Object.keys(prefs(e).lists||{})))].sort((a,b)=>a.localeCompare(b));
+    if(!names.includes(favoriteList))favoriteList='';
+    listFilter.replaceChildren(new Option('所有收藏清单',''),...names.map(name=>new Option(name,name)));
+    listFilter.value=favoriteList;listFilter.hidden=!names.length;
     operations.hidden=!choosing;operations.replaceChildren();
     if(choosing)operations.append(button('移除 '+selection.size,()=>batch([...selection],true)),button('重新下载',()=>batch([...selection],false)),cleanup);
     grid.className=list?'grid list':'grid';grid.replaceChildren();
@@ -232,7 +247,7 @@ function render(result) {
       const local=prefs(e), p=position(e), type=e.kind==='track'?'track':e.media?'video':e.image?'image':'book';
       const percent=finished(e,p)?100:Math.min(99,type==='track'&&p.Duration?Math.floor(p.Position*100/p.Duration):p.Progress||0);
       return {e,local,type,percent};
-    }).filter(({e,local,type,percent})=>[e.title,e.artist,e.album,...(local.tags||[])].join(' ').toLowerCase().includes(query.trim().toLowerCase()) &&
+    }).filter(({e,local,type,percent})=>(!favoriteList||local.lists?.[favoriteList]===true)&&[e.title,e.artist,e.album,...(local.tags||[])].join(' ').toLowerCase().includes(query.trim().toLowerCase()) &&
       (category==='all'||category===type||category==='star'&&local.favorite||category==='finished'&&percent>=100||category==='unfinished'&&percent<100));
     data.sort((a,b)=>sort==='name'?a.e.title.localeCompare(b.e.title):sort==='album'?(a.e.album||'').localeCompare(b.e.album||'')||a.e.order-b.e.order:
       (sort==='recent'&&((b.local.last||0)-(a.local.last||0)))||b.e.saved-a.e.saved);
@@ -242,6 +257,16 @@ function render(result) {
       const card=node('article'),open=button('',()=>show(e),'cover');
       open.append(artwork(e),node('b',e.title),node('small',[e.artist,e.album,...(local.tags||[])].filter(Boolean).join(' · ')),node('small',`${e.format.toUpperCase()} · ${percent}% · ${size(e.bytes||0)}`));
       const actions=node('div','','actions');
+      if(e.kind!=='local'&&Object.keys(local.lists||{}).length)actions.append(button('收藏清单',()=>{
+        const choices=Object.entries(local.lists).sort(([a],[b])=>a.localeCompare(b)).map(([name,member])=>{
+          const checkbox=Object.assign(node('input'),{type:'checkbox',checked:member});
+          const row=node('section');const label=node('label');label.append(checkbox,document.createTextNode(name));row.append(label);
+          return {name,checkbox,row};
+        });
+        panel(e.title+' · 收藏清单',...choices.map(x=>x.row),button('保存清单',()=>{
+          collection(e,{lists:Object.fromEntries(choices.map(({name,checkbox})=>[name,checkbox.checked]))});dialog.close();draw();
+        },'primary'));
+      }));
       const localProgress=e.pending || read(progressKey(e))?.data;
       const versionChanged=localProgress?.ContentVersion && (e.outdated || localProgress.ContentVersion!==e.record.ContentVersion ||
         e.conflict && e.conflict.ContentVersion!==localProgress.ContentVersion);
@@ -384,8 +409,15 @@ host.onmessage=({data})=>{
     const {key,value}=syncing;syncing=null;
     const p=result.record;
     if(!p?.ok && p?.Revision==null){
-      if(p?.current && !dialog.open && JSON.stringify(read(key))===JSON.stringify(value))conflict(key,value,p);
-      else retryAfter.set(key,Date.now()+30000);
+      if(p?.missingList && value.ListMembership && JSON.stringify(read(key))===JSON.stringify(value)){
+        delete value.ListMembership[p.missingList];
+        const e=entries.find(x=>x.key===value.Kind+'-'+value.ID);
+        if(e){const lists={...prefs(e).lists};delete lists[p.missingList];change(e,{lists});}
+        if(Object.keys(value.ListMembership).length||value.Favorite!=null||value.Add?.length||value.Remove?.length)write(key,value);
+        else localStorage.removeItem(key);
+        title.textContent='收藏清单已删除：'+p.missingList;drawShelf?.();
+      } else if(p?.current && !dialog.open && JSON.stringify(read(key))===JSON.stringify(value))conflict(key,value,p);
+      else {if(p?.error)title.textContent=p.error;retryAfter.set(key,Date.now()+30000);}
       syncNow();return;
     }
     retryAfter.delete(key);mutations++;
@@ -398,7 +430,7 @@ host.onmessage=({data})=>{
       if(fresh && fresh.MutationID!==value.MutationID)write(key,{...fresh,Revision:p.mark.Revision});
       if(e)change(e,{marks:(prefs(e).marks||[]).map(m=>m.UID===value.UID?{...m,Revision:p.mark.Revision}:m)});
     }
-    if(p.tags && !read(key)){const e=entries.find(x=>x.key===value.Kind+'-'+value.ID);if(e)change(e,{favorite:p.favorite,tags:p.tags});}
+    if(p.tags && !read(key)){const e=entries.find(x=>x.key===value.Kind+'-'+value.ID);if(e){change(e,{favorite:p.favorite,tags:p.tags,...(p.lists?{lists:p.lists}:{})});if(!opened)drawShelf?.();}}
     syncNow();return;
   }
   if(result.type==='videoState'&&opened?.id===result.id){media?.native?.(result);return;}

@@ -160,6 +160,30 @@ func TestProgressHandoff(t *testing.T) {
 	}
 	patch["ReaderKey"] = "other"
 	call("a", itemPath, patch, 400)
+	call("a", "/api/list?delta=1", map[string]string{"Action": "create", "Name": "旅行"}, 200)
+	for _, kind := range []string{"book", "track"} {
+		listPath := "/api/offline/item?kind=" + kind + "&id=1"
+		version := read(kind).ContentVersion
+		member := map[string]any{"ReaderKey": progressKey(admin), "ContentVersion": version, "ListMembership": map[string]bool{"旅行": true}}
+		call("a", listPath, member, 200)
+		call("a", listPath, member, 200)
+		var result struct {
+			Lists map[string]bool
+		}
+		if err := json.Unmarshal(call("a", listPath, nil, 200).Body.Bytes(), &result); err != nil || !result.Lists["旅行"] {
+			t.Fatalf("%s membership: %v %+v", kind, err, result)
+		}
+		member["ListMembership"] = map[string]bool{"旅行": false, "已删除": true}
+		call("a", listPath, member, 409)
+		if err := json.Unmarshal(call("a", listPath, nil, 200).Body.Bytes(), &result); err != nil || !result.Lists["旅行"] {
+			t.Fatalf("%s membership after failed batch: %v %+v", kind, err, result)
+		}
+		member["ListMembership"] = map[string]bool{"旅行": false}
+		call("a", listPath, member, 200)
+		if err := json.Unmarshal(call("a", listPath, nil, 200).Body.Bytes(), &result); err != nil || result.Lists["旅行"] {
+			t.Fatalf("%s membership after removal: %v %+v", kind, err, result)
+		}
+	}
 	var history []progressRecord
 	if err := json.Unmarshal(call("a", "/api/progress?history=1&kind=book&id=1", nil, 200).Body.Bytes(), &history); err != nil || len(history) != 1 || history[0].Position != 36 {
 		t.Fatal(err, history)

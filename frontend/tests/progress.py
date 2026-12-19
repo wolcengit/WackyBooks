@@ -240,6 +240,22 @@ def exercise(browser, base, directory):
     def progress(fmt):
         return pc.request.get(f"{base}/api/progress?kind=book&id={ids[fmt]}").json()
 
+    # The Android WebView and its online page share a queue of offline changes.
+    list_url = base + "/api/list?delta=1"
+    assert pc.request.post(list_url, data={"Action": "create", "Name": "稍后阅读"}).ok
+    reader_key = pc.request.get(base + "/api/session").json()["readerKey"]
+    pending_key = f"wackybooks:offline:{reader_key}:collection-book-{ids['pdf']}"
+    pc.evaluate("([key,data])=>localStorage.setItem(key,JSON.stringify(data))", [pending_key, {
+        "Collection": True, "ID": ids["pdf"], "Kind": "book", "ReaderKey": reader_key,
+        "ContentVersion": progress("pdf")["ContentVersion"],
+        "ListMembership": {"稍后阅读": True, "已删除的清单": True},
+    }])
+    pc.reload()
+    pc.wait_for_function("key=>localStorage.getItem(key)===null", arg=pending_key)
+    membership = mobile.request.get(f"{base}/api/offline/item?kind=book&id={ids['pdf']}").json()
+    assert membership["lists"]=={"稍后阅读": True}
+    print("PASS queued custom favorite membership through the online page")
+
     # Supply the probe result so this test can run without system FFmpeg.
     for page in (pc, mobile):
         page.route(f"**/api/book/{ids['webm']}/video*", lambda route: route.fulfill(

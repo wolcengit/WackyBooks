@@ -291,6 +291,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         stamp.writeText(version)
         val meta=JSONObject().put("id",id).put("key",key).put("format",output).put("kind",kind)
             .put("favorite",choices?.optBoolean("favorite") ?: d.optBoolean("favorite")).put("tags",choices?.optJSONArray("tags") ?: d.optJSONArray("tags") ?: JSONArray())
+            .put("lists",choices?.optJSONObject("lists"))
             .put("marks",choices?.optJSONArray("marks") ?: JSONArray())
             .put("source",JSONObject(d.toString()).apply { for(k in listOf("state","error","attempt","after","speed","done","size","created"))remove(k) })
             .put("reader",reader).put("title",d.getString("title")).put("record",record)
