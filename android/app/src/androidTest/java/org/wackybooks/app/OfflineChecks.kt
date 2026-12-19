@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, chunk checkpoints, range resume, content version, reader isolation and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, chunk checkpoints, range resume, content version, reader isolation, paused video seek and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     private fun exercise() {
@@ -33,6 +33,7 @@ class OfflineChecks:Instrumentation() {
         var resumed=false
         val requests=java.util.concurrent.CopyOnWriteArrayList<Int>()
         val audioSynced = CountDownLatch(1)
+        val video=context.assets.open("resume.webm").use { it.readBytes() }
         val samples = ByteArray(20 * 8000 * 2)
         val wave = ByteBuffer.allocate(44 + samples.size).order(ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(36 + samples.size).put("WAVEfmt ".toByteArray())
@@ -69,10 +70,12 @@ class OfflineChecks:Instrumentation() {
                         url.startsWith("/api/book/2/file")-> {
                             val part=url.substringAfterLast('=').toInt();requests.add(part);"part-$part".toByteArray()
                         }
+                        url=="/api/book/9/file"->video.copyOfRange(range,video.size)
                         url.contains("/file")->bytes.copyOfRange(range,bytes.size)
                         else->ByteArray(0)
                     }
-                    val status=if(range>0) {resumed=true;"206 Partial Content\r\nContent-Range: bytes $range-${bytes.lastIndex}/${bytes.size}"} else "200 OK"
+                    val total=if(url=="/api/book/9/file")video.size else bytes.size
+                    val status=if(range>0) {resumed=true;"206 Partial Content\r\nContent-Range: bytes $range-${total-1}/$total"} else "200 OK"
                     val pages=if(url.startsWith("/api/book/2/file"))"X-Text-Pages: 4\r\n" else ""
                     val out=it.getOutputStream();out.write("HTTP/1.1 $status\r\nConnection: close\r\n${pages}Content-Length: ${payload.size}\r\n\r\n".toByteArray());out.write(payload);out.flush()
                 }}
@@ -147,9 +150,49 @@ class OfflineChecks:Instrumentation() {
             check(archive.read(backup.inputStream()){true}==0)
             check(shelf.open("local-123").bufferedReader().use {it.readText()}=="portable")
             checkAudioReconnect(shelf, audioSynced)
+            checkVideoCheckpoint(shelf)
         } finally {
             server.close();responder.join(1000);shelf.clear()
             runOnMainSync { CookieManager.getInstance().setCookie(site.origin,"wacky_session=; Max-Age=0; Path=/") }
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun checkVideoCheckpoint(shelf: OfflineShelf) {
+        runOnMainSync { SiteProfiles.manager(shelf.site.origin).setCookie(shelf.site.origin,"wacky_session=fixture; Path=/") }
+        shelf.download(JSONObject("""{"kind":"book","id":9,"format":"webm","title":"Resume"}""")) { _, _ -> }
+        val activity=startActivitySync(Intent(targetContext,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val reports=java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
+        lateinit var panel:VideoPanel
+        try {
+            runOnMainSync {
+                panel=VideoPanel(activity,shelf.site,JSONObject().put("id",9).put("position",2),shelf,{reports.add(it)},{})
+                activity.setContentView(panel)
+                panel.play(false)
+            }
+            fun seekBar(view:android.view.View):android.widget.SeekBar? {
+                if(view is android.widget.SeekBar)return view
+                if(view is android.view.ViewGroup) for(i in 0 until view.childCount)seekBar(view.getChildAt(i))?.let{return it}
+                return null
+            }
+            val bar=requireNotNull(seekBar(panel))
+            val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10)
+            var ready=false
+            while(!ready && System.nanoTime()<deadline){
+                runOnMainSync { ready=bar.max>=11 && bar.progress==2 }
+                if(!ready)Thread.sleep(50)
+            }
+            check(ready && reports.isEmpty()){"Automatic resume wrote progress: $reports"}
+            runOnMainSync {
+                val progress=android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS
+                val args=Bundle().apply {putFloat(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE,7f)}
+                check(bar.performAccessibilityAction(progress.id,args))
+                panel.checkpoint()
+                panel.close()
+            }
+            check(reports.size>=2 && reports.all {it.optLong("position")==7L} && reports.last().optBoolean("closed")){"Unexpected seek checkpoint: $reports"}
+        } finally {
+            runOnMainSync { panel.close();activity.finish() }
         }
     }
 

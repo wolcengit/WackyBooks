@@ -961,7 +961,7 @@ class MainActivity : Activity() {
             }.show()
     }
     override fun onPause() {
-        if(!isInPictureInPictureMode) video?.pause()
+        if(isInPictureInPictureMode) video?.checkpoint() else video?.pause()
         post("background")
         PlaybackService.observer=null
         site?.let {SiteProfiles.manager(it.origin).flush()}

@@ -33,6 +33,7 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
     private val oldBrightness=host.window.attributes.screenBrightness
     private var locked=false
     private var opened=false
+    private var seekRequested=false
     private var dragging=false
     private var released=false
     private var aspect=16f/9f
@@ -44,7 +45,14 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
     private val durationMs get()=if(mode.isNotEmpty() && fullDuration>0)fullDuration else if(player.duration>0)player.duration+offset else 0L
     private val positionMs get()=player.currentPosition.coerceAtLeast(0)+offset
     private fun jump(ms:Long){
-        if(mode.isEmpty())player.seekTo(ms) else {announce();opened=false;nextPosition=ms;play()}
+        if(mode.isEmpty()){
+            seekRequested=true
+            player.seekTo(ms)
+        } else {
+            val resume=player.playWhenReady
+            announce();opened=false;nextPosition=ms;play(resume)
+            seekRequested=true
+        }
     }
     private var presentation:android.app.Presentation?=null
     private var remote:CastSession?=null
@@ -115,9 +123,13 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
         AlertDialog.Builder(host).setTitle("音轨与字幕").setItems(choices.map {it.first}.toTypedArray()){_,i->choices[i].second()}.show()
     }
     private fun announce(closed:Boolean=false){
-        if(!opened || released || remote!=null)return
-        val percent=if(player.playbackState==Player.STATE_ENDED)100 else if(durationMs>0)(positionMs*100/durationMs).toInt().coerceIn(0,99) else JSONObject.NULL
-        report(JSONObject().put("type","videoState").put("id",id).put("position",positionMs/1000).put("progress",percent).put("closed",closed))
+        if(released)return
+        val event=JSONObject().put("type","videoState").put("id",id).put("closed",closed)
+        if(opened && remote==null){
+            val percent=if(player.playbackState==Player.STATE_ENDED)100 else if(durationMs>0)(positionMs*100/durationMs).toInt().coerceIn(0,99) else JSONObject.NULL
+            event.put("position",positionMs/1000).put("progress",percent)
+        } else if(!closed)return
+        report(event)
     }
     private val tick=object:Runnable {
         override fun run(){
@@ -142,14 +154,27 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
         button(tools,"投屏",::cast)
         addView(tools,LayoutParams(-1,-2,Gravity.TOP))
         seek.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar:SeekBar,v:Int,user:Boolean) {if(user)time.text=label(v*1000L)}
+            override fun onProgressChanged(bar:SeekBar,v:Int,user:Boolean) {
+                if(user){time.text=label(v*1000L);if(!dragging)jump(v*1000L)}
+            }
             override fun onStartTrackingTouch(bar:SeekBar){dragging=true}
-            override fun onStopTrackingTouch(bar:SeekBar){dragging=false;jump(bar.progress*1000L);announce()}
+            override fun onStopTrackingTouch(bar:SeekBar){dragging=false;jump(bar.progress*1000L)}
         })
         player.setAudioAttributes(AudioAttributes.DEFAULT,true);player.setHandleAudioBecomingNoisy(true)
         player.addListener(object:Player.Listener {
             override fun onVideoSizeChanged(size:VideoSize){if(size.height>0 && size.width>0){aspect=size.width*size.pixelWidthHeightRatio/size.height;resize()}}
             override fun onCues(cues:CueGroup){subtitle.text=cues.cues.mapNotNull{it.text}.joinToString("\n")}
+            override fun onPositionDiscontinuity(old:Player.PositionInfo,new:Player.PositionInfo,reason:Int){
+                if(reason==Player.DISCONTINUITY_REASON_SEEK && seekRequested && mode.isEmpty()){
+                    seekRequested=false;opened=true;announce()
+                }
+            }
+            override fun onPlaybackStateChanged(state:Int){
+                if(state==Player.STATE_READY && seekRequested && mode.isNotEmpty()){
+                    seekRequested=false;opened=true;announce()
+                }
+                if(state==Player.STATE_ENDED)announce()
+            }
             override fun onIsPlayingChanged(value:Boolean){if(value)opened=true else announce();toggle.text=if(value)"暂停" else "播放";keepScreenOn=value}
             override fun onPlayerError(error:PlaybackException){
                 if(opened)nextPosition=positionMs
@@ -167,7 +192,8 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
         })
         post(tick)
     }
-    fun play(){
+    fun play(autoplay:Boolean=true){
+        seekRequested=false
         val key="book-$id"
         val media=if(shelf!=null){
             val file=requireNotNull(shelf.file(key));require(shelf.entry(key)?.optBoolean("media")==true)
@@ -205,7 +231,7 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
             }
         }
         player.setMediaSource(media)
-        if(mode.isEmpty())player.seekTo(nextPosition);player.prepare();player.play()
+        if(mode.isEmpty())player.seekTo(nextPosition);player.playWhenReady=autoplay;player.prepare()
     }
     private fun subConfig(uri:Uri)=MediaItem.SubtitleConfiguration.Builder(uri).setMimeType(MimeTypes.TEXT_VTT).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
     private fun toast(msg:String)=Toast.makeText(host,msg,Toast.LENGTH_LONG).show()
@@ -226,6 +252,7 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
         return true
     }
     fun pip(value:Boolean){controls.visibility=if(value||locked)GONE else VISIBLE;tools.visibility=if(value)GONE else VISIBLE}
+    fun checkpoint(){announce()}
     fun pause(){player.pause();announce()}
     fun close(){if(released)return;announce(true);released=true;remote?.close();presentation?.dismiss();removeCallbacks(tick);player.release();host.window.attributes=host.window.attributes.apply{screenBrightness=oldBrightness}}
 }

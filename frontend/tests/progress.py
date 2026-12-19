@@ -101,6 +101,8 @@ def exercise(browser, base, directory):
         f'<div style="break-after:page">WackyBooks Page {i}</div>' for i in range(1, 13)))
     setup.pdf(path=directory / "demo.pdf")
     (directory / "story.txt").write_text("A paragraph for cross-screen reading.\n" * 1500)
+    video = Path(__file__).resolve().parents[2] / "android/app/src/androidTest/assets/resume.webm"
+    (directory / "resume.webm").write_bytes(video.read_bytes())
     with zipfile.ZipFile(directory / 'journey.epub', 'w') as epub:
         epub.writestr('mimetype', 'application/epub+zip')
         epub.writestr('META-INF/container.xml', '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
@@ -237,6 +239,23 @@ def exercise(browser, base, directory):
 
     def progress(fmt):
         return pc.request.get(f"{base}/api/progress?kind=book&id={ids[fmt]}").json()
+
+    # Supply the probe result so this test can run without system FFmpeg.
+    for page in (pc, mobile):
+        page.route(f"**/api/book/{ids['webm']}/video*", lambda route: route.fulfill(
+            json={"Video": "vp8", "Duration": 12, "Audio": [], "Subtitles": []}))
+    pc.goto(f"{base}/#read/{ids['webm']}")
+    pc.wait_for_function("document.querySelector('video')?.readyState>=2")
+    pc.locator("video").evaluate("""el=>{
+        el.currentTime=7;
+        location.hash='#music';
+    }""")
+    video_progress=wait_for(lambda: progress('webm'), lambda p: p['Position']==7)
+    mobile.goto(f"{base}/#read/{ids['webm']}")
+    mobile.wait_for_function("""() => {const v=document.querySelector('video');
+        return v?.readyState>=2 && !v.seeking && Math.abs(v.currentTime-7)<0.1;}""")
+    assert progress('webm')['Revision']==video_progress['Revision']
+    print("PASS online video immediate exit and mobile resume")
 
     def pdf(page):
         page.goto(f"{base}/#read/{ids['pdf']}")

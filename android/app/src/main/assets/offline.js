@@ -441,7 +441,10 @@ async function show(e,override) {
   const Visit=uuid();let last=performance.now(),ElapsedMS=0;
   flush=()=>{const now=performance.now();if(last!=null)ElapsedMS=Math.min(86400000,ElapsedMS+Math.min(30000,Math.round(now-last)));last=document.hidden?null:now;
     if(ElapsedMS && e.kind!=='local')write('wackybooks:offline:'+reader+':time-'+Visit,{Visit,ID:id,ElapsedMS,ReaderKey:reader,ContentVersion:p.ContentVersion});};
-  document.addEventListener('visibilitychange',flush,{signal:wake.signal});const timer=setInterval(flush,5000);wake.signal.onabort=()=>clearInterval(timer);
+  const checkpoint=()=>{media?.flush?.();flush?.();};
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)checkpoint();else flush?.();},{signal:wake.signal});
+  window.addEventListener('pagehide',checkpoint,{signal:wake.signal});
+  const timer=setInterval(flush,5000);wake.signal.onabort=()=>clearInterval(timer);
   const scale=doc=>{if(doc?.documentElement)doc.documentElement.style.fontSize=zoom+'%';};
   const resize=d=>{zoom=Math.max(50,Math.min(200,zoom+d));write('wackybooks-reader-zoom',zoom);main.style.fontSize=zoom+'%';view?.relayout?.();};
   main.style.fontSize=zoom+'%';
@@ -531,19 +534,46 @@ async function show(e,override) {
   try {
     if(e.media){
       audio('pause');const el=media=node('video');el.controls=true;el.src=url;
-      const initial=p.Progress===100?0:p.Position||0;
+      let resume=p.Progress===100?0:p.Position||0;
+      let watching=false,native=false,stamp=0,lastPoint;
+      const restore=(position)=>{
+        resume=position;
+        watching=false;lastPoint=null;
+        if(el.readyState>=1){
+          resume=resume<el.duration?resume:0;
+          el.currentTime=resume;
+        }
+      };
       tools.hidden=false;tools.append(button('原生播放',()=>{
+        if(native)return;
         el.pause();
-        const at=el.ended || here.Progress===100&&!started ? 0 : el.readyState || started ? el.currentTime : initial;
+        el.flush();
+        const at=el.ended || here.Progress===100 ? 0 : el.readyState>=1 ? el.currentTime : resume;
+        native=true;
         send('video',{id,position:Math.floor(at)});
       }));
-      el.native=s=>{started=false;save(s.position,s.progress);if(s.closed)el.currentTime=s.progress===100?0:s.position;};
+      el.native=s=>{
+        native=!s.closed;
+        if(Number.isFinite(s.position))save(s.position,s.progress);
+        if(s.closed)restore(here.Progress===100?0:here.Position||0);
+      };
       if(e.subtitle)el.append(Object.assign(node('track'),{kind:'subtitles',src:'/sub/'+key,default:true,label:'离线字幕'}));
       for(const t of e.subtitles||[])el.append(Object.assign(node('track'),{kind:'subtitles',src:'/sub/'+key+'?index='+t.index,label:t.label}));
-      let started=false,stamp=0;
-      el.onloadedmetadata=()=>{if(initial>0&&initial<el.duration)el.currentTime=initial;};el.onplay=()=>{started=true;};
-      el.flush=()=>{if(started&&Number.isFinite(el.currentTime)){save(Math.floor(el.currentTime),el.ended?100:Number.isFinite(el.duration)&&el.duration>0?Math.min(99,Math.floor(100*el.currentTime/el.duration)):null);stamp=Date.now();}};
-      el.onpause=el.onended=el.onseeked=el.flush;el.ontimeupdate=()=>{if(Date.now()-stamp>5000)el.flush();};
+      el.onloadedmetadata=()=>restore(resume);
+      el.onplaying=()=>{if(!native){watching=true;el.flush();}};
+      el.flush=()=>{
+        if(native||el.readyState<1||!Number.isFinite(el.currentTime))return;
+        // Restoring the last position can also fire seeking and timeupdate.
+        const at=el.currentTime;
+        if(!watching&&Math.abs(at-resume)<0.05)return;
+        watching=true;
+        const position=Math.floor(at),progress=el.ended?100:Number.isFinite(el.duration)&&el.duration>0?Math.min(99,Math.floor(100*at/el.duration)):null;
+        stamp=Date.now();
+        if(lastPoint?.[0]===position&&lastPoint[1]===progress)return;
+        save(position,progress);lastPoint=[position,progress];
+      };
+      el.onpause=el.onended=el.onseeking=el.onseeked=el.flush;
+      el.ontimeupdate=()=>{if(Date.now()-stamp>5000)el.flush();};
       el.onerror=()=>{if(opened===e)main.prepend(node('p','解码失败，请联网使用兼容播放。'));};main.append(el);return;
     }
     if(e.image){const img=Object.assign(node('img','','image'),{src:url});img.onload=()=>save(0,100);main.append(img);return;}

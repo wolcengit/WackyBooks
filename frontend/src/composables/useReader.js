@@ -26,13 +26,23 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
   watch(zoom, () => readerView?.relayout?.());
   const emptyVideo = () => ({ audio: [], subtitles: [], audioID: '', subtitleID: '', duration: 0, mode: '', delay: 0, delayDraft: 0, streaming: false, hdr: '', tone: false, bitmap: false });
   const videoState = ref(emptyVideo()), videoReload = ref(0);
+  let nativeVideoActive = false;
+  function handoffVideo() {
+    readerView?.checkpoint?.();
+    nativeVideoActive = true;
+    videoSource.value?.querySelector('video')?.pause();
+  }
   function nativePosition(state) {
     if (!activeReading || activeReading.id !== state.id) return;
-    position.value = Math.floor(state.position);
-    progress.value = state.progress;
-    videoStarted = true;
-    savePosition(activeReading);
-    if (state.closed) readerView?.restart?.(false);
+    if (Number.isFinite(state.position)) {
+      position.value = Math.floor(state.position);
+      progress.value = state.progress;
+      savePosition(activeReading);
+    }
+    if (state.closed) {
+      nativeVideoActive = false;
+      readerView?.restart?.(false);
+    }
   }
   function retryVideo() { videoReload.value++; }
   watch(audio.playing, playing => {
@@ -69,7 +79,7 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
     return document.visibilityState === 'visible' && document.hasFocus();
   }
   const pdfStart = ref(null);
-  let locator, visit, videoStarted;
+  let locator, visit;
   function pdfPage(index, count) {
     if (!activeReading || !count || index < 0) return;
     position.value = index;
@@ -180,10 +190,11 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
     if (!activeReading) return;
     if (readingActive()) {
       if (activeReading.since === null) activeReading.since = performance.now();
-    } else if (activeReading.since !== null) savePosition(activeReading, true);
+    } else flushReading();
   }
   function flushReading() {
     if (activeReading) {
+      readerView?.checkpoint?.();
       savePosition(activeReading, true);
       activeReading.since = null;
     }
@@ -212,7 +223,7 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
     sync.close(visit);
     visit = locator = null;
     pdfStart.value = null;
-    videoStarted = false;
+    nativeVideoActive = false;
     activeReading = null;
     const generation = ++readerGeneration;
     readerView?.destroy();
@@ -479,11 +490,10 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
               onPlay() {
                 if (!active()) return;
                 requestedPlay = true;
-                videoStarted = true;
                 audio.pause();
               },
               onPosition(seconds, percent, flush) {
-                if (!active() || (!videoStarted && seconds === 0 && position.value > 0)) return;
+                if (!active() || nativeVideoActive) return;
                 position.value = seconds;
                 // A replay without a known duration must clear the old completion flag.
                 progress.value = percent ?? (progress.value === 100 || progress.value === 0 ? 0 : null);
@@ -493,6 +503,7 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
             player.setSubtitle(subtitleURL(), state.delay);
           }
           readerView = {
+            checkpoint() { player?.checkpoint(false); },
             restart(autoplay = player.playing()) { start(resumeAt(), autoplay); },
             seek(seconds) {
               position.value = seconds;
@@ -612,5 +623,5 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
     if(compatibleVideo.value)readerView?.restart?.(true);
     else {retryPlayback=true;compatibleVideo.value=true;}
   }
-  return { jumpFromLibrary, chmScroll, sections, fallbackVideo, nativePosition, mark, jump, markNavigation, pdfStart, pdfPage, zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, seekVideo, selectAudio, selectSubtitle, delaySubtitle, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
+  return { jumpFromLibrary, chmScroll, sections, fallbackVideo, nativePosition, handoffVideo, mark, jump, markNavigation, pdfStart, pdfPage, zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, seekVideo, selectAudio, selectSubtitle, delaySubtitle, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
 }

@@ -16,6 +16,7 @@ document=io.BytesIO()
 with zipfile.ZipFile(document,'w') as archive:
     archive.writestr('word/document.xml','<w:document xmlns:w="urn:w"><w:p><w:r><w:t>Offline document</w:t></w:r></w:p></w:document>')
 files['docx']=document.getvalue()
+files['webm']=(ROOT/'android/app/src/androidTest/assets/resume.webm').read_bytes()
 items = []
 for i, (fmt, data) in enumerate(files.items(), 1):
     kind = 'track' if fmt == 'mp3' else 'book'
@@ -23,6 +24,9 @@ for i, (fmt, data) in enumerate(files.items(), 1):
                 id=i, record=dict(Position=0, Revision=2, ContentVersion='v1'), saved=i, tags=[])
     if isinstance(data, list):
         item['offsets'] = [0,1,2]
+    if fmt=='webm':
+        item['media']=True
+        item['record'].update(Position=2, Progress=16)
     items.append(item)
 
 
@@ -33,6 +37,14 @@ def serve(route):
         content = files[fmt]
         if isinstance(content, list):
             content = content[int(path.split('=')[1])]
+        if fmt=='webm':
+            start=route.request.headers.get('range')
+            if start:
+                first,last=start.removeprefix('bytes=').split('-',1)
+                first,last=int(first),min(int(last or len(content)-1),len(content)-1)
+                return route.fulfill(status=206, body=content[first:last+1], content_type='video/webm',
+                                     headers={'Content-Range':f'bytes {first}-{last}/{len(content)}','Accept-Ranges':'bytes'})
+            return route.fulfill(body=content,content_type='video/webm',headers={'Accept-Ranges':'bytes'})
         return route.fulfill(body=content,content_type='text/plain')
     if path=='readingTools.js':return route.fulfill(path=ROOT/'frontend/src/lib/readingTools.js',content_type='text/javascript')
     file = (BUNDLES if path.startswith('vendor/') else ASSETS) / path
@@ -194,3 +206,58 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     assert page.evaluate("sent.some(x=>x.command?.action==='load'&&x.command.id===5&&x.command.autoplay===false)")
     assert not errors, errors
     print('PASS offline shelf, Markdown, CSV, DOCX, chunked text, CHM, audio queue, favorites, tags, note conflicts, batch downloads and version conflict recovery')
+
+    # Use a fresh shelf so that startup restores the server position.
+    page.evaluate("localStorage.clear()")
+    page.reload()
+    open_video=lambda: page.get_by_text('webm example',exact=True).click()
+    key='wackybooks:progress:'+reader+':offline-book-7'
+    def saved_video():
+        return page.evaluate("key=>JSON.parse(localStorage.getItem(key))?.data",key)
+    def settled(at):
+        page.wait_for_function("""at=>{const v=document.querySelector('video');
+            return v?.readyState>=2&&!v.seeking&&Math.abs(v.currentTime-at)<0.1}""",arg=at)
+
+    open_video()
+    settled(2)
+    assert saved_video() is None  # automatic resume cannot make an edit
+    page.locator('video').evaluate("el=>el.currentTime=6")
+    settled(6)
+    assert saved_video()['Position']==6  # seek before the first play
+    page.locator('video').evaluate("el=>el.currentTime=8")
+    page.reload()  # pagehide can precede seeked
+    open_video()
+    settled(8)
+    assert saved_video()['ContentVersion']=='v1'
+    page.locator('video').evaluate("""el=>{
+        el.currentTime=5;
+        document.querySelector('#back').click();
+    }""")
+    assert saved_video()['Position']==5
+    open_video()
+    settled(5)
+    page.get_by_text('原生播放',exact=True).click()
+    assert page.evaluate("sent.filter(x=>x.action==='video').at(-1).position")==5
+    page.evaluate("""() => {
+      window.videoState=(position,progress,closed=false)=>OfflineHost.onmessage({data:JSON.stringify({type:'videoState',id:7,position,progress,closed})});
+      videoState(10,83);
+      OfflineHost.onmessage({data:JSON.stringify({action:'pause'})});
+    }""")
+    assert saved_video()['Position']==10
+    page.evaluate("videoState(12,100,true)")
+    settled(0)
+    assert saved_video()['Progress']==100
+    page.locator('#back').click()
+    open_video()
+    settled(0)
+    assert saved_video()['Progress']==100
+    page.get_by_text('原生播放',exact=True).click()
+    assert page.evaluate("sent.filter(x=>x.action==='video').at(-1).position")==0
+    page.evaluate("videoState(undefined,undefined,true)")  # opened but failed before playback
+    assert saved_video()['Progress']==100
+    page.locator('video').evaluate("el=>el.play()")
+    page.wait_for_function("!document.querySelector('video').paused")
+    page.locator('video').evaluate("el=>el.pause()")
+    page.wait_for_function("key=>JSON.parse(localStorage.getItem(key))?.data.Progress<100",arg=key)
+    assert not errors, errors
+    print('PASS paused video seek, page reload, immediate back, native handover and completed video replay')

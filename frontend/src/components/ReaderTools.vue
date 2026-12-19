@@ -179,7 +179,7 @@ onMounted(()=>{send('reading',{value:reading});load();document.addEventListener(
 window.addEventListener('wb:locatorFallback',()=>{session.notice.value='原定位已失效，已按章节或页码恢复';},{signal:gestures.signal});
 onUnmounted(()=>{clearInterval(scrollTimer);search?.abort();if(reading)stopNarration(nativeSend());gestures.abort();send('reading',{value:false});clearTimeout(timer);document.removeEventListener('load',schedule,true);document.getElementById('wb-reading-style')?.remove();});
 function nativeVideo() {
-  reader.videoSource.value?.querySelector('video')?.pause();audio.pause();
+  reader.handoffVideo();audio.pause();
   const state=reader.videoState.value;
   send('video',{id:item.ID,format:item.Format,position:reader.progress.value===100?0:reader.position.value,subtitle:state.bitmap?'':state.subtitleID,bitmap:state.bitmap?state.subtitleID:'',delay:state.delay,
     tone:state.tone?state.hdr:'',duration:state.duration,audio:state.audioID,
