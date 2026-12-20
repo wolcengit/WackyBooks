@@ -19,7 +19,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.concurrent.Executors
@@ -31,6 +30,8 @@ class MainActivity : Activity() {
     private val worker = Executors.newCachedThreadPool()
     private lateinit var root: FrameLayout
     private var web: WebView? = null
+    internal var detectWebRuntime:()->WebRuntime={WebRuntime.detect()}
+    private lateinit var runtime:WebRuntime
     private var site: Site? = null
     private var bridge: JavaScriptReplyProxy? = null
     private var custom: View? = null
@@ -38,7 +39,7 @@ class MainActivity : Activity() {
     private fun startVideo(target:Site,data:JSONObject,shelf:OfflineShelf?=null) {
         if(video!=null || data.optLong("id")<=0 || !prefs.contains("reader")) return
         val panel=VideoPanel(this,target,data,shelf,{event->
-            if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) bridge?.postMessage(event.toString())
+            if(runtime.offlineAvailable) bridge?.postMessage(event.toString())
         },::closeVideo)
         video=panel;root.addView(panel,-1,-1)
         runCatching {panel.play()}.onFailure {
@@ -84,6 +85,7 @@ class MainActivity : Activity() {
         }
     }
     private fun recover() {
+        if(!runtime.offlineAvailable)return
         val target=site ?: return
         val key=prefs.getString("reader",null) ?: return
         SiteProfiles.prepare(this,target)
@@ -113,7 +115,7 @@ class MainActivity : Activity() {
             .put("webview",WebView.getCurrentWebViewPackage()?.versionName).put("android",Build.VERSION.RELEASE)
             .put("brightness",prefs.getFloat("brightness",-1f).toDouble()).put("secure",getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure)
         for(name in listOf("awake","volume","lock")) data.put(name,prefs.getBoolean(name,false))
-        if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))bridge?.postMessage(data.toString())
+        if(runtime.offlineAvailable)bridge?.postMessage(data.toString())
     }
     private var deferredBookLink:HTTPSBookLink?=null
     private fun unlocked(){
@@ -200,6 +202,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        runtime=detectWebRuntime()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val light=resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK != android.content.res.Configuration.UI_MODE_NIGHT_YES
         WindowCompat.getInsetsController(window,window.decorView).apply {isAppearanceLightNavigationBars=light;isAppearanceLightStatusBars=light}
@@ -220,10 +223,26 @@ class MainActivity : Activity() {
         if(intent.data?.scheme=="wackybooks" && intent.data?.host=="oidc")incoming=intent.data
         if(shortcut(intent)) return
         val saved = prefs.getString("origin", null)
+        if (saved != null && !runtime.available) { webViewUnavailable(Site(saved));return }
         if (saved == null) settings() else probe(Site(saved), true)
     }
 
-    private fun settings(message: String = "") {
+    private fun sitePage(target:Site,route:String)=Uri.parse(target.origin+"/#"+route)
+
+    private fun openBrowser(uri:Uri) {
+        runCatching { startActivity(WebRuntime.browserIntent(uri)) }
+            .onFailure { toast("无法打开浏览器，请安装浏览器或在浏览器中输入站点地址") }
+    }
+    private fun updateWebView() {
+        val provider=runCatching {WebView.getCurrentWebViewPackage()?.packageName}.getOrNull() ?: "com.google.android.webview"
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("market://details?id="+provider))) }
+            .onFailure { toast("请在系统设置中启用 WebView，或通过设备的应用商店更新") }
+    }
+    private fun webViewUnavailable(target:Site) {
+        val route=prefs.getString("route","home").orEmpty()
+        settings("系统 WebView 无法启动。请启用或更新 WebView，离线内容会保留。",sitePage(target,route))
+    }
+    private fun settings(message: String = "", fallback:Uri?=null) {
         request++
         exitFull()
         disposeWeb()
@@ -276,10 +295,15 @@ class MainActivity : Activity() {
                 .setNegativeButton("取消",null).setPositiveButton("继续") { _,_ -> start() }.show()
             else start()
         }
-        button("连接服务器",true) { connect(true) }
+        if(fallback!=null)button("在浏览器打开",true){openBrowser(fallback)}
+        if(!runtime.offlineAvailable)button("更新系统 WebView",false){updateWebView()}
+        button("连接服务器",fallback==null) { connect(true) }
         button("测试连接",false) { connect(false) }
         val saved=prefs.getString("origin",null)
-        if (saved!=null && prefs.contains("reader")) button("离线书架",false) { offlineShelf(Site(saved)) }
+        if(saved!=null && prefs.contains("reader") && runtime.offlineAvailable)button("离线书架",false){offlineShelf(Site(saved))}
+        if(saved!=null && fallback==null && !runtime.offlineAvailable)button("在浏览器打开",false){
+            openBrowser(sitePage(Site(saved),prefs.getString("route","home").orEmpty()))
+        }
         prefs.getStringSet("recent",emptySet())?.sorted()?.forEach { origin ->
             button(origin,false) { address.setText(origin) }
             column.getChildAt(column.childCount-1).setOnLongClickListener {
@@ -291,6 +315,12 @@ class MainActivity : Activity() {
     }
 
     private fun probe(target: Site, open: Boolean, status: TextView? = null, requestedRoute:String?=null) {
+        runtime=detectWebRuntime()
+        if(open && !runtime.available){
+            settings("系统 WebView 无法启动。请启用或更新 WebView，离线内容会保留。",
+                sitePage(target,requestedRoute ?: if(prefs.getString("origin",null)==target.origin)prefs.getString("route","home").orEmpty() else "home"))
+            return
+        }
         val generation = ++request
         worker.execute {
             val result = runCatching {
@@ -326,7 +356,7 @@ class MainActivity : Activity() {
                         stopDownloads();stopService(Intent(this,PlaybackService::class.java))
                         closeVideo();disposeWeb()
                     }
-                    if(changingSite && !SiteProfiles.supported()) {
+                    if(changingSite && !runtime.isolatedProfiles) {
                         SiteProfiles.switchLegacy(this,Site(requireNotNull(old)),target,::commitTarget){ok->
                             if(ok)opened()
                             else if(generation==request && !isDestroyed)settings("无法安全切换站点，请稍后重试")
@@ -352,10 +382,16 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun openSite(target: Site) {
         if (isDestroyed) return
+        exitFull()
+        disposeWeb()
         site = target
         offline=false
         root.removeAllViews()
-        val view = WebView(this)
+        val view = runCatching { WebView(this) }.getOrElse {
+            runtime=WebRuntime.unavailable
+            webViewUnavailable(target)
+            return
+        }
         SiteProfiles.prepare(this,target,view)
         web = view
         root.addView(view)
@@ -368,11 +404,15 @@ class MainActivity : Activity() {
             mediaPlaybackRequiresUserGesture = false
         }
         SiteProfiles.manager(target.origin).setAcceptThirdPartyCookies(view,false)
-        if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
-            AlertDialog.Builder(this).setTitle("系统 WebView 版本过低").setMessage("请更新 Android System WebView。当前只能使用网页功能，离线与原生播放不可用。")
-                .setPositiveButton("在浏览器打开"){_,_->external(Uri.parse(target.origin))}.setNegativeButton("继续网页版",null).show()
+        if(!runtime.offlineAvailable){
+            val route=sitePage(target,prefs.getString("route","home").orEmpty())
+            AlertDialog.Builder(this).setTitle("当前仅支持网页模式")
+                .setMessage("系统 WebView 缺少原生消息能力。离线书架、后台下载和原生播放不可用，已保存的离线内容会保留。浏览器可能需要重新登录。")
+                .setPositiveButton("在浏览器打开"){_,_->openBrowser(route)}
+                .setNeutralButton("更新 WebView"){_,_->updateWebView()}
+                .setNegativeButton("继续网页版",null).show()
         }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+        if (runtime.offlineAvailable) {
             WebViewCompat.addWebMessageListener(view,"WackyBooksHost",setOf(target.origin)) { _, msg, origin, main, reply ->
                 if (!main || !target.owns(origin) || web !== view) return@addWebMessageListener
                 val data = runCatching { JSONObject(msg.data ?: "") }.getOrNull() ?: return@addWebMessageListener
@@ -630,7 +670,7 @@ class MainActivity : Activity() {
                 putExtra(Intent.EXTRA_TITLE,URLUtil.guessFileName(url,disposition,mime))
             },42)
         }
-        view.loadUrl(target.origin+"/#"+prefs.getString("route","home"))
+        view.loadUrl(sitePage(target,prefs.getString("route","home").orEmpty()).toString())
     }
 
     private var importTarget: Pair<Site,String>?=null
@@ -662,7 +702,12 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun offlineShelf(target:Site) {
         val key=prefs.getString("reader",null) ?: return toast("请先登录")
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return toast("请更新系统 WebView")
+        if(!runtime.offlineAvailable){
+            if(web==null)settings("离线书架需要支持原生消息的系统 WebView，离线内容会保留。",
+                sitePage(target,prefs.getString("route","home").orEmpty()))
+            else toast("离线书架需要更新系统 WebView")
+            return
+        }
         val shelf=OfflineShelf(this,target,key)
         request++
         disposeWeb()
@@ -670,7 +715,11 @@ class MainActivity : Activity() {
         PlaybackService.online=false
         offline=true
         root.removeAllViews()
-        val view=WebView(this)
+        val view=runCatching {WebView(this)}.getOrElse {
+            runtime=WebRuntime.unavailable
+            webViewUnavailable(target)
+            return
+        }
         SiteProfiles.prepare(this,target,view)
         web=view
         root.addView(view)
@@ -1069,7 +1118,7 @@ class MainActivity : Activity() {
         WindowCompat.getInsetsController(window,root).show(WindowInsetsCompat.Type.systemBars())
     }
     private fun post(type: String,data:JSONObject=JSONObject()) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        if (!runtime.offlineAvailable) return
         if (!offline) bridge?.postMessage(data.put("type",type).toString())
         else bridge?.postMessage(data.put("action",if (type=="background") "pause" else type).toString())
     }
@@ -1090,7 +1139,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         unlock();updater.resume();recover()
-        PlaybackService.observer = { origin, event -> if ( site?.origin==origin && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) bridge?.postMessage(event) }
+        PlaybackService.observer = { origin, event -> if ( site?.origin==origin && runtime.offlineAvailable) bridge?.postMessage(event) }
         web?.onResume()
         post("foreground")
         handleLogin()
@@ -1128,7 +1177,7 @@ class MainActivity : Activity() {
         if(isInPictureInPictureMode) video?.checkpoint() else video?.pause()
         post("background")
         PlaybackService.observer=null
-        site?.let {SiteProfiles.manager(it.origin).flush()}
+        if(web!=null)site?.let {SiteProfiles.manager(it.origin).flush()}
         super.onPause()
     }
     private fun disposeWeb() {

@@ -17,10 +17,16 @@ import kotlin.concurrent.thread
 
 /** Self-contained instrumentation smoke test. No real server or account required. */
 class OfflineChecks:Instrumentation() {
+    @Volatile private var webRuntime:WebRuntime?=null
+    override fun newActivity(cl:ClassLoader,className:String,intent:Intent):Activity =
+        super.newActivity(cl,className,intent).also { activity ->
+            if(activity is MainActivity)webRuntime?.let {runtime->activity.detectWebRuntime={runtime}}
+        }
+
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -349,6 +355,7 @@ class OfflineChecks:Instrumentation() {
             checkLegacySiteSwitch()
             checkMobileLoginRecovery(site,verifier,oidcAccepted)
             checkHTTPSBookLink()
+            checkWebViewCompatibility(site,reader)
         } finally {
             server.close();responder.join(1000);shelf.clear()
             runOnMainSync { CookieManager.getInstance().setCookie(site.origin,"wacky_session=; Max-Age=0; Path=/") }
@@ -370,6 +377,66 @@ class OfflineChecks:Instrumentation() {
         val manifestHost=targetContext.packageManager.getApplicationInfo(targetContext.packageName,android.content.pm.PackageManager.GET_META_DATA)
             .metaData?.getString("org.wackybooks.APP_LINK_HOST")
         if(manifestHost==bound)check(parse("https://$bound/open/book/37",host=manifestHost)?.route=="read/37")
+    }
+
+    private fun checkWebViewCompatibility(site:Site,reader:String) {
+        val actual=WebRuntime.detect()
+        check(actual.available && actual.offlineAvailable)
+        check(WebRuntime(true,true,false).offlineAvailable)
+        check(!WebRuntime(true,true,false).isolatedProfiles)
+        val route=android.net.Uri.parse(site.origin+"/#read/37")
+        val browser=WebRuntime.browserIntent(route)
+        check(browser.data==route && browser.selector?.hasCategory(Intent.CATEGORY_APP_BROWSER)==true)
+
+        val prefs=targetContext.getSharedPreferences("sites",0)
+        val names=listOf("origin","reader","route")
+        val previous=names.associateWith {prefs.getString(it,null)}
+        fun reset(){
+            prefs.edit().putString("origin",site.origin).putString("reader",reader).putString("route","read/37").commit()
+        }
+        fun views(root:android.view.View):List<android.view.View> = listOf(root) +
+            if(root is android.view.ViewGroup)(0 until root.childCount).flatMap {views(root.getChildAt(it))} else emptyList()
+        fun launch(action:String?=null)=startActivitySync(Intent(targetContext,MainActivity::class.java)
+            .setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        fun nativeFallback(action:String?,label:String) {
+            reset()
+            val activity=launch(action)
+            try {
+                runOnMainSync {
+                    val descendants=views(activity.window.decorView)
+                    check(descendants.none {it is android.webkit.WebView})
+                    check(descendants.filterIsInstance<android.widget.TextView>().any{it.text.contains(label)})
+                    check(descendants.filterIsInstance<android.widget.Button>().any{it.text=="在浏览器打开"})
+                }
+                check(prefs.getString("reader",null)==reader && prefs.getString("route",null)=="read/37")
+            } finally {runOnMainSync {activity.finish()};waitForIdleSync()}
+        }
+        try {
+            webRuntime=WebRuntime.unavailable
+            nativeFallback(null,"系统 WebView 无法启动")
+            webRuntime=actual.copy(messages=false)
+            nativeFallback("org.wackybooks.OFFLINE","离线书架需要支持原生消息")
+            reset()
+            val activity=launch()
+            try {
+                val evaluated=CountDownLatch(1)
+                val value=java.util.concurrent.atomic.AtomicReference<String>()
+                val deadline=android.os.SystemClock.elapsedRealtime()+10000
+                while(evaluated.count>0 && android.os.SystemClock.elapsedRealtime()<deadline){
+                    runOnMainSync {
+                        views(activity.window.decorView).filterIsInstance<android.webkit.WebView>()
+                            .firstOrNull {it.url==route.toString()}?.evaluateJavascript("typeof WackyBooksHost") {
+                                value.set(it);evaluated.countDown()
+                            }
+                    }
+                    evaluated.await(100,TimeUnit.MILLISECONDS)
+                }
+                check(value.get()=="\"undefined\""){"Web-only mode must load the selected route without a native bridge"}
+            } finally {runOnMainSync {activity.finish()};waitForIdleSync()}
+        } finally {
+            webRuntime=null
+            prefs.edit().apply {previous.forEach {(name,value)->putString(name,value)}}.commit()
+        }
     }
 
     private fun checkMobileLoginRecovery(site:Site,verifier:String,accepted:CountDownLatch){
