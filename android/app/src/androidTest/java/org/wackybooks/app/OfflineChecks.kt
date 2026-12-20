@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic downloads and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     private fun exercise() {
@@ -45,6 +45,12 @@ class OfflineChecks:Instrumentation() {
             .put("RIFF".toByteArray()).putInt(36 + samples.size).put("WAVEfmt ".toByteArray())
             .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000)
             .putShort(2).putShort(16).put("data".toByteArray()).putInt(samples.size).put(samples).array()
+        val comic=java.io.ByteArrayOutputStream().also { buffer ->
+            java.util.zip.ZipOutputStream(buffer).use { zip->
+                zip.putNextEntry(java.util.zip.ZipEntry("00001.png"))
+                zip.write("preview page".toByteArray());zip.closeEntry()
+            }
+        }.toByteArray()
         val responder=thread(isDaemon=true) {
             while(!server.isClosed) {
                 val socket=runCatching {server.accept()}.getOrNull() ?: break
@@ -93,6 +99,7 @@ class OfflineChecks:Instrumentation() {
                         url=="/api/book/11/manifest?outline=1"->"""{"titles":["A","B"],"outline":[{"title":"Part","children":[{"title":"B","index":1,"fragment":"inside"}]}]}""".toByteArray()
                         url=="/api/book/12/manifest?outline=1"->"""["A","B"]""".toByteArray()
                         url.startsWith("/api/book/11/chapter?index=")||url.startsWith("/api/book/12/chapter?index=")->""""<p data-anchor='inside'>Chapter ${url.last()}</p>"""".toByteArray()
+                        url=="/api/book/13/file?comic=cbz"->comic.copyOfRange(range,comic.size)
                         url=="/api/book/9/file"->video.copyOfRange(range,video.size)
                         attachment=="/api/book/10/file"->if(preparing)ByteArray(0) else convertedVideo.copyOfRange(range,convertedVideo.size)
                         attachment=="/api/book/10/cover"->"cover fixture".toByteArray()
@@ -113,7 +120,8 @@ class OfflineChecks:Instrumentation() {
                     } else if(preparing) "202 Accepted" else "200 OK"
                     val pages=if(url.startsWith("/api/book/2/file"))"X-Text-Pages: 4\r\n" else ""
                     val length=if(attachment=="/api/book/10/subtitle" && attempts==1)7 else payload.size
-                    val transferHeaders=(if(preparing)"X-Wacky-Preparing: 1\r\nRetry-After: 1\r\n" else "")+
+                    val comicHeader=if(url=="/api/book/13/file?comic=cbz")"Content-Type: application/vnd.comicbook+zip\r\n" else ""
+                    val transferHeaders=comicHeader+(if(preparing)"X-Wacky-Preparing: 1\r\nRetry-After: 1\r\n" else "")+
                         (tag?.let {"ETag: $it\r\n"} ?: "")
                     val out=it.getOutputStream();out.write("HTTP/1.1 $status\r\nConnection: close\r\n${pages}${transferHeaders}Content-Length: $length\r\n\r\n".toByteArray());out.write(payload);out.flush()
                 }}
@@ -175,6 +183,14 @@ class OfflineChecks:Instrumentation() {
                 else check(nested==null)
                 shelf.remove(key)
             }
+            val cbr=JSONObject("""{"kind":"book","id":13,"format":"cbr","title":"Converted comic"}""")
+            shelf.download(cbr){_,_->}
+            val cachedComic=requireNotNull(shelf.entry("book-13"))
+            check(cachedComic.getString("format")=="cbz" && shelf.request(cachedComic)?.getString("format")=="cbr")
+            check(shelf.open("book-13").use{it.readBytes()}.contentEquals(comic))
+            shelf.remove("book-13")
+            val unsupported=JSONObject("""{"kind":"book","id":14,"format":"cb7","title":"Old service"}""")
+            check(runCatching{shelf.download(unsupported){_,_->}}.isFailure && shelf.entry("book-14")==null)
             val converted=JSONObject("""{"kind":"book","id":10,"format":"webm","title":"Conversion","convert":true,"subtitle":"s1"}""")
             check(runCatching {shelf.download(converted){n,total->if(n in 1 until total)error("paused")}}.isFailure)
             check(shelf.partial("book-10").length() in 1 until convertedVideo.size.toLong())

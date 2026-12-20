@@ -3,6 +3,9 @@ import json
 import io
 import time
 import zipfile
+import struct
+import tarfile
+import zlib
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -26,6 +29,25 @@ with zipfile.ZipFile(epub,'w') as archive:
     archive.writestr('EPUB/one.xhtml','<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Start chapter</p></body></html>')
     archive.writestr('EPUB/two.xhtml','<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="target">Nested chapter text</p></body></html>')
 files['epub']=epub.getvalue()
+def preview_image(red):
+    def chunk(kind, data):
+        return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
+    return (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',1,1,8,2,0,0,0))+
+            chunk(b'IDAT',zlib.compress(bytes([0,red,0,0])))+chunk(b'IEND',b''))
+
+comic=io.BytesIO()
+with tarfile.open(fileobj=comic,mode='w:gz') as archive:
+    for number in (10,2):
+        image=preview_image(number)
+        info=tarfile.TarInfo(f'Page {number}.png')
+        info.size=len(image)
+        archive.addfile(info,io.BytesIO(image))
+files['cbt']=comic.getvalue()
+preview=io.BytesIO()
+with zipfile.ZipFile(preview,'w') as archive:
+    archive.writestr('00001.png',preview_image(2))
+    archive.writestr('00002.png',preview_image(10))
+files['cbz']=preview.getvalue()
 items = []
 for i, (fmt, data) in enumerate(files.items(), 1):
     kind = 'track' if fmt == 'mp3' else 'book'
@@ -33,6 +55,8 @@ for i, (fmt, data) in enumerate(files.items(), 1):
                 id=i, record=dict(Position=0, Revision=2, ContentVersion='v1'), saved=i, tags=[])
     if isinstance(data, list):
         item['offsets'] = [0,1,2]
+    if fmt in ('cbt','cbz'):
+        item.update(kind='local',key=f'local-{i}')
     if fmt=='chm':
         item['titles']=['Opening','Second chapter']
         item['outline']=[{'title':'Volume','children':[{'title':'Opening','index':0},
@@ -180,6 +204,20 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     page.get_by_role('button',name='关闭',exact=True).click()
     page.locator('#back').click()
     print('PASS offline nested EPUB and CHM directory, current chapter, and numeric TXT fallback')
+    for name in ('cbt','cbz'):
+        page.get_by_text(name+' example',exact=True).click()
+        page.locator('footer').get_by_text('1 / 2').wait_for()
+        page.get_by_role('button',name='下一页',exact=True).click()
+        page.locator('footer').get_by_text('2 / 2').wait_for()
+        page.locator('#back').click()
+    ordered=page.evaluate("""async () => {
+      const {comic}=await import('/documents.js'),{JSZip}=await import('/vendor/readers/prose.js');
+      const cbz=await comic(await fetch('/local/local-9'),new AbortController().signal);
+      const zip=await JSZip.loadAsync(await cbz.arrayBuffer());
+      return [...await zip.file('00001.png').async('uint8array')];
+    }""")
+    assert bytes(ordered)==preview_image(2)
+    print('PASS gzip CBT direct reading in natural order and offline reading of converted CBZ')
     page.locator('input[type=search]').fill('mp3')
     assert page.locator('article').count() == 1
     page.get_by_text('mp3 example',exact=True).click()

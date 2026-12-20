@@ -330,6 +330,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         val format=d.getString("format")
         val video=d.optBoolean("video") || format in listOf("mp4","webm")
         val convert=d.optBoolean("convert") || d.optBoolean("cue")
+        val comic=kind=="book" && format in setOf("cbr","cb7","cbt")
         val output=when { convert && kind=="track" -> "mp3"; convert && video -> "mp4"; else -> format }
         val path=when {
             kind=="track" -> "/api/audio/file?id=$id" + if(convert) "&compat=mp3&start=0" else ""
@@ -341,6 +342,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 }
             } else ""
             format=="chm" -> "/api/book/$id/manifest"
+            comic -> "/api/book/$id/file?comic=cbz"
             else -> "/api/book/$id/file?preview=1&page=0"
         }
         directory.mkdirs()
@@ -384,13 +386,14 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         if(saved!=null){
             RandomAccessFile(tmp,"rw").use {f->val n=offsets.getLong(offsets.length()-1);require(n<=f.length());f.setLength(n)}
             meta.put("encoding",saved.optString("encoding"))
+            if(comic)meta.put("format",saved.optString("format",format))
         }else checkpoint.delete()
         fun checkpoint(pages:Int,complete:Boolean=false){
             val count=offsets.length()-1
             val total=meta.optJSONArray("titles")?.length() ?: pages
             if(!complete && count>16 && count!=total && count%minOf(128,1+count/16)!=0)return
             RandomAccessFile(tmp,"rw").use { it.fd.sync() }
-            val data=JSONObject().put("pages",pages).put("offsets",offsets).put("encoding",meta.optString("encoding")).put("titles",meta.optJSONArray("titles")).put("outline",meta.optJSONArray("outline"))
+            val data=JSONObject().put("pages",pages).put("format",meta.getString("format")).put("offsets",offsets).put("encoding",meta.optString("encoding")).put("titles",meta.optJSONArray("titles")).put("outline",meta.optJSONArray("outline"))
             val pending=File(directory,"$key.checkpoint")
             pending.writeText(data.toString());check(pending.renameTo(checkpoint))
         }
@@ -400,6 +403,10 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             }
             try {
                 if(c.responseCode!=200 && c.responseCode!=206) throw ResponseError(c.responseCode)
+                if(comic && part==0){
+                    if(c.contentType?.substringBefore(';')=="application/vnd.comicbook+zip") meta.put("format","cbz")
+                    else if(format!="cbt")throw IOException("服务端不支持离线漫画转换，请升级服务端")
+                }
                 val keep=c.responseCode==206 || part>0
                 val length=c.contentLengthLong
                 val offset=if(part>0) tmp.length() else start

@@ -41,14 +41,14 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ### 阅读、笔记和导入
 
-- 离线支持 PDF、EPUB、TXT、CBZ、MOBI、AZW、AZW3、FB2、CHM、Markdown、CSV、文本预览和设备可解码的图片。DOCX、XLSX、PPTX、ODT、ODS、ODP 提供有限文本预览，CBT 支持未压缩 TAR 中的图片。旧版 Office 二进制文档、CBR、CB7 和完整 Office 排版仍有限制。
+- 离线支持 PDF、EPUB、TXT、CBZ、MOBI、AZW、AZW3、FB2、CHM、Markdown、CSV、文本预览和设备可解码的图片。DOCX、XLSX、PPTX、ODT、ODS、ODP 提供有限文本预览。新版服务可将书库内 CBR、CB7 和 CBT 转成 CBZ 后下载，断网也可翻页。CBR、CB7 及 xz 压缩的 CBT 需要服务端安装 7-Zip。此流程不支持加密归档，源文件和解压后的图片总量上限均为 96 MiB。旧版 Office 二进制文档和完整 Office 排版仍有限制。
 - 选中文字后用「记一笔」保存高亮，可选淡黄、薄荷绿或浅红，并在书签与笔记里重新设色。每条高亮记录一页或一章内的文字。没有文字层的扫描件不能直接选中正文。
 - 阅读器的「设置」可调整亮度。浏览器只调暗阅读区，Android 支持屏幕亮度和跟随系统。PDF 可选择自动缩放、适合整页、适合页宽或实际大小，偏好保存在本机。
 - 在阅读器的「设置」中把翻页手势设为「自定义点击区」，可将两侧宽度设为各占 10%–35%，并分别指定上一页、下一页或不操作。配置保存在当前浏览器或 App 内。
 - CHM、Markdown 和分块文本优先恢复上次看到的正文，改变字号或屏宽后也可继续阅读。PDF 定位到页。正文位置或 CFI 失效时会提示，并按已有章节、页码或滚动比例恢复。旧进度只能按已有信息恢复，文件换版仍需确认新位置。
 - 离线阅读器的「目录」可展开多级条目、查看当前章页和按编号跳转。PDF、电子书和 CHM 可使用内置目录，Markdown 使用正文标题。无内置目录时显示章页列表，从旧服务下载的 CHM 保留原章节列表。
 - 阅读时用「查找」搜索可提取的正文，点结果跳转。一批最多显示 100 条，可点「继续搜索」查看后续结果。PDF 使用阅读器内置查找，扫描版 PDF 和纯图片需要先有文字层。
-- 在离线书架点「导入文件」，也可从文件管理器使用「打开方式」或「分享」。支持 PDF、EPUB、TXT、Markdown、CSV、MOBI、FB2、AZW/AZW3、CBZ、未压缩 CBT，以及 PNG、JPEG、GIF、WebP。DOCX、XLSX、PPTX、ODT、ODS、ODP 为文本预览。MP4、WebM、MP3、M4A、WAV、FLAC、OGG 由本机播放器解码。TXT、Markdown、CSV 最大 16 MiB，其他为 512 MiB。导入件仅本机可见。可关联的文档在离线书架点「关联」，填写在线阅读链接中的图书编号。核对原文件字节一致后，可确认复制笔记和位置，原件保留。
+- 在离线书架点「导入文件」，也可从文件管理器使用「打开方式」或「分享」。支持 PDF、EPUB、TXT、Markdown、CSV、MOBI、FB2、AZW/AZW3、CBZ、未压缩或 gzip 压缩的 CBT，以及 PNG、JPEG、GIF、WebP。DOCX、XLSX、PPTX、ODT、ODS、ODP 为文本预览。MP4、WebM、MP3、M4A、WAV、FLAC、OGG 由本机播放器解码。TXT、Markdown、CSV 最大 16 MiB，其他为 512 MiB。导入件仅本机可见。可关联的文档在离线书架点「关联」，填写在线阅读链接中的图书编号。核对原文件字节一致后，可确认复制笔记和位置，原件保留。
 - 阅读设置支持字体、行距、主题、自定义前景和背景色、页边距和翻页手势。本机可导入一个不超过 32 MiB 的 TTF、OTF、WOFF 或 WOFF2 字体。PDF 由 PDF.js 控制。摘录可跨文字节点高亮，依赖浏览器的高亮支持，跨章节或跨独立页面的摘录可能无法完整显示。
 - EPUB、TXT、CHM 及能提取章节文字的 Foliate 文档支持跨章节搜索，最多列出 100 处。可编辑、检索笔记并导出 Markdown 或 TXT。朗读可选择已加载文字，或从本章开始连续朗读。普通 TXT 只有一个章节时从文首开始。Android 依赖系统语音引擎和语音包。可调整朗读或自动翻阅速度，离开阅读器会停止。
 

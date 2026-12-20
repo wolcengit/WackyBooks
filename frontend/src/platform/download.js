@@ -1,7 +1,7 @@
 import { send, client } from './index.js';
 import { downloadFormats, videoFormats, imageFormats } from '../lib/media.js';
 
-export const canDownload = item => item.Format && (!downloadFormats.includes(item.Format) || client.capabilities>=3 && ['docx','pptx','xlsx','odt','odp','ods','cbt'].includes(item.Format));
+export const canDownload = item => item.Format && (!downloadFormats.includes(item.Format) || client.offlineComic && ['cbr','cb7'].includes(item.Format) || client.capabilities>=3 && ['docx','pptx','xlsx','odt','odp','ods','cbt'].includes(item.Format));
 export function enqueue(selection, options = {}) {
   const items = selection.filter(canDownload).map((item, order) => {
     const video = videoFormats.includes(item.Format);

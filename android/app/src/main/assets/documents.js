@@ -52,24 +52,45 @@ export async function officeText(response,format,signal){
   const output=result.join('\n').trim();if(!output)fail();return output;
 }
 
-// Convert regular image entries in an uncompressed TAR to a bounded in-memory CBZ.
+// Convert regular image entries in a local TAR or gzip-compressed TAR to CBZ.
 export async function comic(response,signal){
-  const data=new Uint8Array(await bytes(response,96<<20));
-  const zip=new JSZip(),decoder=new TextDecoder();let count=0;
+  const limit=96<<20;
+  let data=new Uint8Array(await bytes(response,limit));
+  if(data[0]===0x1f && data[1]===0x8b){
+    if(!globalThis.DecompressionStream)fail();
+    const reader=new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+    const chunks=[];let total=0;
+    try{
+      for(;;){
+        signal.throwIfAborted();
+        const {done,value}=await reader.read();
+        if(done)break;
+        if((total+=value.length)>limit)fail();
+        chunks.push(value);
+      }
+      data=new Uint8Array(await new Blob(chunks).arrayBuffer());
+    }finally{await reader.cancel().catch(()=>{});}
+  }
+  const zip=new JSZip(),decoder=new TextDecoder(),pages=[];
+  const order=new Intl.Collator('und',{numeric:true});
   for(let i=0;i+512<=data.length;){
     signal.throwIfAborted();
     const field=(start,n)=>decoder.decode(data.subarray(i+start,i+start+n)).split('\0')[0].trim();
-    const name=field(0,100);if(!name)break;
+    const base=field(0,100),prefix=field(345,155);
+    if(!base)break;
+    const name=prefix?prefix+'/'+base:base;
     const length=field(124,12);if(!/^[0-7]+$/.test(length))fail();
     const n=parseInt(length,8),type=data[i+156];i+=512;
     if(n>data.length-i)fail();
     const ext=name.match(/\.(jpe?g|png|webp|gif|bmp|avif)$/i)?.[1];
-    if(ext && (type===0||type===48)){
-      if(++count>3000||n>32<<20)fail();
-      zip.file(String(count).padStart(5,'0')+'.'+ext,data.subarray(i,i+n));
+    if(ext && (type===0||type===48)&&!name.startsWith('__MACOSX/')&&!base.startsWith('.')){
+      if(pages.length>=3000||n<=0||n>24<<20)fail();
+      pages.push({name,ext:ext.toLowerCase(),data:data.subarray(i,i+n)});
     }
     i+=Math.ceil(n/512)*512;
   }
-  if(!count)fail();
+  if(!pages.length)fail();
+  pages.sort((a,b)=>order.compare(a.name,b.name));
+  pages.forEach((p,i)=>zip.file(String(i+1).padStart(5,'0')+'.'+p.ext,p.data));
   return new Response(await zip.generateAsync({type:'blob',compression:'STORE'}));
 }
