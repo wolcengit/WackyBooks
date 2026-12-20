@@ -5,6 +5,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useStorage } from '@vueuse/core';
 import { zoomText } from '../lib/readerZoom.js';
 import { bookURL } from '../format.js';
+import { sectionPrefetch } from '../lib/sectionPrefetch.js';
 
 export function useReader({ api, catalog, signed, identity, notice, sync, onLogout }, { page, book }, audio) {
   const position = ref(0), progress = ref(null), pageCount = ref(null), textReader = ref(null);
@@ -22,6 +23,8 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
   const paginatedBook = computed(() => foliateFormats.includes(book.value?.Format) || ['epub', 'txt'].includes(book.value?.Format));
   const canZoom = computed(() => paginatedBook.value || ['md', 'chm'].includes(book.value?.Format));
   const zoom = useStorage('wackybooks-reader-zoom', 100);
+  const prefetchNext = useStorage('wackybooks-prefetch-next-chapter', false);
+  watch(prefetchNext, enabled => readerView?.prefetch?.(enabled ? position.value : -1));
   const applyZoom = doc => zoomText(doc, zoom.value);
   watch(zoom, async () => {
     if (readerView?.relayout) return readerView.relayout();
@@ -283,6 +286,8 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
         if (generation !== readerGeneration) return;
         chmTitles.value = titles;
         pageCount.value = titles.length;
+        const ahead=sectionPrefetch(controller.signal,index=>bookURL(item,'chapter?index='+index));
+        const prefetch=index=>ahead.next(index,titles.length,prefetchNext.value);
         position.value = Math.max(0, Math.min(position.value, titles.length - 1));
         const go = async (index, fragment, resume) => {
           if (index < 0 || index >= titles.length || controller.signal.aborted) return;
@@ -290,7 +295,9 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
           previewError.value = '';
           try {
             if (index !== position.value || !chmBody.value) {
-              const body = await get('chapter?index=' + index);
+              const cached = ahead.take(index);
+              const prepared = cached && await cached.json().catch(() => null);
+              const body = typeof prepared === 'string' ? prepared : await get('chapter?index=' + index);
               if (controller.signal.aborted) return;
               chmBody.value = body;
               position.value = index;
@@ -316,14 +323,16 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
             locator={...scrollLocator(host,root,Ratio),Anchor:locator?.Anchor};
             savePosition(activeReading);
           }
+          prefetch(index);
         };
-        readerView = { go, turn: forward => go(position.value + (forward ? 1 : -1)), destroy() {} };
+        readerView = { go, prefetch, turn: forward => go(position.value + (forward ? 1 : -1)), destroy() {} };
         await go(position.value, undefined, locator);
         if (generation !== readerGeneration) return;
       } else {
         previewBusy.value = true;
         const fileURL = bookURL(item, 'file') + '?preview=1';
-        const fetchPage = index => api(fileURL + '&page=' + index + '&encoding=' + (encoding || detectedEncoding.value), 'GET', undefined, false, controller.signal);
+        const pagePath = index => fileURL + '&page=' + index + '&encoding=' + encodeURIComponent(encoding || detectedEncoding.value);
+        const fetchPage = index => api(pagePath(index), 'GET', undefined, false, controller.signal);
         const response = videoFormats.includes(item.Format) || imageFormats.includes(item.Format) ? null : await fetchPage(position.value);
         if (generation !== readerGeneration) return;
         detectedEncoding.value = response?.headers.get('X-Text-Encoding') || '';
@@ -333,6 +342,8 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
           if (!locator.Text && locator.Ratio == null) locator = null;
         }
         if (response?.headers.has('X-Text-Pages')) {
+          const ahead=sectionPrefetch(controller.signal,pagePath);
+          const prefetch=index=>ahead.next(index,pageCount.value,prefetchNext.value);
           const show = async (part, resume) => {
             const text = await part.text();
             if (generation !== readerGeneration) return;
@@ -351,17 +362,21 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
               progress.value=percent;
             }
             if (activeReading) savePosition(activeReading);
+            prefetch(position.value);
           };
           await show(response, locator);
           if (generation !== readerGeneration) return;
           const go = async index => {
             if (previewBusy.value || index < 0 || index >= pageCount.value) return;
             previewBusy.value = true;
-            try { await show(await fetchPage(index)); }
+            try {
+              const cached=ahead.take(index);
+              await show(cached?.headers.get('X-Text-Page')===String(index) ? cached : await fetchPage(index));
+            }
             catch (error) { if (generation === readerGeneration) notice.value = error.message; }
             finally { if (generation === readerGeneration) previewBusy.value = false; }
           };
-          readerView = { go, turn: forward => go(position.value + (forward ? 1 : -1)), destroy() {} };
+          readerView = { go, prefetch, turn: forward => go(position.value + (forward ? 1 : -1)), destroy() {} };
         } else if (item.Format === 'md') {
           const text = await response.text();
           if (generation !== readerGeneration) return;
@@ -425,7 +440,7 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
                 if (activeReading.navigated || !activeReading.visit) savePosition(activeReading);
                 else activeReading.last = JSON.stringify(snapshot());
               }
-            }, stopWithError, applyZoom, initialCFI);
+            }, stopWithError, applyZoom, initialCFI, () => prefetchNext.value);
           if (generation !== readerGeneration) {
             view.destroy();
             return;
@@ -642,5 +657,5 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
     if(compatibleVideo.value)readerView?.restart?.(true);
     else {retryPlayback=true;compatibleVideo.value=true;}
   }
-  return { jumpFromLibrary, chmScroll, sections, annotationFrame, fallbackVideo, nativePosition, handoffVideo, mark, jump, markNavigation, pdfStart, pdfPage, zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, seekVideo, selectAudio, selectSubtitle, delaySubtitle, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
+  return { prefetchNext, jumpFromLibrary, chmScroll, sections, annotationFrame, fallbackVideo, nativePosition, handoffVideo, mark, jump, markNavigation, pdfStart, pdfPage, zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, seekVideo, selectAudio, selectSubtitle, delaySubtitle, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
 }

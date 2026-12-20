@@ -529,9 +529,29 @@ def exercise(browser, base, directory):
     mobile.wait_for_function("""() => {const el=document.querySelector('article.markdown-reader');
        return Math.abs(el.scrollTop/(el.scrollHeight-el.clientHeight)-0.23)<0.005;}""")
     print('PASS desktop to phone Markdown paragraph resume and invalid locator ratio fallback')
+    chunk_url = f"{base}/api/book/{ids['chunk']}/file?preview=1&page=1&encoding="
+    chunk_requests = []
+    def observe_chunk(route):
+        chunk_requests.append(route.request.url)
+        if len(chunk_requests)>1:
+            route.abort()
+        else:
+            route.continue_()
+    pc.route(chunk_url+'*',observe_chunk)
     pc.goto(f"{base}/#read/{ids['chunk']}")
+    pc.locator('.config-reader pre').wait_for()
+    pc.get_by_role('button',name='书签、笔记与阅读设置').click()
+    setting=pc.get_by_label('预取下一章')
+    assert not setting.is_checked() and not chunk_requests
+    with pc.expect_response(lambda r:r.url.startswith(chunk_url)) as speculative:
+        setting.check()
+    assert speculative.value.ok and speculative.value.body()
+    pc.locator('dialog button').filter(has_text='关闭').first.click()
     pc.get_by_text('下一页',exact=True).first.click()
     wait_for(lambda: progress('chunk'),lambda p:p['Position']==1)
+    assert len(chunk_requests)==1,chunk_requests
+    pc.unroute(chunk_url+'*',observe_chunk)
+    print('PASS opt-in TXT next section prefetch is reused without another preview request')
     pc.locator('.config-reader pre').evaluate("el=>el.parentElement.scrollTop=1800")
     chunk=wait_for(lambda: progress('chunk'),lambda p: p['Position']==1 and (p.get('Locator') or {}).get('Text'))
     pc.get_by_label('文本编码').select_option('GB18030')

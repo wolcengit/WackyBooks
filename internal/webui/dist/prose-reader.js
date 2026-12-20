@@ -48,7 +48,7 @@ async function chapterHTML(body, kind) {
   return '<!doctype html>' + doc.documentElement.outerHTML;
 }
 
-export async function openProse(container, response, format, position, signal, onPosition, onError, applyZoom, cfi) {
+export async function openProse(container, response, format, position, signal, onPosition, onError, applyZoom, cfi, prefetchEnabled) {
   const isEpub = format === 'epub';
   let archive,data,plain;
   if (isEpub) {
@@ -65,9 +65,47 @@ export async function openProse(container, response, format, position, signal, o
   let reader;
   let updates;
   let navigation;
+  let manifest;
+  let ahead;
+  const maxWarmChapter=2*1024*1024;
+  const htmlTypes=['text/plain', 'text/html', 'application/xhtml+xml'];
+  const resourcePath=item=>item.containerUri ?? decodeURIComponent(item.href.replace(/^file:\/\//, '').split(/[?#]/, 1)[0]);
+  const resourceType=(item,params)=>(params.contentType || item.mediaType || '').split(';')[0].trim().toLowerCase();
+  function clearAhead() {
+    clearTimeout(ahead?.timer);
+    ahead=undefined;
+  }
+  function hidden() { if(document.hidden)clearAhead(); }
+  if(isEpub && prefetchEnabled)document.addEventListener('visibilitychange',hidden);
+  function prefetch(chapter) {
+    const next=manifest.spineItems[chapter+1];
+    if(!isEpub || chapter<0 || !next || !prefetchEnabled?.() || signal.aborted || document.hidden) {
+      clearAhead();return;
+    }
+    if(reader.spineItemsManager.get(next.id)?.renderer.getDocumentFrame()?.contentDocument) {clearAhead();return;}
+    let path;
+    try { path=resourcePath(next); } catch {clearAhead();return;}
+    if(ahead?.path===path)return;
+    clearAhead();
+    const size=archive.recordsByUri.get(path)?.size;
+    if(!(size>0 && size<=maxWarmChapter))return;
+    const loading={path};
+    ahead=loading;
+    loading.timer=setTimeout(async () => {
+      if(ahead!==loading || signal.aborted || document.hidden || !prefetchEnabled())return;
+      try {
+        const {body,params}=await generateResourceFromArchive(archive,path);
+        if(ahead!==loading || signal.aborted || !htmlTypes.includes(resourceType(next,params)))return;
+        const html=await chapterHTML(body,resourceType(next,params));
+        if(ahead===loading && html.length<=maxWarmChapter)loading.html=html;
+      } catch { /* A failed speculative read is retried only when opened. */ }
+    },450);
+  }
   const theme = () => document.documentElement.classList.contains('dark') ? 'night' : 'bright';
   const themeObserver = new MutationObserver(() => reader.settings.update({ theme: theme() }));
   function destroy() {
+    clearAhead();
+    document.removeEventListener('visibilitychange',hidden);
     themeObserver.disconnect();
     updates?.unsubscribe();
     navigation?.unsubscribe();
@@ -81,7 +119,7 @@ export async function openProse(container, response, format, position, signal, o
     if (isEpub && archive.records.some(record => !record.dir && record.size > 64 * 1024 * 1024)) {
       throw new Error('文件包含超过 64 MiB 的单个资源，无法预览。');
     }
-    const manifest = await generateManifestFromArchive(archive).catch(error => {
+    manifest = await generateManifestFromArchive(archive).catch(error => {
       throw new Error(isEpub ? '无法读取 EPUB 目录或元数据。' : '无法读取 TXT 内容。', { cause: error });
     });
     if (!manifest.spineItems.length || (isEpub && manifest.mediaType !== 'application/epub+zip')) {
@@ -98,11 +136,16 @@ export async function openProse(container, response, format, position, signal, o
         theme: theme(),
         target,
         getResource: item => defer(async () => {
-          const resourcePath = item.containerUri ?? decodeURIComponent(item.href.replace(/^file:\/\//, '').split(/[?#]/, 1)[0]);
-          const { body, params } = await generateResourceFromArchive(archive, resourcePath);
+          const path = resourcePath(item);
+          if(ahead?.path===path) {
+            const html=ahead.html;
+            clearAhead();
+            if(html)return new Response(html,{headers:{'Content-Type':'text/html; charset=utf-8'}});
+          }
+          const { body, params } = await generateResourceFromArchive(archive, path);
           if (body === undefined) throw new Error('书籍资源缺失');
-          const kind = (params.contentType || item.mediaType || '').split(';')[0].trim().toLowerCase();
-          if (['text/plain', 'text/html', 'application/xhtml+xml'].includes(kind)) {
+          const kind = resourceType(item,params);
+          if (htmlTypes.includes(kind)) {
             return new Response(await chapterHTML(body, kind), { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
           }
           if (manifest.spineItems.some(chapter => chapter.href === item.href) && !/^image\/(png|jpeg|gif|bmp|webp|svg\+xml)$/.test(kind)) {
@@ -157,6 +200,7 @@ export async function openProse(container, response, format, position, signal, o
       const count = manifest.spineItems.length;
       onPosition(isEpub ? chapter : page, isEpub ? count : pages,
         Math.round(100 * (chapter + (page + 1) / pages) / count), begin.cfi);
+      if(prefetchEnabled)prefetch(chapter);
     });
     navigation = reader.navigation.readingPosition$.subscribe(value => {
       if (value.status === 'error') onError();
@@ -183,6 +227,7 @@ export async function openProse(container, response, format, position, signal, o
     }
     return {
       outline: outline(manifest.nav?.toc),
+      prefetch,
       goOutline: target => reader.navigation.goToUrl(target),
       titles: manifest.spineItems.map((item,i)=>item.title || item.id || '第 '+(i+1)+' 章'),
       async sectionText(index) {
@@ -213,7 +258,7 @@ export async function openProse(container, response, format, position, signal, o
     destroy();
     if (cfi && !signal.aborted) {
       container.dispatchEvent(new CustomEvent('wb:locatorFallback',{bubbles:true}));
-      return openProse(container,new Response(isEpub?data:plain),format,position,signal,onPosition,onError,applyZoom);
+      return openProse(container,new Response(isEpub?data:plain),format,position,signal,onPosition,onError,applyZoom,undefined,prefetchEnabled);
     }
     throw error;
   }

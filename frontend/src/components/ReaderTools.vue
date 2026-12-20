@@ -8,6 +8,7 @@ import { useAppContext } from '../context.js';
 import { videoFormats, imageFormats } from '../lib/media.js';
 const { session, reader, audio } = useAppContext();
 const { item } = defineProps({ item: Object });
+const prefetchNext=reader.prefetchNext;
 const canSpeak=!!window.speechSynthesis;
 const reading = !videoFormats.includes(item.Format) && !imageFormats.includes(item.Format);
 const videoHistory=ref(null);
@@ -284,6 +285,9 @@ listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.er
         <input hidden ref="picker" type="file" accept=".ttf,.otf,.woff,.woff2" @change="typeface">
         <button @click="picker.click()">导入字体</button><button v-if="custom" @click="typeface()">移除字体</button>
       </template>
+      <label v-if="['epub','chm'].includes(item.Format) || reader.configPreview.value?.chunked">
+        <input v-model="prefetchNext" type="checkbox"> 预取下一章
+      </label>
       <select v-model="paper" aria-label="阅读主题"><option v-for="(name,key) in paperThemes" :value="key" :key="key">{{ name }}</option></select>
       <template v-if="paper==='custom'"><label>背景 <input type="color" v-model="background"></label><label>文字 <input type="color" v-model="ink"></label></template>
       <select v-model.number="margin" aria-label="左右边距"><option :value="0">默认边距</option><option v-for="v in [8,16,24,32]" :key="v" :value="v">{{ v }} px</option></select>
