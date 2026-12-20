@@ -28,17 +28,28 @@ class PlaybackService : MediaSessionService() {
         @Volatile var online=false
         var observer: ((String,String) -> Unit)? = null
         private var service: PlaybackService? = null
-        fun widgetState(context:Context):Boolean? {
+        data class WidgetState(val playing:Boolean,val previous:Boolean,val next:Boolean)
+        private fun widgetOwner(context:Context):PlaybackService? {
             val owner=service ?:return null
             val t=owner.track ?:return null
             val prefs=context.getSharedPreferences("sites",0)
-            if(t.reader!=prefs.getString("reader",null) || t.site.origin!=prefs.getString("origin",null))return null
-            return owner.player.isPlaying
+            if(prefs.getBoolean("lock",false) || t.reader!=prefs.getString("reader",null) || t.site.origin!=prefs.getString("origin",null))return null
+            return owner
         }
-        fun toggleWidget(context:Context){
-            val playing=widgetState(context) ?:return
-            val owner=service ?:return
-            owner.command(JSONObject().put("reader",owner.track?.reader).put("action",if(playing)"pause" else "play"))
+        fun widgetState(context:Context):WidgetState? {
+            val owner=widgetOwner(context) ?:return null
+            val t=owner.track ?:return null
+            val wrap=t.total>1 && owner.mode in listOf("loop","random")
+            return WidgetState(owner.player.isPlaying,wrap || t.index>0,wrap || t.index+1<t.total)
+        }
+        fun widgetCommand(context:Context,action:String){
+            val owner=widgetOwner(context) ?:return
+            val state=widgetState(context) ?:return
+            when(action){
+                "toggle" -> if(state.playing)owner.pausePlayback() else owner.playPlayback()
+                "previous" -> if(state.previous)owner.step(-1)
+                "next" -> if(state.next)owner.step(1)
+            }
         }
         fun reconnect(site:Site,reader:String){
             val owner=service ?: return
@@ -301,6 +312,7 @@ class PlaybackService : MediaSessionService() {
         ready=false
         player.stop()
         track=t
+        LibraryWidget.refresh(this)
         error=""
         t.output=forced ?: if (quality!="auto") quality else if (t.item.optBoolean("Cue")) "flac" else "direct"
         t.offset=if (t.output=="direct") 0.0 else seconds
@@ -520,7 +532,7 @@ class PlaybackService : MediaSessionService() {
         if (t.reader!=d.optString("reader")) return
         when(d.optString("action")) {
             "close" -> {
-                save(); ready=false; track=null; interrupted=null; generation++; player.stop()
+                save(); ready=false; track=null; interrupted=null; generation++; player.stop();LibraryWidget.refresh(this)
                 finishWrites {
                     if(!ownsPending(t.site,t.reader,t.id)) {
                         val pending=pendingStore.getString(t.storageKey,null)

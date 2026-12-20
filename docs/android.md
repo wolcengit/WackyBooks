@@ -112,6 +112,9 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 **GitHub Releases**　在仓库 Actions Secrets 中配置 `ANDROID_KEYSTORE_BASE64`（同一密钥库文件的 Base64）、`ANDROID_KEY_ALIAS`、`ANDROID_STORE_PASSWORD` 和 `ANDROID_KEY_PASSWORD`。使用本机初始化的密钥时，两项密码均取自 `password` 文件的首行。通过 GitHub 发布 Release 后，[Android 工作流](../.github/workflows/android-release.yml) 从对应标签构建、签名并上传 `WackyBooks.apk`、`WackyBooks.apk.sha256` 和 `WackyBooks.json`。工作流需要写入 Release 附件的权限，不覆盖已有同名附件。请在发布后核对工作流结果和附件。预发布版不作为「关于」的 GitHub 最新正式版下载目标。
 
+### 桌面小组件
+
+桌面小组件可打开上次阅读位置和离线书架。有活动听书队列时，提供上一首、播放暂停、下一首。启用应用锁时隐藏阅读详情和播放按钮。小组件较窄且正在显示播放控制时，会折叠离线书架快捷入口。
 ### 可选的 HTTPS 唤起
 
 通用安装包不绑定站点域名。如管理自己的 HTTPS 域名，可用 `WACKY_ANDROID_LINK_HOST=books.example.org ./build.sh --local` 同时构建绑定该域名的安装包和服务端。反向代理需放行 `/.well-known/assetlinks.json` 和 `/open/book/`。使用预制 APK 时须确保其已编入同一域名。浏览器仍可通过分享链接打开阅读页面，访问权限照常检查。

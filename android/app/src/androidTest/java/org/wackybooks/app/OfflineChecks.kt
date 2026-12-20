@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -42,6 +42,7 @@ class OfflineChecks:Instrumentation() {
         val audioSynced = CountDownLatch(1)
         val snapshotStarted = CountDownLatch(1)
         val snapshotAdvanced = CountDownLatch(1)
+        val snapshotReturned = CountDownLatch(1)
         val temporaryTicketFailure=java.util.concurrent.atomic.AtomicBoolean(false)
         val rejectedAudioTicket=java.util.concurrent.atomic.AtomicBoolean(false)
         val recoveredAt=java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -122,8 +123,14 @@ class OfflineChecks:Instrumentation() {
                             check(headers.any { h -> h.equals("Authorization: Bearer fixture-ticket", true) })
                             """{"items":[null,{"ID":18,"Kind":"music","Title":"Snapshot next","Format":"wav","Seconds":20}]}""".toByteArray()
                         }
+                        url=="/api/audio?kind=music&view=tracks&ids=17,19" -> {
+                            check(headers.any { h -> h.equals("Authorization: Bearer fixture-ticket", true) })
+                            """{"items":[null,{"ID":19,"Kind":"music","Title":"Snapshot start","Format":"wav","Seconds":20}]}""".toByteArray()
+                        }
                         url.startsWith("/api/audio/file") -> {
-                            if(url.contains("id=19"))snapshotStarted.countDown()
+                            if(url.contains("id=19")){
+                                if(snapshotAdvanced.count==0L)snapshotReturned.countDown() else snapshotStarted.countDown()
+                            }
                             if(url.contains("id=18"))snapshotAdvanced.countDown()
                             if(url.startsWith("/api/audio/file?id=20&")||url.startsWith("/api/audio/file?id=21&"))recoveredAt.add(url)
                             wave.copyOfRange(range,wave.size)
@@ -337,7 +344,7 @@ class OfflineChecks:Instrumentation() {
             check(archive.read(backup.inputStream()){true}==0)
             check(shelf.open("local-123").bufferedReader().use {it.readText()}=="portable")
             check(shelf.entry("local-124")!!.getBoolean("media") && shelf.open("local-124").use{it.readBytes()}.contentEquals(video))
-            checkAudioReconnect(shelf, audioSynced, snapshotStarted, snapshotAdvanced, temporaryTicketFailure, rejectedAudioTicket, recoveredAt)
+            checkAudioReconnect(shelf, audioSynced, snapshotStarted, snapshotAdvanced, snapshotReturned, temporaryTicketFailure, rejectedAudioTicket, recoveredAt)
             checkVideoCheckpoint(shelf)
             checkLegacySiteSwitch()
             checkMobileLoginRecovery(site,verifier,oidcAccepted)
@@ -525,7 +532,7 @@ class OfflineChecks:Instrumentation() {
 
     private fun checkAudioReconnect(shelf: OfflineShelf, audioSynced: CountDownLatch,
                                     snapshotStarted: CountDownLatch, snapshotAdvanced: CountDownLatch,
-                                    temporaryFailure:java.util.concurrent.atomic.AtomicBoolean,
+                                    snapshotReturned: CountDownLatch, temporaryFailure:java.util.concurrent.atomic.AtomicBoolean,
                                     rejectedTicket:java.util.concurrent.atomic.AtomicBoolean,
                                     recoveredAt:List<String>) {
         val site = shelf.site
@@ -533,6 +540,7 @@ class OfflineChecks:Instrumentation() {
         val sites = targetContext.getSharedPreferences("sites", 0)
         val previousOrigin = sites.getString("origin", null)
         val previousReader = sites.getString("reader", null)
+        val previousLock=sites.getBoolean("lock",false)
         val pending = targetContext.getSharedPreferences("pending-audio", 0)
         val storageKey = "${site.origin}|${shelf.reader}|8"
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -557,10 +565,29 @@ class OfflineChecks:Instrumentation() {
                     .put("snapshot","test-snapshot").put("ids",JSONArray().put(19).put(17).put(18)))
             }
             check(snapshotStarted.await(15,TimeUnit.SECONDS)){"Snapshot did not start by ID"}
+            val widget=LibraryWidget()
             runOnMainSync {
-                PlaybackService.dispatch(activity,site,JSONObject().put("action","step").put("reader",shelf.reader).put("delta",1))
+                sites.edit().putBoolean("lock",true).commit()
+                val views=widget.views(activity,true).apply(activity,null)
+                check(views.findViewById<android.view.View>(R.id.transport).visibility==android.view.View.GONE)
+                widget.onReceive(activity,Intent("org.wackybooks.NEXT"))
+            }
+            check(!snapshotAdvanced.await(500,TimeUnit.MILLISECONDS)){"Locked widget changed the queue"}
+            runOnMainSync {
+                sites.edit().putBoolean("lock",false).commit()
+                val views=widget.views(activity,true).apply(activity,null)
+                check(!views.findViewById<android.view.View>(R.id.previous).isEnabled)
+                check(views.findViewById<android.view.View>(R.id.next).isEnabled)
+                check(views.findViewById<android.view.View>(R.id.transport).visibility==android.view.View.VISIBLE)
+                widget.onReceive(activity,Intent("org.wackybooks.NEXT"))
             }
             check(snapshotAdvanced.await(15,TimeUnit.SECONDS)){"Snapshot did not skip the unavailable slot"}
+            runOnMainSync {
+                val views=widget.views(activity,false).apply(activity,null)
+                check(views.findViewById<android.view.View>(R.id.previous).isEnabled)
+                check(!views.findViewById<android.view.View>(R.id.next).isEnabled)
+                check(views.findViewById<android.view.View>(R.id.offline).visibility==android.view.View.VISIBLE)
+            }
 
             val observer=PlaybackService.observer
             try {
@@ -601,7 +628,7 @@ class OfflineChecks:Instrumentation() {
             runOnMainSync {
                 activity.stopService(Intent(activity, PlaybackService::class.java))
                 activity.finish()
-                sites.edit().putString("origin", previousOrigin).putString("reader", previousReader).commit()
+                sites.edit().putString("origin",previousOrigin).putString("reader",previousReader).putBoolean("lock",previousLock).commit()
                 SiteProfiles.manager(site.origin).setCookie(site.origin, "wacky_session=; Max-Age=0; Path=/")
             }
             pending.edit().remove(storageKey).commit()
