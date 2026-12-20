@@ -108,7 +108,7 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
     private fun client() {
-        val data=JSONObject().put("type","client").put("version",updater.version).put("code",updater.code).put("capabilities",3).put("offlineComic",true).put("audioSnapshot",true).put("audioPendingList",true).put("narration",true).put("fontPicker",true).put("annotationExport",true)
+        val data=JSONObject().put("type","client").put("version",updater.version).put("code",updater.code).put("capabilities",3).put("offlineComic",true).put("offlineOffice",true).put("audioSnapshot",true).put("audioPendingList",true).put("narration",true).put("fontPicker",true).put("annotationExport",true)
             .put("webview",WebView.getCurrentWebViewPackage()?.versionName).put("android",Build.VERSION.RELEASE)
             .put("brightness",prefs.getFloat("brightness",-1f).toDouble()).put("secure",getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure)
         for(name in listOf("awake","volume","lock")) data.put(name,prefs.getBoolean(name,false))

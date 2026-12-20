@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic downloads and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     private fun exercise() {
@@ -38,6 +38,7 @@ class OfflineChecks:Instrumentation() {
         val requests=java.util.concurrent.CopyOnWriteArrayList<Int>()
         val audioSynced = CountDownLatch(1)
         val fileVersion=java.util.concurrent.atomic.AtomicReference("v1")
+        val officeAvailable=java.util.concurrent.atomic.AtomicBoolean(true)
         val video=context.assets.open("resume.webm").use { it.readBytes() }
         val convertedVideo=ByteArray(200000){video[it%video.size]}
         val samples = ByteArray(20 * 8000 * 2)
@@ -77,7 +78,7 @@ class OfflineChecks:Instrumentation() {
                     val payload=when {
                         url=="/device.xml"->"""<root><device><friendlyName>TV</friendlyName><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/control</controlURL></service></device></root>""".toByteArray()
                         url=="/control"->"""<root><RelTime>00:12:34</RelTime></root>""".toByteArray()
-                        url=="/api/session"->"""{"readerKey":"$reader"}""".toByteArray()
+                        url=="/api/session"->"""{"readerKey":"$reader","offlineOffice":${officeAvailable.get()}}""".toByteArray()
                         url=="/api/audio/ticket" -> {
                             check(headers.any { h -> h.equals("Cookie: wacky_session=renewed", true) })
                             """{"readerKey":"$reader","token":"fixture-ticket"}""".toByteArray()
@@ -99,6 +100,7 @@ class OfflineChecks:Instrumentation() {
                         url=="/api/book/11/manifest?outline=1"->"""{"titles":["A","B"],"outline":[{"title":"Part","children":[{"title":"B","index":1,"fragment":"inside"}]}]}""".toByteArray()
                         url=="/api/book/12/manifest?outline=1"->"""["A","B"]""".toByteArray()
                         url.startsWith("/api/book/11/chapter?index=")||url.startsWith("/api/book/12/chapter?index=")->""""<p data-anchor='inside'>Chapter ${url.last()}</p>"""".toByteArray()
+                        url=="/api/book/15/file?office=pdf"->"%PDF-1.7 fixture".toByteArray()
                         url=="/api/book/13/file?comic=cbz"->comic.copyOfRange(range,comic.size)
                         url=="/api/book/9/file"->video.copyOfRange(range,video.size)
                         attachment=="/api/book/10/file"->if(preparing)ByteArray(0) else convertedVideo.copyOfRange(range,convertedVideo.size)
@@ -121,7 +123,8 @@ class OfflineChecks:Instrumentation() {
                     val pages=if(url.startsWith("/api/book/2/file"))"X-Text-Pages: 4\r\n" else ""
                     val length=if(attachment=="/api/book/10/subtitle" && attempts==1)7 else payload.size
                     val comicHeader=if(url=="/api/book/13/file?comic=cbz")"Content-Type: application/vnd.comicbook+zip\r\n" else ""
-                    val transferHeaders=comicHeader+(if(preparing)"X-Wacky-Preparing: 1\r\nRetry-After: 1\r\n" else "")+
+                    val officeHeader=if(url=="/api/book/15/file?office=pdf")"Content-Type: application/pdf\r\n" else ""
+                    val transferHeaders=officeHeader+comicHeader+(if(preparing)"X-Wacky-Preparing: 1\r\nRetry-After: 1\r\n" else "")+
                         (tag?.let {"ETag: $it\r\n"} ?: "")
                     val out=it.getOutputStream();out.write("HTTP/1.1 $status\r\nConnection: close\r\n${pages}${transferHeaders}Content-Length: $length\r\n\r\n".toByteArray());out.write(payload);out.flush()
                 }}
@@ -191,6 +194,19 @@ class OfflineChecks:Instrumentation() {
             shelf.remove("book-13")
             val unsupported=JSONObject("""{"kind":"book","id":14,"format":"cb7","title":"Old service"}""")
             check(runCatching{shelf.download(unsupported){_,_->}}.isFailure && shelf.entry("book-14")==null)
+            val oldOffice=JSONObject("""{"kind":"book","id":15,"format":"doc","title":"Office download"}""")
+            shelf.download(oldOffice){_,_->}
+            val pdf=requireNotNull(shelf.entry("book-15"))
+            check(pdf.getString("format")=="pdf" && shelf.request(pdf)?.getString("format")=="doc")
+            check(shelf.open("book-15").use{it.readBytes()}.decodeToString().startsWith("%PDF-"))
+            shelf.remove("book-15")
+            officeAvailable.set(false)
+            check(runCatching{shelf.download(oldOffice){_,_->}}.isFailure && shelf.entry("book-15")==null)
+            val modernOffice=JSONObject("""{"kind":"book","id":16,"format":"docx","title":"Text preview"}""")
+            shelf.download(modernOffice){_,_->}
+            check(shelf.entry("book-16")?.getString("format")=="docx")
+            shelf.remove("book-16")
+            officeAvailable.set(true)
             val converted=JSONObject("""{"kind":"book","id":10,"format":"webm","title":"Conversion","convert":true,"subtitle":"s1"}""")
             check(runCatching {shelf.download(converted){n,total->if(n in 1 until total)error("paused")}}.isFailure)
             check(shelf.partial("book-10").length() in 1 until convertedVideo.size.toLong())

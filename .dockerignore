@@ -6,3 +6,5 @@
 !cmd/**
 !internal/
 !internal/**
+!tools/
+!tools/office-preview.sh

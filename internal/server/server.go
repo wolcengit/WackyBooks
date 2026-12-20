@@ -25,7 +25,7 @@ import (
 	"wackybooks/internal/webui"
 )
 
-const appVersion = "0.0.15"
+const appVersion = "0.0.16"
 
 // Library 表示一项书库配置；内部 key 用于稳定识别其中的书籍文件。
 type Library struct {
@@ -329,6 +329,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			info["annotationExport"] = true
 			info["offlineSync"] = 2
 			info["offlineLists"] = true
+			info["offlineOffice"] = officePreviewCommand() != ""
 			if webui.AndroidAPK != "" {
 				info["androidAPK"] = webui.AndroidAPK
 				info["androidUpdate"] = webui.AndroidUpdate()

@@ -41,7 +41,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ### 阅读、笔记和导入
 
-- 离线支持 PDF、EPUB、TXT、CBZ、MOBI、AZW、AZW3、FB2、CHM、Markdown、CSV、文本预览和设备可解码的图片。DOCX、XLSX、PPTX、ODT、ODS、ODP 提供有限文本预览。新版服务可将书库内 CBR、CB7 和 CBT 转成 CBZ 后下载，断网也可翻页。CBR、CB7 及 xz 压缩的 CBT 需要服务端安装 7-Zip。此流程不支持加密归档，源文件和解压后的图片总量上限均为 96 MiB。旧版 Office 二进制文档和完整 Office 排版仍有限制。
+- 离线支持 PDF、EPUB、TXT、CBZ、MOBI、AZW、AZW3、FB2、CHM、Markdown、CSV、文本预览和设备可解码的图片。DOCX、XLSX、PPTX、ODT、ODS、ODP 提供有限文本预览。新版服务可将书库内 CBR、CB7 和 CBT 转成 CBZ 后下载，断网也可翻页。CBR、CB7 及 xz 压缩的 CBT 需要服务端安装 7-Zip。此流程不支持加密归档，源文件和解压后的图片总量上限均为 96 MiB。书库中的 Office 可下载排版 PDF，部署方法见下文。
 - 选中文字后用「记一笔」保存高亮，可选淡黄、薄荷绿或浅红，并在书签与笔记里重新设色。每条高亮记录一页或一章内的文字。没有文字层的扫描件不能直接选中正文。
 - 阅读器的「设置」可调整亮度。浏览器只调暗阅读区，Android 支持屏幕亮度和跟随系统。PDF 可选择自动缩放、适合整页、适合页宽或实际大小，偏好保存在本机。
 - 在阅读器的「设置」中把翻页手势设为「自定义点击区」，可将两侧宽度设为各占 10%–35%，并分别指定上一页、下一页或不操作。配置保存在当前浏览器或 App 内。
@@ -51,6 +51,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - 在离线书架点「导入文件」，也可从文件管理器使用「打开方式」或「分享」。支持 PDF、EPUB、TXT、Markdown、CSV、MOBI、FB2、AZW/AZW3、CBZ、未压缩或 gzip 压缩的 CBT，以及 PNG、JPEG、GIF、WebP。DOCX、XLSX、PPTX、ODT、ODS、ODP 为文本预览。MP4、WebM、MP3、M4A、WAV、FLAC、OGG 由本机播放器解码。TXT、Markdown、CSV 最大 16 MiB，其他为 512 MiB。导入件仅本机可见。可关联的文档在离线书架点「关联」，填写在线阅读链接中的图书编号。核对原文件字节一致后，可确认复制笔记和位置，原件保留。
 - 阅读设置支持字体、行距、主题、自定义前景和背景色、页边距和翻页手势。本机可导入一个不超过 32 MiB 的 TTF、OTF、WOFF 或 WOFF2 字体。PDF 由 PDF.js 控制。摘录可跨文字节点高亮，依赖浏览器的高亮支持，跨章节或跨独立页面的摘录可能无法完整显示。
 - EPUB、TXT、CHM 及能提取章节文字的 Foliate 文档支持跨章节搜索，最多列出 100 处。可编辑、检索笔记并导出 Markdown 或 TXT。朗读可选择已加载文字，或从本章开始连续朗读。普通 TXT 只有一个章节时从文首开始。Android 依赖系统语音引擎和语音包。可调整朗读或自动翻阅速度，离开阅读器会停止。
+
+### Office 排版转换
+
+启用后，书库里的 DOC、DOCX、RTF、XLS、XLSX、PPT、PPTX、ODT、ODS 和 ODP 可保存为离线 PDF。App 保留原文件的下载来源。PDF 保留转换后的插图、表格和分页，排版受服务器字体、电子表格打印范围及 LibreOffice 兼容性影响。源文件最大 48 MiB，PDF 最大 64 MiB。宏和活跃嵌入内容不运行，助手没有网络访问。浏览器的原件下载不变，未启用转换时新版 Office 仍使用文本预览。本机导入旧版 Office 可先在其他工具转成 PDF。
+
+在 Linux 安装 LibreOffice Writer、Calc、Impress 和 Bubblewrap，并将 `WACKY_OFFICE_CONVERTER` 设为随仓库提供的 `tools/office-preview.sh` 的绝对路径。也可用 Docker 构建参数 `--build-arg WACKY_INSTALL_OFFICE=1` 安装依赖，并设置环境变量 `WACKY_OFFICE_CONVERTER=/usr/local/bin/wacky-office-preview`。运行账户和容器必须允许 Bubblewrap 创建隔离命名空间。如果运行环境不允许，请保持关闭或使用能提供等效隔离的转换助手。应用不会回退到未隔离转换。
 
 ### 音视频和投屏
 

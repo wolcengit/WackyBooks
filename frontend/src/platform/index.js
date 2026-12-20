@@ -21,6 +21,7 @@ if (android) {
 
 export function installHost(session, routing, audio) {
   if (!android) return;
+  watch(session.identity, info => { client.serverOfflineOffice = info?.offlineOffice === true; }, { immediate: true });
   watch(session.signed, signed => {
     if (signed && session.identity.value?.readerKey) send('identity', { reader: session.identity.value.readerKey });
     if (!signed) send('expired');

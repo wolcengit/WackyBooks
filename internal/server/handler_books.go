@@ -1149,6 +1149,10 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 			offlineFile(w, r, filepath.Base(b.Path), f, info)
 			return
 		}
+		if offlineRequest(r) && r.URL.Query().Get("office") == "pdf" && officeFormat(b.Format) {
+			serveOfflineOffice(w, r, b)
+			return
+		}
 		if offlineRequest(r) && r.URL.Query().Get("comic") == "cbz" &&
 			(b.Format == "cbr" || b.Format == "cb7" || b.Format == "cbt") {
 			serveOfflineComic(w, r, b)

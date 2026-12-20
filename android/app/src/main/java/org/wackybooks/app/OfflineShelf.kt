@@ -324,14 +324,18 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         val key="$kind-$id"
         require(valid(key) && kind in listOf("book","track"))
         val cookie=requireNotNull(site.cookie())
-        check(reader==site.json("/api/session",cookie=cookie).optString("readerKey"))
+        val session=site.json("/api/session",cookie=cookie)
+        check(reader==session.optString("readerKey"))
         val record=site.json("/api/progress?kind=$kind&id=$id",cookie=cookie)
         val choices=runCatching {site.json("/api/offline/item?kind=$kind&id=$id",cookie=cookie)}.getOrNull()
         val format=d.getString("format")
         val video=d.optBoolean("video") || format in listOf("mp4","webm")
         val convert=d.optBoolean("convert") || d.optBoolean("cue")
         val comic=kind=="book" && format in setOf("cbr","cb7","cbt")
-        val output=when { convert && kind=="track" -> "mp3"; convert && video -> "mp4"; else -> format }
+        val legacyOffice=kind=="book" && format in setOf("doc","xls","ppt","rtf")
+        val office=kind=="book" && session.optBoolean("offlineOffice") && (legacyOffice || format in setOf("docx","xlsx","pptx","odt","ods","odp"))
+        if(legacyOffice && !office)throw IOException("服务端未启用 Office 排版转换")
+        val output=when { office -> "pdf"; convert && kind=="track" -> "mp3"; convert && video -> "mp4"; else -> format }
         val path=when {
             kind=="track" -> "/api/audio/file?id=$id" + if(convert) "&compat=mp3&start=0" else ""
             video -> "/api/book/$id/file" + if(convert) buildString {
@@ -343,6 +347,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             } else ""
             format=="chm" -> "/api/book/$id/manifest"
             comic -> "/api/book/$id/file?comic=cbz"
+            office -> "/api/book/$id/file?office=pdf"
             else -> "/api/book/$id/file?preview=1&page=0"
         }
         directory.mkdirs()
@@ -407,6 +412,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                     if(c.contentType?.substringBefore(';')=="application/vnd.comicbook+zip") meta.put("format","cbz")
                     else if(format!="cbt")throw IOException("服务端不支持离线漫画转换，请升级服务端")
                 }
+                if(office && c.contentType?.substringBefore(';')!="application/pdf")throw IOException("服务端未返回 Office 排版 PDF")
                 val keep=c.responseCode==206 || part>0
                 val length=c.contentLengthLong
                 val offset=if(part>0) tmp.length() else start
