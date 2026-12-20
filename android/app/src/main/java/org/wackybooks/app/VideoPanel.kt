@@ -7,6 +7,8 @@ import android.content.Intent
 import android.graphics.Color
 import android.media.AudioManager
 import android.net.Uri
+import java.io.File
+import java.util.concurrent.Executors
 import android.provider.Settings
 import android.view.*
 import android.widget.*
@@ -27,6 +29,14 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
     private val controls=LinearLayout(host)
     private val tools=LinearLayout(host)
     private val subtitle=TextView(host)
+    private val subtitlePrefs=host.getSharedPreferences("video-subtitles",0)
+    private val subtitleWorker=Executors.newSingleThreadExecutor()
+    private var subtitleVersion=0
+    private var timeline:VideoSubtitles?=null
+    private var externalSubtitle=false
+    private var subtitlesConfigured=false
+    private var embeddedCue=""
+    private var subtitleDelay=(input.optDouble("delay",0.0)*1000).coerceIn(-60000.0,60000.0).toLong()
     private val seek=SeekBar(host)
     private val time=TextView(host)
     private val sound=host.getSystemService(AudioManager::class.java)
@@ -106,15 +116,135 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
         surface.layoutParams=LayoutParams(w,(w/aspect).toInt(),Gravity.CENTER)
     }
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){super.onSizeChanged(w,h,oldw,oldh);resize()}
+    private val subtitleTick=object:Runnable {
+        override fun run(){
+            if(released || timeline==null)return
+            renderSubtitle()
+            postDelayed(this,80)
+        }
+    }
+    private fun renderSubtitle(){
+        val text=if(externalSubtitle)timeline?.text(positionMs,subtitleDelay).orEmpty() else embeddedCue
+        if(subtitle.text.toString()!=text)subtitle.text=text
+        subtitle.visibility=if(text.isBlank())GONE else VISIBLE
+    }
+    private fun subtitleStyle(){
+        val light=subtitlePrefs.getString("color","white")!="yellow"
+        subtitle.setTextColor(if(light)Color.WHITE else 0xffffe477.toInt())
+        subtitle.textSize=subtitlePrefs.getInt("size",20).toFloat()
+        val bg=subtitlePrefs.getString("background","shadow")
+        subtitle.setBackgroundColor(if(bg=="dark")0xb8000000.toInt() else Color.TRANSPARENT)
+        subtitle.setShadowLayer(if(bg=="none")0f else 5f,2f,2f,Color.BLACK)
+        subtitle.layoutParams=LayoutParams(-2,-2,
+            Gravity.CENTER_HORIZONTAL or if(subtitlePrefs.getBoolean("top",false))Gravity.TOP else Gravity.BOTTOM).apply {
+            topMargin=dp(56);bottomMargin=dp(64);leftMargin=dp(12);rightMargin=dp(12)
+        }
+        renderSubtitle()
+    }
+    private fun styleDialog(){
+        val options=LinearLayout(host).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(16),0,dp(16),0) }
+        fun setting(title:String,items:List<String>,selected:Int,change:(Int)->Unit){
+            options.addView(TextView(host).apply{text=title})
+            val spinner=Spinner(host)
+            spinner.adapter=ArrayAdapter(host,android.R.layout.simple_spinner_dropdown_item,items)
+            spinner.setSelection(selected)
+            spinner.onItemSelectedListener=object:AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent:AdapterView<*>?)=Unit
+                override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){change(position);subtitleStyle()}
+            }
+            options.addView(spinner)
+        }
+        val sizes=listOf(16,20,26,32)
+        setting("字号",sizes.map{it.toString()},sizes.indexOf(subtitlePrefs.getInt("size",20)).coerceAtLeast(0)){
+            subtitlePrefs.edit().putInt("size",sizes[it]).apply()
+        }
+        setting("文字颜色",listOf("白色","浅黄色"),if(subtitlePrefs.getString("color","white")=="yellow")1 else 0){
+            subtitlePrefs.edit().putString("color",if(it==1)"yellow" else "white").apply()
+        }
+        val backgrounds=listOf("shadow","dark","none")
+        setting("字幕背景",listOf("阴影","半透明黑底","透明"),backgrounds.indexOf(subtitlePrefs.getString("background","shadow")).coerceAtLeast(0)){
+            subtitlePrefs.edit().putString("background",backgrounds[it]).apply()
+        }
+        setting("字幕位置",listOf("底部","顶部"),if(subtitlePrefs.getBoolean("top",false))1 else 0){
+            subtitlePrefs.edit().putBoolean("top",it==1).apply()
+        }
+        AlertDialog.Builder(host).setTitle("字幕样式").setView(options).setPositiveButton("完成",null).show()
+    }
+    private fun delayDialog(){
+        val row=LinearLayout(host).apply {gravity=Gravity.CENTER}
+        val value=TextView(host)
+        fun adjust(ms:Long){
+            subtitleDelay=ms.coerceIn(-60000,60000)
+            value.text="%+.2f 秒".format(subtitleDelay/1000.0)
+            renderSubtitle()
+        }
+        button(row,"提前 0.25 秒"){adjust(subtitleDelay-250)}
+        row.addView(value)
+        button(row,"延后 0.25 秒"){adjust(subtitleDelay+250)}
+        adjust(subtitleDelay)
+        AlertDialog.Builder(host).setTitle("文本字幕延迟").setView(row)
+            .setNeutralButton("归零"){_,_->adjust(0)}.setPositiveButton("完成",null).show()
+    }
+    private fun setSubtitle(name:String,read:(()->VideoSubtitles)?){
+        val version=++subtitleVersion
+        externalSubtitle=true;timeline=null
+        subtitle.contentDescription=name.ifEmpty{null}
+        removeCallbacks(subtitleTick);renderSubtitle()
+        player.trackSelectionParameters=player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true).build()
+        if(read==null)return
+        subtitleWorker.execute {
+            val result=runCatching(read)
+            post {
+                if(released||version!=subtitleVersion)return@post
+                timeline=result.getOrNull()
+                if(timeline==null)toast("无法读取字幕") else subtitleTick.run()
+            }
+        }
+    }
+    private fun localSubtitle(file:File) = {VideoSubtitles.read(file.inputStream())}
+    private fun onlineSubtitle(track:String){
+        setSubtitle("在线字幕"){
+            val c=site.connect("/api/book/$id/subtitle?track="+Uri.encode(track),cookie=requireNotNull(site.cookie()))
+            try {check(c.responseCode==200);VideoSubtitles.read(c.inputStream)} finally {c.disconnect()}
+        }
+    }
+    private fun setupSubtitles(){
+        if(subtitlesConfigured)return
+        subtitlesConfigured=true
+        if(shelf!=null) {
+            subtitleDelay=0  // The downloaded default track already carries its requested offset.
+            val file=shelf.subtitle("book-$id")
+            if(file.isFile)setSubtitle("离线字幕",localSubtitle(file))
+        }else input.optString("subtitle").takeIf(String::isNotBlank)?.let(::onlineSubtitle)
+    }
+
     private fun tracks(){
         val choices=mutableListOf<Pair<String,()->Unit>>()
-        for(size in listOf(16,20,26))choices.add("字幕字号 · $size" to {subtitle.textSize=size.toFloat()})
-        choices.add("关闭字幕" to {player.trackSelectionParameters=player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true).build()})
+        choices.add("字幕样式" to ::styleDialog)
+        if(timeline!=null)choices.add("文本字幕延迟" to ::delayDialog)
+        choices.add("关闭字幕" to {setSubtitle("",null)})
+        if(shelf==null)input.optString("subtitle").takeIf(String::isNotBlank)?.let {track->
+            choices.add("在线字幕" to {onlineSubtitle(track)})
+        }
+        if(shelf!=null){
+            val key="book-$id"
+            val standard=shelf.subtitle(key)
+            if(standard.isFile)choices.add("离线字幕" to {setSubtitle("离线字幕",localSubtitle(standard))})
+            val tracks=shelf.entry(key)?.optJSONArray("subtitles")
+            if(tracks!=null)for(i in 0 until tracks.length()){
+                val item=tracks.getJSONObject(i);val name=item.optString("label");val file=shelf.subtitle(key,item.getInt("index"))
+                if(file.isFile)choices.add("字幕 · $name" to {setSubtitle(name,localSubtitle(file))})
+            }
+        }
         for(g in player.currentTracks.groups) if(g.type==C.TRACK_TYPE_AUDIO || g.type==C.TRACK_TYPE_TEXT) {
             for(i in 0 until g.length) if(g.isTrackSupported(i)) {
                 val f=g.getTrackFormat(i)
                 val name=(if(g.type==C.TRACK_TYPE_AUDIO) "音轨" else "字幕")+" · "+(f.label ?: f.language ?: "轨道 "+choices.size)
                 choices.add(name to {
+                    if(g.type==C.TRACK_TYPE_TEXT){
+                        ++subtitleVersion;externalSubtitle=false;timeline=null;embeddedCue=""
+                        removeCallbacks(subtitleTick);renderSubtitle()
+                    }
                     player.trackSelectionParameters=player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(g.type,false)
                         .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup,i)).build()
                 })
@@ -144,8 +274,8 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
     init {
         setBackgroundColor(Color.BLACK);isClickable=true;keepScreenOn=true
         addView(surface,LayoutParams(-1,-1,Gravity.CENTER));player.setVideoSurfaceView(surface)
-        subtitle.setTextColor(Color.WHITE);subtitle.textSize=19f;subtitle.gravity=Gravity.CENTER;subtitle.setShadowLayer(5f,2f,2f,Color.BLACK)
-        addView(subtitle,LayoutParams(-1,-2,Gravity.BOTTOM).apply {bottomMargin=dp(64)})
+        subtitle.gravity=Gravity.CENTER;subtitle.setPadding(dp(8),dp(3),dp(8),dp(3))
+        addView(subtitle);subtitleStyle()
         for(bar in listOf(tools,controls)){bar.gravity=Gravity.CENTER;bar.setBackgroundColor(0x88000000.toInt())}
         controls.addView(seek,LinearLayout.LayoutParams(0,-2,1f));time.setTextColor(Color.WHITE);controls.addView(time);button(controls,"退出",exit)
         addView(controls,LayoutParams(-1,-2,Gravity.BOTTOM))
@@ -163,7 +293,7 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
         player.setAudioAttributes(AudioAttributes.DEFAULT,true);player.setHandleAudioBecomingNoisy(true)
         player.addListener(object:Player.Listener {
             override fun onVideoSizeChanged(size:VideoSize){if(size.height>0 && size.width>0){aspect=size.width*size.pixelWidthHeightRatio/size.height;resize()}}
-            override fun onCues(cues:CueGroup){subtitle.text=cues.cues.mapNotNull{it.text}.joinToString("\n")}
+            override fun onCues(cues:CueGroup){embeddedCue=cues.cues.mapNotNull{it.text}.joinToString("\n");renderSubtitle()}
             override fun onPositionDiscontinuity(old:Player.PositionInfo,new:Player.PositionInfo,reason:Int){
                 if(reason==Player.DISCONTINUITY_REASON_SEEK && seekRequested && mode.isEmpty()){
                     seekRequested=false;opened=true;announce()
@@ -194,21 +324,13 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
         post(tick)
     }
     fun play(autoplay:Boolean=true){
+        setupSubtitles()
         seekRequested=false
         val key="book-$id"
         val media=if(shelf!=null){
             val file=requireNotNull(shelf.file(key));require(shelf.entry(key)?.optBoolean("media")==true)
-            val item=MediaItem.Builder().setUri(Uri.fromFile(file))
-            val sub=shelf.subtitle(key)
-            val configs=mutableListOf<MediaItem.SubtitleConfiguration>()
-            if(sub.isFile)configs.add(subConfig(Uri.fromFile(sub)))
-            val tracks=shelf.entry(key)?.optJSONArray("subtitles")
-            if(tracks!=null)for(i in 0 until tracks.length()) {
-                val t=tracks.getJSONObject(i);val f=shelf.subtitle(key,t.getInt("index"))
-                if(f.isFile)configs.add(MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(f)).setLabel(t.optString("label")).setMimeType(MimeTypes.TEXT_VTT).build())
-            }
-            item.setSubtitleConfigurations(configs)
-            ShelfSource.factory(shelf,key).createMediaSource(item.build())
+            val item=MediaItem.fromUri(Uri.fromFile(file))
+            ShelfSource.factory(shelf,key).createMediaSource(item)
         } else {
             val cookie=requireNotNull(site.cookie())
             offset=if(mode.isNotEmpty())(nextPosition/1000)*1000 else 0L
@@ -222,19 +344,12 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
                 }
             }
             fun source(path:String)=AudioSource(site,path,{cookie},true)
-            val video=ProgressiveMediaSource.Factory {source(path)}.createMediaSource(MediaItem.fromUri(site.origin+path))
-            val sub=input.optString("subtitle")
-            if(sub.isEmpty())video else {
-                val shift=(input.optDouble("delay",0.0)*1000).toLong().coerceIn(-60000,60000)-offset
-                val url="/api/book/$id/subtitle?track="+Uri.encode(sub)+"&shiftMs="+shift
-                val text=SingleSampleMediaSource.Factory {source(url)}.createMediaSource(subConfig(Uri.parse(site.origin+url)),C.TIME_UNSET)
-                MergingMediaSource(video,text)
-            }
+            ProgressiveMediaSource.Factory {source(path)}.createMediaSource(MediaItem.fromUri(site.origin+path))
         }
         player.setMediaSource(media)
         if(mode.isEmpty())player.seekTo(nextPosition);player.playWhenReady=autoplay;player.prepare()
     }
-    private fun subConfig(uri:Uri)=MediaItem.SubtitleConfiguration.Builder(uri).setMimeType(MimeTypes.TEXT_VTT).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
+
     private fun toast(msg:String)=Toast.makeText(host,msg,Toast.LENGTH_LONG).show()
     private var x=0f;private var y=0f;private var start=0L;private var volume=0;private var brightness=0f
     @android.annotation.SuppressLint("ClickableViewAccessibility")
@@ -255,5 +370,5 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
     fun pip(value:Boolean){controls.visibility=if(value||locked)GONE else VISIBLE;tools.visibility=if(value)GONE else VISIBLE}
     fun checkpoint(){announce()}
     fun pause(){player.pause();announce()}
-    fun close(){if(released)return;announce(true);released=true;remote?.close();presentation?.dismiss();removeCallbacks(tick);player.release();host.window.attributes=host.window.attributes.apply{screenBrightness=oldBrightness}}
+    fun close(){if(released)return;announce(true);released=true;remote?.close();presentation?.dismiss();removeCallbacks(tick);removeCallbacks(subtitleTick);subtitleWorker.shutdownNow();player.release();host.window.attributes=host.window.attributes.apply{screenBrightness=oldBrightness}}
 }

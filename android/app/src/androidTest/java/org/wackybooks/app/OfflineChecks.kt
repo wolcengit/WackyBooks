@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay and offline decode fallback, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, subtitle timing and style, and offline decode fallback, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     private fun exercise() {
@@ -313,6 +313,14 @@ class OfflineChecks:Instrumentation() {
     private fun checkVideoCheckpoint(shelf: OfflineShelf) {
         runOnMainSync { SiteProfiles.manager(shelf.site.origin).setCookie(shelf.site.origin,"wacky_session=fixture; Path=/") }
         shelf.download(JSONObject("""{"kind":"book","id":9,"format":"webm","title":"Resume"}""")) { _, _ -> }
+        val vtt="WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nSubtitle fixture\n\n"
+        val timeline=VideoSubtitles.read(vtt.byteInputStream())
+        check(timeline.text(750,0).isEmpty() && timeline.text(750,-500)=="Subtitle fixture")
+        check(timeline.text(3000,0).isEmpty() && timeline.text(3000,500)=="Subtitle fixture")
+        shelf.subtitle("book-9").writeText(vtt)
+        val style=targetContext.getSharedPreferences("video-subtitles",0)
+        val savedStyle=style.all
+        style.edit().putString("color","yellow").putBoolean("top",true).putInt("size",26).commit()
         val repair=requireNotNull(shelf.compatibleVideoRequest("book-9"))
         check(repair.getBoolean("video") && repair.getBoolean("convert") && repair.getString("format")=="webm")
         check(shelf.compatibleVideoRequest("local-124")==null)
@@ -330,12 +338,22 @@ class OfflineChecks:Instrumentation() {
                 if(view is android.view.ViewGroup) for(i in 0 until view.childCount)seekBar(view.getChildAt(i))?.let{return it}
                 return null
             }
+            fun subtitleView(view:android.view.View):android.widget.TextView? {
+                if(view is android.widget.TextView && view.contentDescription=="离线字幕")return view
+                if(view is android.view.ViewGroup)for(i in 0 until view.childCount)subtitleView(view.getChildAt(i))?.let{return it}
+                return null
+            }
             val bar=requireNotNull(seekBar(panel))
             val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10)
             var ready=false
             while(!ready && System.nanoTime()<deadline){
-                runOnMainSync { ready=bar.max>=11 && bar.progress==2 }
+                runOnMainSync { ready=bar.max>=11 && bar.progress==2 && subtitleView(panel)?.text?.toString()=="Subtitle fixture" }
                 if(!ready)Thread.sleep(50)
+            }
+            runOnMainSync {
+                val subtitle=requireNotNull(subtitleView(panel))
+                check(subtitle.currentTextColor==0xffffe477.toInt())
+                check((subtitle.layoutParams as android.widget.FrameLayout.LayoutParams).gravity and android.view.Gravity.VERTICAL_GRAVITY_MASK==android.view.Gravity.TOP)
             }
             check(ready && reports.isEmpty()){"Automatic resume wrote progress: $reports"}
             runOnMainSync {
@@ -379,6 +397,13 @@ class OfflineChecks:Instrumentation() {
 
         } finally {
             runOnMainSync { panel.close();activity.finish() }
+            style.edit().clear().apply {
+                for((key,value) in savedStyle)when(value){
+                    is String -> putString(key,value)
+                    is Int -> putInt(key,value)
+                    is Boolean -> putBoolean(key,value)
+                }
+            }.commit()
         }
     }
 
