@@ -59,7 +59,7 @@ listen('diagnostic', data => { diagnostic.value = data.status; });
 const state = ref({ tasks: [] });
 const pending = shallowRef([]);
 const flags = { awake: '阅读时保持亮屏', volume: '音量键翻页', lock: '打开应用时验证身份' };
-const labels = { waiting: '等待自动重试', queued: '排队中', running: '下载中', wifi: '等待 Wi-Fi', failed: '下载失败', paused: '已暂停' };
+const labels = { waiting: '等待自动重试', storage: '等待存储', queued: '排队中', running: '下载中', wifi: '等待 Wi-Fi', failed: '下载失败', paused: '已暂停' };
 const size = n => n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round((n || 0) / 1024) + ' KB';
 function control(action, key, value) {
   if (action === 'cancel' && !confirm('取消下载并删除未完成的文件？')) return;
@@ -135,7 +135,7 @@ onUnmounted(() => clearInterval(timer));
     <template v-if="client.capabilities">
       <section>
         <h2>离线下载</h2>
-        <p>已保存 {{ state.count || 0 }} 项 · 占用 {{ size(state.used) }} · 可用 {{ size(state.free) }}</p>
+        <p>已保存 {{ state.count || 0 }} 项 · 占用 {{ size(state.used) }}{{ state.free==null ? '' : ' · 可用 '+size(state.free) }}</p>
         <label><input type="checkbox" :checked="state.wifi" @change="control('wifi','',$event.target.checked)"> 仅使用 Wi-Fi 下载</label>
         <template v-if="client.capabilities >= 3">
           <label><input type="checkbox" :checked="subscriptions.autoFavorite.value" @change="subscriptions.favorite($event.target.checked)"> 在本机在线收藏时自动下载</label>
@@ -149,12 +149,14 @@ onUnmounted(() => clearInterval(timer));
           <p v-else-if="state.encrypted && state.attachmentEncryption">仅本机可解密。已有主文件和附件可在离线书架批量加密。临时文件、记录及导出备份不加密。加密时需额外空间。</p>
           <p v-else-if="state.encrypted">仅本机可解密。旧文件可重新下载。临时文件、字幕、封面、记录及导出备份不加密。加密时需额外空间。</p>
           <label><input type="checkbox" :checked="state.prefetch" @change="control('prefetch','',$event.target.checked)"> 顺序播放时预下载下一首音频</label>
-          <label v-if="state.volumes?.length>1 || state.destination && state.destination!=='internal'">新下载保存到
+          <label v-if="state.directoryPicker || state.volumes?.length>1 || state.destination && state.destination!=='internal'">新下载保存到
             <select :value="state.destination" @change="control('destination','',$event.target.value)">
-              <option v-for="v in state.volumes" :value="v.id" :key="v.id">{{ v.label }} · 可用 {{ size(v.free) }}</option>
+              <option v-if="state.destinationAvailable===false" :value="state.destination" disabled>原目录不可用</option>
+              <option v-for="v in state.volumes" :value="v.id" :key="v.id">{{ v.label }}{{ v.free==null ? '' : ' · 可用 '+size(v.free) }}</option>
             </select>
-            <small> 已下载文件及本机导入文档保留在原位置。移除存储卡前请先清理卡上的下载。</small>
+            <small>已下载文件及本机导入文档保留在原位置。</small>
           </label>
+          <button v-if="state.directoryPicker" @click="control('pickDirectory')">选择或重新授权下载目录</button>
           <label>同时下载 <select :value="state.parallel || 1" @change="control('parallel','',+$event.target.value)"><option v-for="n in 3" :key="n" :value="n">{{ n }} 项</option></select></label>
           <label>单任务限速 <select :value="state.rate || 0" @change="control('rate','',+$event.target.value)"><option :value="0">不限速</option><option v-for="n in [128,512,1024,2048,4096,8192]" :key="n" :value="n">{{ n }} KB/s</option></select></label>
           <label><input type="checkbox" :checked="state.updateFiles" @change="control('updateFiles','',$event.target.checked)"> 登录后自动重新下载已更新的文件</label>
@@ -166,7 +168,7 @@ onUnmounted(() => clearInterval(timer));
           <p>{{ labels[task.state] }} · {{ size(task.done) }} {{ task.size > 0 ? '/ ' + size(task.size) : '' }}
             <template v-if="task.speed > 0 && task.state === 'running'"> · {{ size(task.speed) }}/秒 <span v-if="task.size > 0"> · 约 {{ Math.ceil((task.size-task.done)/task.speed) }} 秒</span></template>
           </p>
-          <p v-if="['failed','waiting'].includes(task.state)">{{ task.error }}</p>
+          <p v-if="['failed','waiting','storage'].includes(task.state)">{{ task.error }}</p>
           <progress :value="task.size > 0 ? task.done : undefined" :max="Math.max(task.size, 1)" />
           <button v-if="['queued','running','wifi','waiting'].includes(task.state)" @click="control('pause',task.key)">暂停</button>
           <button v-else @click="control('retry',task.key)">{{ task.state === 'failed' ? '重试' : '继续' }}</button>

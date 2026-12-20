@@ -333,8 +333,8 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
         seekRequested=false
         val key="book-$id"
         val media=if(shelf!=null){
-            val file=requireNotNull(shelf.file(key));require(shelf.entry(key)?.optBoolean("media")==true)
-            val item=MediaItem.fromUri(Uri.fromFile(file))
+            require(shelf.entry(key)?.optBoolean("media")==true)
+            val item=MediaItem.fromUri(ShelfSource.uri(key))
             ShelfSource.factory(shelf,key).createMediaSource(item)
         } else {
             val cookie=requireNotNull(site.cookie())

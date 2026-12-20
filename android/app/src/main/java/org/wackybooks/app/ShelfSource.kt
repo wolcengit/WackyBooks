@@ -19,8 +19,7 @@ internal class ShelfSource(private val shelf:OfflineShelf,private val key:String
         transferInitializing(spec)
         try {
             uri=spec.uri
-            val file=requireNotNull(shelf.file(key))
-            require(spec.uri==Uri.fromFile(file))
+            require(spec.uri==uri(key))
             remaining=shelf.size(key)-spec.position
             require(remaining>=0);input=shelf.open(key,spec.position)
             if(spec.length>=0)remaining=minOf(remaining,spec.length)
@@ -36,6 +35,7 @@ internal class ShelfSource(private val shelf:OfflineShelf,private val key:String
     }
     override fun close(){try{input?.close()}finally{if(input!=null)transferEnded();input=null;uri=null}}
     companion object {
+        fun uri(key:String):Uri=Uri.parse("wackybooks://offline/$key")
         fun factory(shelf:OfflineShelf,key:String)=DefaultMediaSourceFactory(DataSource.Factory {ShelfSource(shelf,key)})
     }
 }

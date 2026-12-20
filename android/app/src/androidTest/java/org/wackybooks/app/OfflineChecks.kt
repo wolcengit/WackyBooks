@@ -19,15 +19,16 @@ import kotlin.concurrent.thread
 class OfflineChecks:Instrumentation() {
     @Volatile private var webRuntime:WebRuntime?=null
     private var movedVolumes=false
+    private var testDirectory=false
     override fun newActivity(cl:ClassLoader,className:String,intent:Intent):Activity =
         super.newActivity(cl,className,intent).also { activity ->
             if(activity is MainActivity)webRuntime?.let {runtime->activity.detectWebRuntime={runtime}}
         }
 
-    override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
+    override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);testDirectory=arguments?.getString("directoryFixture")=="true";start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control, range relay and optional subtitle transfer, encrypted resumable staging, shelf records, range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"}), document archive and local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control, range relay and optional subtitle transfer, encrypted resumable staging, shelf records, range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"})${if(testDirectory)" and system directory grant/recovery" else ""}, document archive and local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -381,6 +382,7 @@ class OfflineChecks:Instrumentation() {
                 check(shelf.file("book-1")==starting && shelf.verify("book-1")=="ok")
                 movedVolumes=true
             }
+            if(testDirectory)checkDirectory(shelf,item,bytes){resumed=false;{resumed}}
             val encrypted=requireNotNull(shelf.file("book-1"))
             check(!encrypted.readBytes().contentEquals(bytes))
             check(shelf.open("book-1",260000).use {it.readBytes()}.contentEquals(bytes.copyOfRange(260000,bytes.size)))
@@ -469,6 +471,73 @@ class OfflineChecks:Instrumentation() {
         } finally {
             server.close();responder.join(1000);shelf.clear()
             runOnMainSync { CookieManager.getInstance().setCookie(site.origin,"wacky_session=; Max-Age=0; Path=/") }
+        }
+    }
+
+    private fun checkDirectory(shelf:OfflineShelf,item:JSONObject,bytes:ByteArray,resetResume:()->()->Boolean) {
+        val sites=targetContext.getSharedPreferences("sites",0)
+        val origin=sites.getString("origin",null)
+        val reader=sites.getString("reader",null)
+        val default=shelf.destination
+        val initial=android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents","primary:Documents/WackyStorageCheck")
+        val tree=android.provider.DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents","primary:Documents/WackyStorageCheck")
+        val flags=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val activity=startActivitySync(Intent(targetContext,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val host=activity as MainActivity
+        val automation=uiAutomation
+        fun until(message:String,test:()->Boolean) {
+            val end=android.os.SystemClock.elapsedRealtime()+10000
+            while(!test() && android.os.SystemClock.elapsedRealtime()<end)Thread.sleep(100)
+            check(test()){message}
+        }
+        fun click(label:String){
+            var pressed=false
+            until("Cannot click picker action: $label"){
+                if(!pressed) {
+                    val nodes=automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label).orEmpty()
+                    pressed=nodes.any { it.isEnabled && it.text?.toString()?.equals(label,true)==true &&
+                        it.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) }
+                }
+                pressed
+            }
+        }
+        fun pick(){
+            runOnMainSync {
+                sites.edit().putString("origin",shelf.site.origin).putString("reader",shelf.reader).commit()
+                host.pickDownloadDirectory(shelf.site,shelf.reader,initial)
+            }
+            click("Use this folder")
+            click("Allow")
+            until("Folder permission was not saved"){
+                targetContext.contentResolver.persistedUriPermissions.any {it.uri==tree && it.isWritePermission} &&
+                    shelf.destination.startsWith("directory-")
+            }
+        }
+        try {
+            pick()
+            val key="book-1"
+            val target=shelf.destination
+            val saved=shelf.entry(key)!!.getLong("saved")
+            check(shelf.relocate(key,target,saved){true}=="moved")
+            check(shelf.verify(key)=="ok" && shelf.file(key)==null)
+            check(shelf.open(key,270000).use {it.readBytes()}.contentEquals(bytes.copyOfRange(270000,bytes.size)))
+            val restarted=OfflineShelf(targetContext,shelf.site,shelf.reader)
+            check(restarted.verify(key)=="ok")
+            check(runCatching {shelf.download(item){n,_->if(n>=65536)error("paused")}}.isFailure)
+            check(shelf.hasAttachment(key,"cover")==shelf.entry(key)!!.optBoolean("cover"))
+            targetContext.contentResolver.releasePersistableUriPermission(tree,flags)
+            check(shelf.verify(key)=="unavailable" && shelf.savedEntry(key)!!.getLong("saved")==saved)
+            check(runCatching {shelf.download(item){_,_->}}.exceptionOrNull() is OfflineShelf.StorageUnavailable)
+            pick()
+            val resumed=resetResume()
+            shelf.download(item){_,_->}
+            check(resumed() && shelf.destination==target && shelf.verify(key)=="ok")
+            check(shelf.relocate(key,default,shelf.entry(key)!!.getLong("saved")){true}=="moved")
+            check(shelf.verify(key)=="ok" && shelf.file(key)!=null)
+        } finally {
+            shelf.selectVolume(default)
+            runCatching {targetContext.contentResolver.releasePersistableUriPermission(tree,flags)}
+            runOnMainSync {activity.finish();sites.edit().putString("origin",origin).putString("reader",reader).commit()}
         }
     }
 

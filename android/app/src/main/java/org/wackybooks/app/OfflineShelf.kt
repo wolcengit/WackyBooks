@@ -1,6 +1,7 @@
 package org.wackybooks.app
 
 import android.content.Context
+import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import org.json.JSONArray
@@ -20,7 +21,8 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     // Metadata, covers and imports stay private internally. Pin each download to
     // its original volume so changing the destination never moves existing data.
     private val settings=context.getSharedPreferences("offline-volumes",0)
-    private val volumes by lazy {
+    private val documents by lazy {OfflineDocuments(context,scope)}
+    private val volumes get():Map<String,File> {
         val roots=linkedMapOf("internal" to directory)
         if(android.os.Build.VERSION.SDK_INT>=30){
             val storage=context.getSystemService(android.os.storage.StorageManager::class.java)
@@ -31,31 +33,61 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 roots[key]=File(root,"offline/$scope")
             }
         }
-        roots
+        return roots
     }
     val destination get()=settings.getString(scope+"default","internal") ?: "internal"
-    fun destinations()=JSONArray().apply {
-        for((key,root) in volumes){
+    private fun destinations(local:Map<String,File>,folders:Map<String,OfflineDocuments.Root>)=JSONArray().apply {
+        for((key,root) in local){
             val label=when(key){"internal"->"内部存储";"primary"->"共享存储的应用目录";else->"外置存储 · $key"}
             put(JSONObject().put("id",key).put("label",label).put("free",available(root)))
         }
+        for((key,root) in folders)put(JSONObject().put("id",key).put("label","所选目录 · "+root.label))
     }
-    fun selectVolume(id:String){require(id in volumes);settings.edit().putString(scope+"default",id).apply()}
+    fun destinations()=destinations(volumes,documents.selected())
+    fun selectVolume(id:String){
+        require(id in volumes || id in documents.selected())
+        check(settings.edit().putString(scope+"default",id).commit())
+    }
+    fun selectDirectory(uri:Uri){selectVolume(documents.remember(uri))}
     private fun available(dir:File):Long=generateSequence(dir){it.parentFile}.firstOrNull{it.exists()}?.usableSpace ?:0
-    private fun location(key:String):File {
-        val volume=settings.getString(scope+key,"internal")
-        return volumes[volume] ?: File(directory,"unavailable")
+    private fun locationId(key:String,meta:JSONObject?=savedEntry(key)):String =
+        meta?.optString("storageVolume")?.takeIf(String::isNotBlank) ?: settings.getString(scope+key,"internal") ?: "internal"
+    private fun downloadVolume(key:String):String =
+        if(metadata(key).isFile || settings.contains(scope+key) || File(directory,"$key.partial").exists())locationId(key)
+        else destination
+    internal fun canDownload(key:String):Boolean {
+        val id=downloadVolume(key)
+        return id in volumes || id in documents.selected()
     }
-    fun bytes()=volumes.values.sumOf {dir->dir.walkTopDown().filter {it.isFile}.sumOf {it.length()}}
+    // Directory-provider destinations use an internal checkpoint until verified publication.
+    private fun location(key:String,meta:JSONObject?=savedEntry(key)):File {
+        val id=locationId(key,meta)
+        return if(id.startsWith("directory-"))directory else volumes[id] ?: File(directory,"unavailable")
+    }
+    fun bytes()=storageUsage(list(includeMissing=true)).getLong("used")
     fun storageUsage(items:JSONArray):JSONObject=synchronized(DownloadService.lock) {
         val byKey=mutableMapOf<String,Long>()
-        val mounted=destinations()
+        val local=volumes
+        val folders=documents.selected()
+        val mounted=destinations(local,folders)
+        val externalUsed=mutableMapOf<String,Long>()
+        for(i in 0 until items.length()){
+            val item=items.getJSONObject(i)
+            val key=item.getString("key")
+            val id=locationId(key,item)
+            val document=item.optString("storageDocument")
+            if(document.isNotEmpty()){
+                val bytes=folders[id]?.let {documents.bytes(it,document)} ?:0
+                byKey[key]=bytes
+                externalUsed[id]=(externalUsed[id] ?:0)+bytes
+            }
+        }
         var total=0L
         for(i in 0 until mounted.length()) {
             val volume=mounted.getJSONObject(i)
-            val root=volumes.getValue(volume.getString("id"))
-            var used=0L
-            for(entry in root.listFiles().orEmpty()) {
+            val id=volume.getString("id")
+            var used=externalUsed[id] ?:0
+            for(entry in local[id]?.listFiles().orEmpty()) {
                 val length=if(entry.isFile)entry.length() else entry.walkTopDown().filter {it.isFile}.sumOf {it.length()}
                 used+=length
                 val key=entry.name.substringBefore('.')
@@ -67,8 +99,10 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         var identified=0L
         for(i in 0 until items.length()) {
             val item=items.getJSONObject(i)
-            val bytes=byKey[item.getString("key")] ?:0L
-            item.put("storageBytes",bytes).put("volume",settings.getString(scope+item.getString("key"),"internal"))
+            val key=item.getString("key")
+            val bytes=byKey[key] ?:0L
+            item.put("storageBytes",bytes).put("volume",locationId(key,item))
+            item.remove("storageDocument");item.remove("storageVolume")
             identified+=bytes
         }
         return JSONObject().put("used",total).put("free",remaining()).put("volumes",mounted)
@@ -76,20 +110,39 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     }
     fun remaining()=volumes[destination]?.let(::available) ?:0L
     fun importSpace()=context.filesDir.usableSpace
-    fun file(key:String):File?=savedEntry(key)?.let {content(key,it).takeIf(File::isFile)}
+    internal fun file(key:String):File?=savedEntry(key)?.takeUnless {it.has("storageDocument")}
+        ?.let {content(key,it).takeIf(File::isFile)}
     fun subtitle(key:String,index:Int?=null)=if(index==null)File(directory,"$key.vtt") else File(directory,"$key.subs/$index.vtt")
     fun cover(key:String)=File(directory,"$key.cover")
     fun savedEntry(key:String):JSONObject?=if(valid(key))runCatching {readMetadata(key)}.getOrNull() else null
-    fun entry(key:String):JSONObject?=savedEntry(key)?.takeIf {content(key,it).isFile}
-    private fun mounted(key:String)=settings.getString(scope+key,"internal") in volumes
+    fun entry(key:String):JSONObject?=savedEntry(key)?.takeIf {storedSize(key,it)!=null}
+    private fun mounted(key:String,meta:JSONObject,folders:Map<String,OfflineDocuments.Root>?=null):Boolean =
+        locationId(key,meta).let {it in volumes || it in (folders ?: documents.selected())}
+    private fun storedSize(key:String,meta:JSONObject,folders:Map<String,OfflineDocuments.Root>?=null):Long? {
+        if(!meta.has("storageDocument"))return content(key,meta).takeIf(File::isFile)?.length()
+        val root=(folders ?: documents.selected())[locationId(key,meta)] ?:return null
+        return documents.bytes(root,meta.getString("storageDocument"))
+    }
+    private fun storedInput(key:String,meta:JSONObject):FileInputStream {
+        if(!meta.has("storageDocument"))return content(key,meta).inputStream()
+        val root=documents.selected()[locationId(key,meta)] ?:throw StorageUnavailable()
+        return documents.open(root,meta.getString("storageDocument"))
+    }
+    private fun deleteStored(key:String,meta:JSONObject):Boolean {
+        if(!meta.has("storageDocument"))return content(key,meta).delete()
+        val root=documents.selected()[locationId(key,meta)] ?:return false
+        return documents.remove(root,meta.getString("storageDocument"))
+    }
     var encrypted:Boolean
         get()=settings.getBoolean(scope+"encrypted",false)
         set(value){settings.edit().putBoolean(scope+"encrypted",value).apply()}
     fun size(key:String)=requireNotNull(entry(key)).getLong("bytes")
     fun open(key:String,start:Long=0):InputStream = synchronized(DownloadService.lock){
-        val meta=requireNotNull(entry(key));val file=content(key,meta)
-        if(meta.has("vault"))OfflineVault.stream(file,scope+key+meta.getString("vault"),meta.getLong("bytes"),start)
-        else file.inputStream().apply {channel.position(start)}
+        val meta=requireNotNull(savedEntry(key))
+        val stored=storedSize(key,meta) ?:throw IOException("离线文件或存储目录不可用")
+        val input=storedInput(key,meta)
+        if(meta.has("vault"))OfflineVault.stream(input,stored,scope+key+meta.getString("vault"),meta.getLong("bytes"),start)
+        else try {input.apply {channel.position(start)}} catch(e:Exception){input.close();throw e}
     }
     internal fun importPart(key:String)=DownloadPart(
         File(directory,if(encrypted)"$key.partial.vault" else "$key.partial"),
@@ -110,7 +163,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     private fun metadata(key:String) = File(directory,"$key.json")
     private fun content(key:String,meta:JSONObject?=savedEntry(key)):File {
         val alt=meta?.optBoolean("alternate")==true
-        return File(location(key),if(alt)"$key.alt" else "$key.data")
+        return File(location(key,meta),if(alt)"$key.alt" else "$key.data")
     }
     private fun digest(input:InputStream,progress:()->Unit={}):String {
         val hash=MessageDigest.getInstance("SHA-256")
@@ -203,15 +256,15 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     }
     fun verify(key:String,active:()->Boolean={true}):String {
         val meta=savedEntry(key) ?:return "missing"
-        if(!mounted(key))return "unavailable"
-        val file=file(key) ?:return "missing"
+        if(!mounted(key,meta))return "unavailable"
+        val stored=storedSize(key,meta) ?:return "missing"
         check(active())
         val hashes=meta.optJSONObject("attachmentHashes")
         val attached=if(meta.has("attachmentVault")) {
             val vault=requireNotNull(sealedAttachments(key,meta))
             meta.getJSONObject("attachmentSizes").keys().asSequence().associateWith {File(vault,it)}
         } else attachments(key,meta,false)
-        if(!meta.has("vault") && file.length()!=meta.getLong("bytes"))return "damaged"
+        if(!meta.has("vault") && stored!=meta.getLong("bytes"))return "damaged"
         if(attached.values.any { !it.isFile || it.length()==0L })return "damaged"
         fun checkpoint(){check(active())}
         val actual=try {
@@ -237,48 +290,76 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     // until the new file has been written, checked and selected.
     fun relocate(key:String,target:String,saved:Long,active:()->Boolean):String {
         if(!valid(key) || key.startsWith("local-"))return "unsupported"
-        if(target !in volumes || !mounted(key))return "unavailable"
-        val oldVolume=settings.getString(scope+key,"internal")
+        val original=savedEntry(key) ?:return "missing"
+        val folders=documents.selected()
+        val destRoot=volumes[target]
+        val folder=folders[target]
+        if(destRoot==null && folder==null || !mounted(key,original,folders))return "unavailable"
+        val oldVolume=locationId(key,original)
         if(oldVolume==target)return "same"
-        val meta=entry(key) ?:return "missing"
-        if(meta.optLong("saved")!=saved || !active())return "busy"
-        val old=requireNotNull(file(key))
-        val modified=old.lastModified()
-        val bytes=old.length()
-        val destRoot=volumes.getValue(target)
-        check(destRoot.isDirectory || destRoot.mkdirs())
-        destRoot.listFiles().orEmpty().filter {it.name.startsWith("$key.move-")}.forEach {it.delete()}
-        if(destRoot.usableSpace<bytes+32L*1024*1024)return "space"
-        val staged=File.createTempFile("$key.move-",".part",destRoot)
-        val hash=MessageDigest.getInstance("SHA-256")
+        val bytes=storedSize(key,original,folders) ?:return "missing"
+        if(original.optLong("saved")!=saved || !active())return "busy"
+        fun checkpoint(){check(active() && !Thread.currentThread().isInterrupted)}
+        val expected=digest(storedInput(key,original),::checkpoint)
+        var document:String?=null
+        var published=false
+        val staged=destRoot?.let {root->
+            check(root.isDirectory || root.mkdirs())
+            if(root.usableSpace<bytes+32L*1024*1024)return "space"
+            root.listFiles().orEmpty().filter {it.name.startsWith("$key.move-")}.forEach {it.delete()}
+            File.createTempFile("$key.move-",".part",root)
+        }
         try {
-            fun checkpoint(){check(active() && !Thread.currentThread().isInterrupted)}
-            old.inputStream().use {input->staged.outputStream().use {output->
-                val buffer=ByteArray(256*1024)
-                while(true){
-                    checkpoint()
-                    val n=input.read(buffer)
-                    if(n<0)break
-                    output.write(buffer,0,n)
-                    hash.update(buffer,0,n)
-                }
-                output.fd.sync()
-            }}
-            val expected=hash.digest().joinToString(""){"%02x".format(it)}
-            check(staged.length()==bytes && digest(staged.inputStream(),::checkpoint)==expected)
+            if(folder!=null){
+                document=storedInput(key,original).use {documents.store(folder,it,::checkpoint)}
+                verifyDocument(folder,document,bytes,expected,::checkpoint)
+            } else {
+                requireNotNull(staged).outputStream().use {out->storedInput(key,original).use {input->
+                    val buffer=ByteArray(256*1024)
+                    while(true){
+                        checkpoint()
+                        val n=input.read(buffer)
+                        if(n<0)break
+                        out.write(buffer,0,n)
+                    }
+                    out.fd.sync()
+                }}
+                check(staged.length()==bytes && digest(staged.inputStream(),::checkpoint)==expected)
+            }
             synchronized(DownloadService.lock) {
                 checkpoint()
-                check(file(key)==old && old.length()==bytes && old.lastModified()==modified && entry(key)?.optLong("saved")==saved)
-                val moved=File(destRoot,old.name)
-                check(staged.renameTo(moved))
-                if(!settings.edit().putString(scope+key,target).commit()){
-                    settings.edit().putString(scope+key,oldVolume).apply()
-                    moved.delete()
-                    error("无法保存存储卷配置")
-                }
-                return if(old.delete())"moved" else "duplicate"
+                val latest=requireNotNull(savedEntry(key))
+                check(sameCopy(key,original,latest) && latest.optLong("saved")==saved && storedSize(key,latest)==bytes)
+                latest.put("storageVolume",target)
+                val moved=staged?.let {tmp->File(destRoot,content(key,original).name).also {check(tmp.renameTo(it))}}
+                if(document==null)latest.remove("storageDocument") else latest.put("storageDocument",document)
+                try {writeMetadata(key,latest)}catch(e:Exception){moved?.delete();throw e}
+                published=true
+                return if(deleteStored(key,original))"moved" else "duplicate"
             }
-        } finally {staged.delete()}
+        } finally {
+            staged?.delete()
+            if(!published && folder!=null && document!=null)documents.remove(folder,document)
+        }
+    }
+    private fun sameCopy(key:String,a:JSONObject,b:JSONObject)=locationId(key,a)==locationId(key,b) &&
+        a.optString("storageDocument")==b.optString("storageDocument") &&
+        a.optLong("saved")==b.optLong("saved") && a.optBoolean("alternate")==b.optBoolean("alternate")
+    private fun verifyDocument(root:OfflineDocuments.Root,id:String,size:Long,sha:String,checkpoint:()->Unit){
+        check(documents.bytes(root,id)==size)
+        check(digest(documents.open(root,id).apply {
+            try {channel.position(0)}catch(e:Exception){close();throw e}
+        },checkpoint)==sha)
+    }
+    private data class DocumentStage(val root:OfflineDocuments.Root,val id:String)
+    private fun stageDocument(volume:String,prepared:File,checkpoint:()->Unit):DocumentStage? {
+        if(!volume.startsWith("directory-"))return null
+        val root=documents.selected()[volume] ?:throw StorageUnavailable()
+        val sha=digest(prepared.inputStream(),checkpoint)
+        val id=documents.store(root,prepared,checkpoint)
+        try {verifyDocument(root,id,prepared.length(),sha,checkpoint)}
+        catch(e:Exception){documents.remove(root,id);throw e}
+        return DocumentStage(root,id)
     }
     // Keep the active file and its metadata intact until the replacement is complete.
     fun encryptExisting(key:String,active:()->Boolean) {
@@ -292,68 +373,97 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             }
             return
         }
-        val old=requireNotNull(file(key))
+        val stored=requireNotNull(storedSize(key,meta))
         check(active())
         val wasSealed=meta.has("vault")
         val prepared=if(wasSealed)null else {
-            check(old.length()==meta.getLong("bytes"))
-            prepare(key,DownloadPart(old),meta,true){check(active())}
+            check(stored==meta.getLong("bytes"))
+            prepareContent(key,stored,{storedInput(key,meta)},meta){check(active())}
         }
+        var remote:DocumentStage?=null
         var attachmentPack:File?=null
         var published=false
         try {
+            if(prepared!=null)remote=stageDocument(locationId(key,meta),prepared){check(active())}
             attachmentPack=prepareAttachments(key,meta,attachments(key,meta,false).mapValues {DownloadPart(it.value)}){check(active())}
             synchronized(DownloadService.lock){
-                check(active() && file(key)==old)
+                check(active())
                 val latest=requireNotNull(entry(key))
-                check(latest.has("vault")==wasSealed && !latest.has("attachmentVault"))
+                check(sameCopy(key,meta,latest) && latest.has("vault")==wasSealed && !latest.has("attachmentVault"))
                 for(field in listOf("sha256","vault","attachmentVault","attachmentSizes","attachmentHashes"))
                     latest.put(field,meta.opt(field))
-                if(prepared==null)writeMetadata(key,latest) else publish(key,prepared,latest)
+                if(prepared==null)writeMetadata(key,latest) else publish(key,prepared,latest,locationId(key,latest),remote)
                 published=true
                 clearPlainAttachments(key)
                 pruneAttachmentVaults(key,attachmentPack)
             }
         } finally {
             prepared?.delete()
-            if(!published)attachmentPack?.deleteRecursively()
+            if(!published){
+                attachmentPack?.deleteRecursively()
+                remote?.let {documents.remove(it.root,it.id)}
+            }
         }
     }
     private fun prepare(key:String,tmp:DownloadPart,meta:JSONObject,seal:Boolean,progress:()->Unit={}):File {
+        if(seal)return prepareContent(key,tmp.length(),tmp::input,meta,progress)
         val actual=digest(tmp.input(),progress)
         check(!meta.has("sha256") || meta.getString("sha256")==actual)
         meta.put("bytes",tmp.length()).put("sha256",actual)
-        if(!seal)return tmp.file
-        val volume=location(key);require(volume.usableSpace>tmp.length()+32L*1024*1024)
+        return tmp.file
+    }
+    private fun prepareContent(key:String,size:Long,source:()->InputStream,meta:JSONObject,progress:()->Unit):File {
+        val actual=digest(source(),progress)
+        check(!meta.has("sha256") || meta.getString("sha256")==actual)
+        meta.put("bytes",size).put("sha256",actual)
+        val volume=location(key);require(volume.usableSpace>size+32L*1024*1024)
         val sealed=File(volume,"$key.sealed")
         val id=java.util.UUID.randomUUID().toString();meta.put("vault",id)
-        try { OfflineVault.seal(tmp.input(),tmp.length(),sealed,scope+key+id,progress);return sealed }
+        try { OfflineVault.seal(source(),size,sealed,scope+key+id,progress);return sealed }
         catch(e:Exception){sealed.delete();throw e}
     }
     // Switch metadata only after the complete replacement is durable. A failed write leaves the old slot readable.
-    private fun publish(key:String,prepared:File,meta:JSONObject) {
-        val old=content(key);val alternate=old.isFile && old.extension=="data"
-        val dest=File(location(key),if(alternate)"$key.alt" else "$key.data")
+    private fun publish(key:String,prepared:File,meta:JSONObject,volume:String=locationId(key),remote:DocumentStage?=null) {
+        val previous=savedEntry(key)
+        if(remote!=null){
+            if(documents.selected()[volume]?.tree!=remote.root.tree)throw StorageUnavailable()
+            writeMetadata(key,meta.put("storageVolume",volume).put("storageDocument",remote.id).put("alternate",false))
+            previous?.let {deleteStored(key,it)}
+            return
+        }
+        val root=volumes[volume] ?:throw StorageUnavailable()
+        val old=previous?.let {content(key,it)}
+        val alternate=previous?.has("storageDocument")!=true && old?.isFile==true && old.extension=="data"
+        val dest=File(root,if(alternate)"$key.alt" else "$key.data")
         check(prepared.renameTo(dest))
-        try {writeMetadata(key,meta.put("alternate",alternate))}catch(e:Exception){dest.delete();throw e}
-        if(old!=dest)old.delete()
+        meta.remove("storageDocument")
+        try {writeMetadata(key,meta.put("alternate",alternate).put("storageVolume",volume))}
+        catch(e:Exception){dest.delete();throw e}
+        if(old!=dest)previous?.let {deleteStored(key,it)}
     }
     fun list(includeMissing:Boolean=false):JSONArray {
         val result=JSONArray()
+        val folders=documents.selected()
         directory.listFiles()?.filter { it.extension=="json" && valid(it.nameWithoutExtension) }?.forEach {
             runCatching {
                 val key=it.nameWithoutExtension
                 val data=readMetadata(key)
-                val present=content(key,data).isFile
+                val present=storedSize(key,data,folders)!=null
                 if(present || includeMissing)result.put(data.apply{
                     if(has("vault") && isSealed(it))put("sealedMetadata",true)
-                    if(!present)put("integrity",if(mounted(key))"missing" else "unavailable")
+                    if(!present)put("integrity",if(mounted(key,data,folders))"missing" else "unavailable")
                 })
             }
         }
         return result
     }
     fun clear(keepLocal:Boolean=false) = synchronized(DownloadService.lock) {
+        val records=list(includeMissing=true)
+        for(i in 0 until records.length()){
+            val record=records.getJSONObject(i)
+            if(record.has("storageDocument"))deleteStored(record.getString("key"),record)
+        }
+        documents.clear()
         for(dir in volumes.values)if(dir!=directory)dir.deleteRecursively()
         val edit=settings.edit();settings.all.keys.filter{it.startsWith(scope)}.forEach{edit.remove(it)};edit.apply()
         if (!keepLocal) directory.deleteRecursively()
@@ -361,6 +471,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     }
     fun remove(key:String):Unit=synchronized(DownloadService.lock) {
         if (!valid(key)) return
+        savedEntry(key)?.takeIf {it.has("storageDocument")}?.let {deleteStored(key,it)}
         metadata(key).delete()
         for(root in volumes.values) {
             File(root,"$key.data").delete();File(root,"$key.alt").delete()
@@ -470,7 +581,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         } finally {c.disconnect()}
         val target="book-$id"
         val request=JSONObject().put("kind","book").put("id",id).put("title",local.getString("title")).put("format",local.getString("format"))
-        if(file(target)==null || entry(target)?.optJSONObject("record")?.optString("ContentVersion")!=record.getString("ContentVersion"))download(request){_,_->}
+        if(entry(target)?.optJSONObject("record")?.optString("ContentVersion")!=record.getString("ContentVersion"))download(request){_,_->}
         update(target,record)
         val result=requireNotNull(entry(target))
         require(result.getJSONObject("record").getString("ContentVersion")==record.getString("ContentVersion"))
@@ -535,12 +646,13 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             else -> "/api/book/$id/file?preview=1&page=0"
         }
         directory.mkdirs()
-        val volume=synchronized(DownloadService.lock){
-            val chosen=settings.getString(scope+key,null) ?: if(metadata(key).exists() || File(directory,"$key.partial").exists())"internal" else destination
-            val root=volumes[chosen] ?:throw IOException("Storage unavailable")
-            check(root.isDirectory || root.mkdirs())
-            check(settings.edit().putString(scope+key,chosen).commit());root
+        val volumeId=synchronized(DownloadService.lock){
+            val chosen=downloadVolume(key)
+            if(!canDownload(key))throw StorageUnavailable()
+            check(settings.edit().putString(scope+key,chosen).commit());chosen
         }
+        val volume=location(key)
+        check(volume.isDirectory || volume.mkdirs())
         val seal=encrypted || savedEntry(key)?.has("vault")==true
         val plain=File(volume,"$key.partial")
         val secured=File(directory,"$key.partial.vault")
@@ -756,7 +868,9 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         val prepared=prepare(key,tmp,meta,seal){progress(tmp.length(),-1)}
         var attachmentPack:File?=null
         var published=false
+        var remote:DocumentStage?=null
         try {
+            remote=stageDocument(volumeId,prepared){progress(tmp.length(),-1)}
             if(seal)attachmentPack=prepareAttachments(key,meta,stagedAttachments){progress(tmp.length(),-1)}
             progress(tmp.length(),tmp.length())
             val latest=site.json("/api/progress?kind=$kind&id=$id",cookie=cookie)
@@ -765,9 +879,9 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 throw IOException("下载期间源文件已变更，请重新下载")
             }
             synchronized(DownloadService.lock) {
-                check(cookie==site.cookie() && volume==location(key) && seal==(encrypted || savedEntry(key)?.has("vault")==true))
+                check(cookie==site.cookie() && volumeId==locationId(key) && seal==(encrypted || savedEntry(key)?.has("vault")==true))
                 meta.put("record",latest)
-                publish(key,prepared,meta)
+                publish(key,prepared,meta,volumeId,remote)
                 published=true
                 tmp.delete();stamp.delete();checkpoint.delete();validator.delete();extras.deleteRecursively()
                 clearPlainAttachments(key)
@@ -783,9 +897,14 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             }
         } finally {
             if(prepared!=tmp.file)prepared.delete()
-            if(!published)attachmentPack?.deleteRecursively()
+            if(!published){
+                attachmentPack?.deleteRecursively()
+                remote?.let {documents.remove(it.root,it.id)}
+            }
         }
     }
+
+    internal class StorageUnavailable:IOException("存储卷或所选目录不可用")
 
     private fun validTag(tag:String)=tag.length in 3..258 && tag.first()=='"' && tag.last()=='"' &&
         tag.substring(1,tag.length-1).all { it!='"' && it.code in 33..126 }

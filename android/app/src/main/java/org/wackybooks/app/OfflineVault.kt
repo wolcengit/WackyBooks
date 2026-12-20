@@ -52,10 +52,15 @@ internal object OfflineVault {
             }
         }
     }
-    fun stream(file:File,binding:String,size:Long,start:Long):InputStream {
-        require(start in 0..size && file.length()==size+((size+block-1)/block)*overhead)
+    fun stream(file:File,binding:String,size:Long,start:Long)=stream(file.inputStream(),file.length(),binding,size,start)
+    fun stream(input:FileInputStream,stored:Long,binding:String,size:Long,start:Long):InputStream {
+        if(start !in 0..size || stored!=size+((size+block-1)/block)*overhead){
+            input.close()
+            throw IllegalArgumentException("离线文件长度无效")
+        }
         return object:InputStream(){
-            private val input=RandomAccessFile(file,"r")
+            private val channel=input.channel
+            private val dataInput=DataInputStream(input)
             private var pos=start
             private var data=ByteArray(0)
             private var base=-1L
@@ -65,9 +70,9 @@ internal object OfflineVault {
                 if(pos>=size)return -1
                 val at=pos/block*block
                 if(base!=at){
-                    input.seek(at+at/block*overhead)
+                    channel.position(at+at/block*overhead)
                     val encrypted=ByteArray(minOf(size-at,block.toLong()).toInt()+overhead)
-                    input.readFully(encrypted)
+                    dataInput.readFully(encrypted)
                     data=decrypt("$binding:$size:$at",encrypted);base=at
                 }
                 val from=(pos-base).toInt();val n=minOf(len,data.size-from)

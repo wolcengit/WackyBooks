@@ -324,7 +324,7 @@ class PlaybackService : MediaSessionService() {
                           .getJSONArray("items").optJSONObject(0) else null
                 if(next==null)return@runCatching
                 val id=next.getLong("ID");val format=next.getString("Format")
-                if(track!==t || shelf.file("track-$id")!=null || !getSharedPreferences("downloads",0).getBoolean(shelf.scope+"prefetch",false))return@execute
+                if(track!==t || shelf.entry("track-$id")!=null || !getSharedPreferences("downloads",0).getBoolean(shelf.scope+"prefetch",false))return@execute
                 val item=JSONObject().put("id",id).put("kind","track").put("format",format).put("title",next.optString("Title"))
                     .put("artist",next.optString("Artist")).put("album",next.optString("Album")).put("order",t.index+1)
                     .put("cue",next.optBoolean("Cue")).put("convert",format !in listOf("mp3","mp4","m4a","aac","wav","flac","ogg","opus"))
@@ -333,15 +333,14 @@ class PlaybackService : MediaSessionService() {
         }
         val key="track-"+t.id
         val cached=if(forced==null && (t.queue!=null || quality=="auto")) shelf.entry(key) else null
-        val file=if(cached?.optJSONObject("record")?.optString("ContentVersion")==t.record.optString("ContentVersion")) shelf.file(key) else null
-        t.local=file!=null
-        if(file!=null) {
+        t.local=cached?.optJSONObject("record")?.optString("ContentVersion")==t.record.optString("ContentVersion")
+        if(t.local) {
             t.output="direct";t.offset=0.0
             val metadata=MediaMetadata.Builder().setTitle(t.item.optString("Title")).setArtist(t.item.optString("Artist")).setAlbumTitle(t.item.optString("Album"))
             runCatching {shelf.openAttachment(key,"cover",1024*1024)?.use {
                 metadata.setArtworkData(it.readBytes(),MediaMetadata.PICTURE_TYPE_FRONT_COVER)
             }}
-            val media=MediaItem.Builder().setMediaId(t.id.toString()).setUri(android.net.Uri.fromFile(file)).setMediaMetadata(metadata.build()).build()
+            val media=MediaItem.Builder().setMediaId(t.id.toString()).setUri(ShelfSource.uri(key)).setMediaMetadata(metadata.build()).build()
             player.setMediaSource(ShelfSource.factory(shelf,key).createMediaSource(media),(seconds*1000).toLong());player.prepare();player.playWhenReady=autoplay && t.conflict==null && !stalePending(t)
             nextSave=SystemClock.elapsedRealtime()+5000;changing=false;publish();return
         }

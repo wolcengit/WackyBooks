@@ -30,7 +30,7 @@ class DownloadService : Service() {
             shelf.remove(key)
             shelf.entry(key)==null
         }
-        private val ready=setOf("queued","wifi","waiting","running")
+        private val ready=setOf("queued","wifi","waiting","storage","running")
         private fun jobs(c:Context)=c.getSharedPreferences("downloads",0)
         internal fun active(c:Context,site:Site,reader:String):Boolean {
             val p=c.getSharedPreferences("sites",0)
@@ -51,7 +51,12 @@ class DownloadService : Service() {
         fun state(c:Context,shelf:OfflineShelf):JSONObject {
             val tasks=JSONArray()
             for((_,job) in records(c,shelf)) tasks.put(job)
-            return JSONObject().put("type","downloads").put("destination",shelf.destination).put("volumes",shelf.destinations()).put("tasks",tasks).put("used",shelf.bytes()).put("free",shelf.remaining())
+            val volumes=shelf.destinations()
+            val chosen=(0 until volumes.length()).firstNotNullOfOrNull { i->
+                volumes.getJSONObject(i).takeIf {it.getString("id")==shelf.destination}
+            }
+            return JSONObject().put("type","downloads").put("destination",shelf.destination).put("volumes",volumes).put("tasks",tasks).put("used",shelf.bytes())
+                .put("free",chosen?.opt("free")).put("directoryPicker",true).put("destinationAvailable",chosen!=null)
                 .put("parallel",jobs(c).getInt("parallel",1)).put("rate",jobs(c).getInt("rate",0))
                 .put("encrypted",shelf.encrypted).put("attachmentEncryption",true).put("stagingEncryption",true).put("prefetch",jobs(c).getBoolean(shelf.scope+"prefetch",false))
                 .put("updateFiles",jobs(c).getBoolean(shelf.scope+"updateFiles",false))
@@ -86,7 +91,7 @@ class DownloadService : Service() {
                         val j=items.getJSONObject(i);val key=j.optString("kind")+"-"+j.optLong("id")
                         if(!key.matches(Regex("(book|track)-[1-9][0-9]*"))) continue
                         val name=shelf.scope+key
-                        if(store.contains(name) || j.optBoolean("automatic") && shelf.file(key)!=null) continue
+                        if(store.contains(name) || j.optBoolean("automatic") && shelf.entry(key)!=null) continue
                         j.put("created",System.currentTimeMillis()+i).put("state","queued").put("key",key).put("done",0).put("size",-1).put("speed",0)
                         edit.putString(name,j.toString())
                     }
@@ -132,7 +137,13 @@ class DownloadService : Service() {
                         for((key,j) in tasks) store.edit().putString(key,j.put("state","wifi").toString()).apply()
                         return
                     }
-                    val next=tasks.firstOrNull { it.second.optLong("after")<=System.currentTimeMillis() } ?: return
+                    val next=tasks.firstOrNull { (key,j)->
+                        if(!shelf.canDownload(j.getString("key"))){
+                            if (j.optString("state")!="storage")store.edit().putString(key,j.put("state","storage")
+                                .put("error","请重新连接存储卷或重新授权原目录。").toString()).apply()
+                            false
+                        } else j.optString("state")=="storage" || j.optLong("after")<=System.currentTimeMillis()
+                    } ?: return
                     running.add(next.first)
                     store.edit().putString(next.first,next.second.put("state","running").toString()).apply();next
                 }
@@ -162,6 +173,7 @@ class DownloadService : Service() {
                         if(current()) {
                             val attempts=j.optInt("attempt")
                             val state=when {
+                                e is OfflineShelf.StorageUnavailable || !shelf.canDownload(j.getString("key")) -> "storage"
                                 !allowed(c) -> "wifi"
                                 e is InterruptedException || Thread.currentThread().isInterrupted -> "queued"
                                 attempts<5 && (e is java.io.IOException || e is ResponseError && (e.status>=500 || e.status==429)) -> {
@@ -169,7 +181,7 @@ class DownloadService : Service() {
                                 }
                                 else -> "failed"
                             }
-                            val error=when(e){is ResponseError->"服务器返回 "+e.status;is java.io.IOException->"网络或文件读写失败";else->"请检查剩余空间、文件版本和转码支持"}
+                            val error=if(state=="storage")"请重新连接存储卷或重新授权原目录。" else when(e){is ResponseError->"服务器返回 "+e.status;is java.io.IOException->"网络或文件读写失败";else->"请检查剩余空间、文件版本和转码支持"}
                             store.edit().putString(key,j.put("state",state).put("error",error).toString()).apply()
                             if(e is InterruptedException)Thread.currentThread().interrupt()
                         }

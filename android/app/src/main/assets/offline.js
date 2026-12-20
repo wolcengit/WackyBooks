@@ -342,7 +342,7 @@ function moveFiles(items,volumes){
   if(storageMove || !items.length || volumes.length<2)return;
   const destination=node('select');
   destination.setAttribute('aria-label','目标存储卷');
-  destination.replaceChildren(...volumes.map(v=>new Option(v.label+' · 可用 '+size(v.free),v.id)));
+  destination.replaceChildren(...volumes.map(v=>new Option(v.label+(v.free==null?'':' · 可用 '+size(v.free)),v.id)));
   destination.value=volumes.find(v=>items.some(e=>e.volume!==v.id))?.id||volumes[0].id;
   panel('迁移所选文件',node('p','迁移主文件会先校验新副本，原有进度和附件保留。请在当前页面等待操作完成。'),destination,
     button('开始迁移',()=>{
@@ -420,7 +420,7 @@ function render(result) {
     const capLabel=node('label','容量目标（MB，0 为不限）');capLabel.append(cap);
     const days=select({0:'不限时间',1:'1 天',7:'7 天',30:'30 天'},policy.days,x=>policy.days=+x);
     const volumes=node('ul');
-    for(const v of result.volumes||[])volumes.append(node('li',`${v.label} · 已用 ${size(v.used)} · 可用 ${size(v.free)}`));
+    for(const v of result.volumes||[])volumes.append(node('li',`${v.label} · 已用 ${size(v.used)}${v.free==null?'':' · 可用 '+size(v.free)}`));
     const clear=button(`清理 ${Math.min(candidates.length,500)} 个已完成副本`,()=>{
       if(!confirm('清理可重新下载的已完成副本？'))return;
       dialog.close();cleanStorage(candidates);

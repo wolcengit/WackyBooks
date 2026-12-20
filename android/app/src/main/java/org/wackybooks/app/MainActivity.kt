@@ -60,6 +60,7 @@ class MainActivity : Activity() {
     private var fileCallback:ValueCallback<Array<Uri>>?=null
     private var download: Triple<Site, Uri, String?>? = null
     private var archive:OfflineShelf?=null
+    private var directoryTarget:Pair<Site,String>?=null
     private var request = 0
     private var oidcPending:MobileLoginState.Pending?=null
     private var oidcRedeeming:String?=null
@@ -615,6 +616,10 @@ class MainActivity : Activity() {
                     "saveOffline","downloads" -> {
                         val reader=prefs.getString("reader",null) ?: return@addWebMessageListener
                         if(data.optString("type")=="saveOffline") data.put("action","enqueue").put("items",org.json.JSONArray().put(JSONObject(data.toString())))
+                        if(data.optString("action")=="pickDirectory"){
+                            pickDownloadDirectory(target,reader)
+                            return@addWebMessageListener
+                        }
                         if(data.optString("action")=="enqueue") {
                             if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED && !prefs.getBoolean("asked",false)) {
                                 prefs.edit().putBoolean("asked",true).apply();requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),43)
@@ -1095,9 +1100,37 @@ class MainActivity : Activity() {
     private fun external(uri: Uri) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW,uri)) }.onFailure { toast("无法打开外部浏览器") }
     }
+    @Suppress("DEPRECATION")
+    internal fun pickDownloadDirectory(target:Site,reader:String,initial:Uri?=null) {
+        val flags=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        directoryTarget=target to reader
+        val intent=Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(flags)
+        if(initial!=null)intent.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,initial)
+        runCatching {startActivityForResult(intent,56)}
+            .onFailure {directoryTarget=null;toast("系统文件管理器不可用")}
+    }
     @Deprecated("Android document picker")
     override fun onActivityResult(code: Int,result: Int,data: Intent?) {
         super.onActivityResult(code,result,data)
+        if(code==56){
+            val (target,reader)=directoryTarget ?:return
+            directoryTarget=null
+            val uri=data?.data?.takeIf {result==RESULT_OK && it.scheme=="content"} ?:return
+            worker.execute {
+                fun active()=DownloadService.active(this,target,reader)
+                if(!active())return@execute
+                val saved=runCatching {
+                    val flags=data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    contentResolver.takePersistableUriPermission(uri,flags)
+                    check(active())
+                    OfflineShelf(this,target,reader).selectDirectory(uri)
+                }.isSuccess
+                if(saved)DownloadService.schedule(this,1000)
+                runOnUiThread {if(!isDestroyed && active())toast(if(saved)"已选择下载目录" else "无法授权此目录，请选择可读写的本机目录")}
+            }
+            return
+        }
         if(code==55){
             val (target,reader)=importTarget ?: return
             importTarget=null
