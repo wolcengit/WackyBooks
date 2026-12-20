@@ -159,13 +159,27 @@ export function readAloud(text,send,rate=1) {
 
 // Use the same text colors, margins and touch zones in both reader shells.
 export const paperThemes = {auto:'跟随界面',warm:'暖纸',green:'浅绿',night:'深夜',custom:'自定义'};
-export const touchModes = {swipe:'滑动翻页',edges:'点击两侧翻页',reverse:'点击两侧反向翻页',none:'关闭附加手势'};
+export const touchModes = {swipe:'滑动翻页',edges:'点击两侧翻页',reverse:'点击两侧反向翻页',custom:'自定义点击区',none:'关闭附加手势'};
 export function paperStyle(selector,theme,margin){
   const color=(k,fallback)=>{const v=localStorage.getItem(k);return /^#[0-9a-f]{6}$/i.test(v)?v:fallback;};
   const palette={custom:[color('wb-bg','#f5ebd5'),color('wb-ink','#372c20')],warm:['#f5ebd5','#372c20'],green:['#e2efdf','#253e2d'],night:['#17221f','#d3dfd5']}[theme];
   const space=[8,16,24,32].includes(+margin)?'padding-inline:'+Number(margin)+'px!important;':'';
   const colors=Array.isArray(palette)?'background:'+palette[0]+'!important;color:'+palette[1]+'!important;':'';
   return colors||space?selector+'{'+colors+space+'}':'';
+}
+export const touchEdgeSizes={10:'两侧各 10%',15:'两侧各 15%',20:'两侧各 20%',25:'两侧各 25%',30:'两侧各 30%',35:'两侧各 35%'};
+export const touchEdgeActions={previous:'上一页',next:'下一页',none:'不操作'};
+export function touchEdgeSetting(side){
+  if(side==='size'){
+    const size=localStorage.getItem('wb-turn-size');
+    return Object.hasOwn(touchEdgeSizes,size)?size:'25';
+  }
+  const value=localStorage.getItem('wb-turn-'+side);
+  return Object.hasOwn(touchEdgeActions,value)?value:side==='left'?'previous':'next';
+}
+export function saveTouchEdge(side,value){
+  const options=side==='size'?touchEdgeSizes:touchEdgeActions;
+  if(['size','left','right'].includes(side)&&Object.hasOwn(options,value))localStorage.setItem('wb-turn-'+side,value);
 }
 export function touchPaging(root,signal,turn,swipe=true){
   const doc=root.ownerDocument || root,options={passive:true,signal};let start;
@@ -176,13 +190,21 @@ export function touchPaging(root,signal,turn,swipe=true){
   root.addEventListener('touchend',e=>{
     const first=start;start=null;
     if(!first||e.touches.length||doc.getSelection()?.toString())return;
-    const end=e.changedTouches[0],dx=end.clientX-first.clientX,dy=end.clientY-first.clientY;
+    const end=Array.from(e.changedTouches).find(t=>t.identifier===first.identifier);if(!end)return;
+    const dx=end.clientX-first.clientX,dy=end.clientY-first.clientY;
     const mode=localStorage.getItem('wb-turn')||'swipe';
     if(mode==='swipe'&&swipe&&Math.abs(dx)>72&&Math.abs(dy)<35)turn(dx<0);
-    if(!['edges','reverse'].includes(mode)||Math.hypot(dx,dy)>12)return;
+    if(!['edges','reverse','custom'].includes(mode)||Math.hypot(dx,dy)>12)return;
     const box=root.nodeType===9?{left:0,width:doc.defaultView.innerWidth}:root.getBoundingClientRect();
+    if(box.width<=0)return;
     const ratio=(end.clientX-box.left)/box.width;
-    if(ratio<.25||ratio>.75)turn((ratio>.75)!==(mode==='reverse'));
+    if(ratio<0||ratio>1)return;
+    const size=Number(touchEdgeSetting('size'))/100;
+    const side=ratio<size?'left':ratio>1-size?'right':'';
+    if(!side)return;
+    const action=mode==='custom'?touchEdgeSetting(side):
+      (side==='right')!==(mode==='reverse')?'next':'previous';
+    if(action!=='none')turn(action==='next');
   },options);
 }
 

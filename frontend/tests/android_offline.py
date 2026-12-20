@@ -90,7 +90,7 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     assert page.evaluate("sent.filter(x=>x.action==='readingBrightness').at(-1)?.value") == 0.62
     page.get_by_role('button',name='跟随系统').click()
     assert page.evaluate("sent.filter(x=>x.action==='readingBrightness').at(-1)?.value") == -1
-    page.locator('dialog select').filter(has_text='自定义').select_option('custom')
+    page.get_by_label('阅读主题').select_option('custom')
     assert page.locator('dialog input[type=color]').first.is_visible()
     font=Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
     if font.exists():
@@ -108,8 +108,28 @@ with sync_playwright() as p, p.chromium.launch() as browser:
             spoken(page,'Part one')
             page.evaluate("OfflineHost.onmessage({data:JSON.stringify({action:'speechDone',token:sent.find(m=>m.text==='Part one').token,ok:true})})")
             spoken(page,'Part two')
-        elif name not in ('csv','docx'):
-            page.locator('#next').click()
+        elif name=='chm':
+            page.get_by_role('button',name='设置',exact=True).click()
+            page.get_by_label('翻页手势').select_option('custom')
+            page.get_by_label('点击区宽度').select_option('20')
+            page.get_by_label('左侧动作').select_option('next')
+            page.get_by_label('右侧动作').select_option('none')
+            page.get_by_role('button',name='关闭',exact=True).click()
+            chapter=page.locator('main .article')
+            chapter.get_by_text('chapter one',exact=True).wait_for()
+            chapter.evaluate("""el=>{
+              window.tapChapter=(ratio,dy=0)=>{
+                const target=el.querySelector('p'),box=el.parentElement.getBoundingClientRect();
+                const at={identifier:1,target,clientX:box.left+box.width*ratio,clientY:box.top+20};
+                const start=new Touch(at),end=new Touch({...at,clientY:at.clientY+dy});
+                target.dispatchEvent(new TouchEvent('touchstart',{bubbles:true,touches:[start]}));
+                target.dispatchEvent(new TouchEvent('touchend',{bubbles:true,changedTouches:[end]}));
+              };
+              tapChapter(.95);tapChapter(.5);tapChapter(.08,60);
+            }""")
+            assert chapter.get_by_text('chapter one',exact=True).is_visible()
+            page.evaluate("tapChapter(.17)")
+            print('PASS custom touch zones, disabled edge, center and vertical drag')
         page.get_by_text(content,exact=True).first.wait_for()
     assert page.evaluate("JSON.parse(localStorage.getItem('wackybooks:progress:'+'a'.repeat(32)+':offline-book-3')).data.Position") == 1
     page.locator('#back').click()

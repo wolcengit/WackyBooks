@@ -476,6 +476,22 @@ def exercise(browser, base, directory):
         .PDFViewerApplication?.pdfViewer?.currentScaleValue==='page-fit'""")
     assert pc.locator('.pdf-reader-frame').evaluate("el=>getComputedStyle(el).filter")=='brightness(0.55)'
 
+    pdf_frame=pc.frames[1]
+    pc.get_by_role('button',name='书签、笔记与阅读设置').click()
+    pc.get_by_label('翻页手势').select_option('custom')
+    pc.get_by_label('点击区宽度').select_option('30')
+    pc.get_by_label('左侧动作').select_option('previous')
+    pc.locator('.marks header button').click()
+    pdf_frame.evaluate("PDFViewerApplication.page=8")
+    pdf_frame.locator('#viewerContainer').evaluate("""el=>{
+      const r=el.getBoundingClientRect();
+      const point=new Touch({identifier:1,target:el,clientX:r.left+r.width*.27,clientY:r.top+30});
+      el.dispatchEvent(new TouchEvent('touchstart',{bubbles:true,touches:[point]}));
+      el.dispatchEvent(new TouchEvent('touchend',{bubbles:true,changedTouches:[point]}));
+    }""")
+    pdf_frame.wait_for_function("() => PDFViewerApplication.page===7")
+    print('PASS configurable click zones in the PDF reader')
+
     # Exercise the real all-book screen and a second signed-in browser.
     url=base+f"/api/annotations?id={ids['pdf']}"
     version=progress("pdf")["ContentVersion"]

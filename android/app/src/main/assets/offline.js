@@ -1,4 +1,4 @@
-import { sectionProgress, fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange, annotationSelection, chapterTextLayers, highlightColors, paintHighlights, pdfTextLayers, watchPDFLayers, pdfDisplayMode, pdfDisplayModes, restorePDFDisplay, setPDFDisplay, searchSections, searchPDF, notesText, saveText, readAloud } from './readingTools.js';
+import { sectionProgress, fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, touchEdgeSizes, touchEdgeActions, touchEdgeSetting, saveTouchEdge, paperStyle, touchPaging, textRange, annotationSelection, chapterTextLayers, highlightColors, paintHighlights, pdfTextLayers, watchPDFLayers, pdfDisplayMode, pdfDisplayModes, restorePDFDisplay, setPDFDisplay, searchSections, searchPDF, notesText, saveText, readAloud } from './readingTools.js';
 import { zoomText } from './readerZoom.js';
 const host = window.OfflineHost;
 const send = (action, data={}) => host.postMessage(JSON.stringify({action,...data}));
@@ -715,9 +715,26 @@ async function show(e,override) {
       const font=select({'':'默认字体',serif:'衬线','sans-serif':'无衬线',monospace:'等宽',...(custom?{WBLocal:custom}:{})},localStorage.getItem('wb-font')||'',v=>{localStorage.setItem('wb-font',v);decorate();});
       const line=select({0:'默认行距',1.4:'1.4 倍',1.7:'1.7 倍',2:'2 倍',2.4:'2.4 倍'},read('wb-line',0),v=>{write('wb-line',+v);decorate();});
       const paper=select(paperThemes,localStorage.getItem('wb-paper')||'auto',v=>{localStorage.setItem('wb-paper',v);colors.hidden=v!=='custom';decorate();});
+      paper.setAttribute('aria-label','阅读主题');
       const margin=select({0:'默认边距',8:'8 px',16:'16 px',24:'24 px',32:'32 px'},read('wb-margin',0),v=>{write('wb-margin',+v);decorate();});
-      const gesture=select(touchModes,localStorage.getItem('wb-turn')||'swipe',v=>localStorage.setItem('wb-turn',v));
-      panel('阅读设置',brightnessLabel,system,...(format==='pdf'?[pdfLayout]:[font,picker,button('导入字体',()=>picker.click()),...(custom?[button('移除字体',async()=>{await forgetFont();options();decorate();})]:[]),line,paper,colors,margin,gesture]),node('p','朗读与自动翻阅速度'),speed,button('朗读',()=>{
+      const touchOptions=node('div');
+      const gesture=select(touchModes,localStorage.getItem('wb-turn')||'swipe',v=>{
+        localStorage.setItem('wb-turn',v);drawTouch(v);
+      });
+      gesture.setAttribute('aria-label','翻页手势');
+      function drawTouch(mode){
+        touchOptions.replaceChildren();
+        if(['edges','reverse','custom'].includes(mode)){
+          const width=select(touchEdgeSizes,touchEdgeSetting('size'),v=>saveTouchEdge('size',v));
+          width.setAttribute('aria-label','点击区宽度');touchOptions.append(width);
+        }
+        if(mode==='custom')for(const [side,label] of [['left','左侧动作'],['right','右侧动作']]){
+          const action=select(touchEdgeActions,touchEdgeSetting(side),v=>saveTouchEdge(side,v));
+          action.setAttribute('aria-label',label);touchOptions.append(action);
+        }
+      }
+      drawTouch(gesture.value);
+      panel('阅读设置',brightnessLabel,system,...(format==='pdf'?[pdfLayout]:[font,picker,button('导入字体',()=>picker.click()),...(custom?[button('移除字体',async()=>{await forgetFont();options();decorate();})]:[]),line,paper,colors,margin]),gesture,touchOptions,node('p','朗读与自动翻阅速度'),speed,button('朗读',()=>{
         const text=root()?.innerText;if(!text)return alert('当前内容没有可朗读的文字');audio('pause');stopNarration(send);readAloud(text,send,+speed.value);dialog.close();
       }),...(sections()?[button('从本章连续朗读',()=>{
         const source=sections(),start=format==='txt'&&source.frame?0:here.Position;
@@ -754,7 +771,11 @@ async function show(e,override) {
     const decorateSoon=()=>{clearTimeout(decorationTimer);decorationTimer=setTimeout(decorate,120);};
     refreshOpenHighlights=refreshHighlights=decorateSoon;
     const signal=wake.signal;
-    if(format==='pdf')watchPDFLayers(main,decorateSoon,signal);
+    if(format==='pdf')watchPDFLayers(main,()=>{
+      const reader=main.querySelector('iframe')?.contentDocument?.querySelector('#viewerContainer');
+      if(reader&&!gestureDocs.has(reader)){gestureDocs.add(reader);touchPaging(reader,signal,turn,false);}
+      decorateSoon();
+    },signal);
     main.addEventListener('load',decorateSoon,{capture:true,signal});dialog.addEventListener('close',decorateSoon,{signal});
     const observer=new MutationObserver(decorateSoon);
     observer.observe(main,{childList:true,subtree:true});

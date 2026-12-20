@@ -1,5 +1,5 @@
 <script setup>
-import { fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange,annotationSelection,chapterTextLayers,highlightColors,highlightPalette,paintHighlights,pdfTextLayers,watchPDFLayers,readerBrightness,readerBrightnessKey,pdfDisplayMode,pdfDisplayModes,setPDFDisplay,searchSections,searchPDF,notesText,saveText,readAloud } from '../lib/readingTools.js';
+import { fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, touchEdgeSizes, touchEdgeActions, touchEdgeSetting, saveTouchEdge, paperStyle, touchPaging, textRange,annotationSelection,chapterTextLayers,highlightColors,highlightPalette,paintHighlights,pdfTextLayers,watchPDFLayers,readerBrightness,readerBrightnessKey,pdfDisplayMode,pdfDisplayModes,setPDFDisplay,searchSections,searchPDF,notesText,saveText,readAloud } from '../lib/readingTools.js';
 import { clock } from '../composables/useAudio.js';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Bookmark, Share2 } from '@lucide/vue';
@@ -50,15 +50,18 @@ function changePDFDisplay(value){
 watch(nativeBrightness,applyBrightness);
 const gestures = new AbortController();
 const installed = new WeakSet();
+const touchSize=ref(touchEdgeSetting('size')),touchLeft=ref(touchEdgeSetting('left')),touchRight=ref(touchEdgeSetting('right'));
+watch([touchSize,touchLeft,touchRight],([size,left,right])=>{saveTouchEdge('size',size);saveTouchEdge('left',left);saveTouchEdge('right',right);});
 const paper=ref(localStorage.getItem('wb-paper')||'auto'),margin=ref(Number(localStorage.getItem('wb-margin'))||0),gesture=ref(localStorage.getItem('wb-turn')||'swipe');
 watch([paper,margin,gesture],()=>{
   localStorage.setItem('wb-paper',paper.value);localStorage.setItem('wb-margin',margin.value);localStorage.setItem('wb-turn',gesture.value);decorate();
 });
 function gesturesFor(doc) {
-  const root=doc===document?doc.querySelector('.reader'):doc;
-  if (!root || installed.has(root) || !reading || item.Format==='pdf')return;
+  const pdf=item.Format==='pdf';
+  const root=pdf?doc.querySelector('#viewerContainer'):doc===document?doc.querySelector('.reader'):doc;
+  if (!root || installed.has(root) || !reading)return;
   installed.add(root);
-  touchPaging(root,gestures.signal,turn,!reader.paginatedBook.value && (!!client.capabilities || localStorage.getItem('wb-turn')==='swipe'));
+  touchPaging(root,gestures.signal,turn,!pdf && !reader.paginatedBook.value && (!!client.capabilities || localStorage.getItem('wb-turn')==='swipe'));
 }
 function annotationLayers(mark) {
   if(!mark)return [];
@@ -70,8 +73,9 @@ function annotationLayers(mark) {
 }
 function decorate() {
   const mark=reader.mark();
-  if(item.Format!=='pdf')for(const doc of documents()) {
+  for(const doc of documents()) {
     gesturesFor(doc);
+    if(item.Format==='pdf')continue;
     const root=doc===document?doc.querySelector('.markdown-reader,.config-reader'):doc.body;
     if(!root||!doc.head)continue;
     let style=doc.getElementById('wb-reading-style');
@@ -283,7 +287,17 @@ listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.er
       <select v-model="paper" aria-label="阅读主题"><option v-for="(name,key) in paperThemes" :value="key" :key="key">{{ name }}</option></select>
       <template v-if="paper==='custom'"><label>背景 <input type="color" v-model="background"></label><label>文字 <input type="color" v-model="ink"></label></template>
       <select v-model.number="margin" aria-label="左右边距"><option :value="0">默认边距</option><option v-for="v in [8,16,24,32]" :key="v" :value="v">{{ v }} px</option></select>
+
+    </section>
+    <section class="wrap">
       <select v-model="gesture" aria-label="翻页手势"><option v-for="(name,key) in touchModes" :value="key" :key="key">{{ name }}</option></select>
+      <select v-if="['edges','reverse','custom'].includes(gesture)" v-model="touchSize" aria-label="点击区宽度">
+        <option v-for="(label,key) in touchEdgeSizes" :value="key" :key="key">{{ label }}</option>
+      </select>
+      <template v-if="gesture==='custom'">
+        <label>左侧动作 <select v-model="touchLeft"><option v-for="(label,key) in touchEdgeActions" :value="key" :key="key">{{ label }}</option></select></label>
+        <label>右侧动作 <select v-model="touchRight"><option v-for="(label,key) in touchEdgeActions" :value="key" :key="key">{{ label }}</option></select></label>
+      </template>
     </section>
     <textarea v-model="quote" placeholder="选中文字后打开，或输入摘录" maxlength="1000" />
     <textarea v-model="note" placeholder="写下想法，留空可保存为书签" maxlength="2500" />
