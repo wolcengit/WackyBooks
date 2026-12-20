@@ -100,7 +100,7 @@ class PlaybackService : MediaSessionService() {
             return ticket
         }
     }
-    private val pendingStore by lazy { getSharedPreferences("pending-audio", MODE_PRIVATE) }
+    private val pendingStore by lazy { PendingAudio(this) }
     private val handler=Handler(Looper.getMainLooper())
     private val io=Executors.newSingleThreadExecutor()
     private lateinit var player: ExoPlayer
@@ -279,7 +279,7 @@ class PlaybackService : MediaSessionService() {
         val item=JSONObject().put("ID",id).put("Kind","music").put("Title",meta.optString("title"))
             .put("Artist",meta.optString("artist")).put("Album",meta.optString("album")).put("Format",meta.optString("format"))
         val t=Track(shelf.site,item,"",index,ids.size,shelf.reader,shelf.site.cookie().orEmpty(),meta.getJSONObject("record"),ids)
-        val entry=pendingStore.getString(t.storageKey,null)?.let { JSONObject(it) }
+        val entry=pendingStore.get(t.storageKey)?.let { JSONObject(it) }
         val pending=entry?.optJSONObject("data")
         t.conflict=entry?.optJSONObject("conflict")
         t.pending=pending
@@ -417,14 +417,14 @@ class PlaybackService : MediaSessionService() {
                     if (p.has("current")) {
                         val remote=p.getJSONObject("current")
                         t.conflict=remote
-                        val saved=pendingStore.getString(t.storageKey,null)?.let(::JSONObject)
+                        val saved=pendingStore.get(t.storageKey)?.let(::JSONObject)
                         if(saved!=null && saved.optJSONObject("data")?.optString("MutationID")==body.optString("MutationID")){
-                            pendingStore.edit().putString(t.storageKey,saved.put("conflict",remote).toString()).apply()
+                            pendingStore.set(t.storageKey,saved.put("conflict",remote).toString())
                         }
                         handler.post { if (track===t) { player.pause(); publish() } }
                         return false
                     }
-                    pendingStore.edit().remove(t.storageKey).apply()
+                    pendingStore.remove(t.storageKey)
                     t.record=p
                     runCatching { OfflineShelf(applicationContext,t.site,t.reader).update("track-"+t.id,p) }
                     t.pending=null
@@ -439,7 +439,7 @@ class PlaybackService : MediaSessionService() {
                 if(prefs.getString("reader",null)!=t.reader || prefs.getString("origin",null)!=t.site.origin) return@execute
                 val entry=JSONObject().put("id",t.id).put("kind","track").put("title",t.item.optString("Title")).put("data",body)
                 if(previous!=null && previous!==body) entry.put("parent",previous.getString("MutationID"))
-                pendingStore.edit().putString(t.storageKey,entry.toString()).commit()
+                pendingStore.set(t.storageKey,entry.toString(),durable=true)
                 // Offline writes stay queued until this reader can obtain a playback ticket.
                 if (t.queue != null && t.site.cookie() == null) return@execute
                 if(previous!=null && previous!==body) {
@@ -536,7 +536,7 @@ class PlaybackService : MediaSessionService() {
                 save(); ready=false; track=null; interrupted=null; generation++; player.stop();LibraryWidget.refresh(this)
                 finishWrites {
                     if(!ownsPending(t.site,t.reader,t.id)) {
-                        val pending=pendingStore.getString(t.storageKey,null)
+                        val pending=pendingStore.get(t.storageKey)
                         if(pending!=null)observer?.invoke(t.site.origin,JSONObject(pending).put("type","pendingAudio").toString())
                         observer?.invoke(t.site.origin,JSONObject().put("type","audioClosed").put("reader",t.reader).put("id",t.id).toString())
                     }
@@ -591,7 +591,7 @@ class PlaybackService : MediaSessionService() {
                 val changed=versionConflict(t)
                 if(changed && (keep || t.queue!=null))return
                 t.record=remote; t.pending=null; t.conflict=null; t.lastPosition=-1.0
-                pendingStore.edit().remove(t.storageKey).apply()
+                pendingStore.remove(t.storageKey)
                 if (keep) save() else {
                     io.execute { runCatching { OfflineShelf(applicationContext,t.site,t.reader).update("track-"+t.id,remote) } }
                     load(t,resumeAt(t),false)

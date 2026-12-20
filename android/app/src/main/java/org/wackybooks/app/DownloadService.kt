@@ -53,7 +53,7 @@ class DownloadService : Service() {
             for((_,job) in records(c,shelf)) tasks.put(job)
             return JSONObject().put("type","downloads").put("destination",shelf.destination).put("volumes",shelf.destinations()).put("tasks",tasks).put("used",shelf.bytes()).put("free",shelf.remaining())
                 .put("parallel",jobs(c).getInt("parallel",1)).put("rate",jobs(c).getInt("rate",0))
-                .put("encrypted",shelf.encrypted).put("attachmentEncryption",true).put("prefetch",jobs(c).getBoolean(shelf.scope+"prefetch",false))
+                .put("encrypted",shelf.encrypted).put("attachmentEncryption",true).put("stagingEncryption",true).put("prefetch",jobs(c).getBoolean(shelf.scope+"prefetch",false))
                 .put("updateFiles",jobs(c).getBoolean(shelf.scope+"updateFiles",false))
                 .put("wifi",jobs(c).getBoolean("wifi",false)).put("count",shelf.list().length())
         }

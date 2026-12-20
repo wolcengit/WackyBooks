@@ -26,7 +26,7 @@ import java.util.concurrent.Executors
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("sites", MODE_PRIVATE) }
-    private val pendingAudio by lazy { getSharedPreferences("pending-audio", MODE_PRIVATE) }
+    private val pendingAudio by lazy { PendingAudio(this) }
     private val worker = Executors.newCachedThreadPool()
     private lateinit var root: FrameLayout
     @Volatile private var web: WebView? = null
@@ -486,8 +486,7 @@ class MainActivity : Activity() {
                             recover()
                             if(checked!=target.origin) {checked=target.origin;updater.check(target,false)}
                             val prefix = "${target.origin}|$key|"
-                            for ((name, raw) in pendingAudio.all) {
-                                if (!name.startsWith(prefix) || raw !is String) continue
+                            for ((_,raw) in pendingAudio.entries(prefix)) {
                                 val entry = runCatching { JSONObject(raw) }.getOrNull() ?: continue
                                 if (!PlaybackService.ownsPending(target,key,entry.optLong("id"))) {
                                     reply.postMessage(entry.put("type","pendingAudio").toString())
@@ -522,8 +521,7 @@ class MainActivity : Activity() {
                         fun replySnapshot(){
                             if(view!==web || prefs.getString("reader",null)!=reader)return
                             val entries=org.json.JSONArray()
-                            for((name,raw) in pendingAudio.all) {
-                                if(!name.startsWith("${target.origin}|$reader|") || raw !is String)continue
+                            for((_,raw) in pendingAudio.entries("${target.origin}|$reader|")) {
                                 val entry=runCatching { JSONObject(raw) }.getOrNull() ?: continue
                                 if(entry.optJSONObject("data")?.optString("ReaderKey")==reader)entries.put(entry)
                             }
@@ -553,7 +551,7 @@ class MainActivity : Activity() {
                         if(view===web && reader.isNotBlank() && prefs.getString("reader",null)==reader) {
                             if(data.optBoolean("retry"))flushTracks(target,reader,OfflineShelf(this,target,reader),view)
                             shelfWorker.execute {
-                                val count=pendingAudio.all.keys.count {it.startsWith("${target.origin}|$reader|")}
+                                val count=pendingAudio.keys().count {it.startsWith("${target.origin}|$reader|")}
                                 runOnUiThread {
                                     if(view===web && prefs.getString("reader",null)==reader) {
                                         reply.postMessage(JSONObject().put("type","audioFinished").put("count",count)
@@ -566,9 +564,9 @@ class MainActivity : Activity() {
                     "pendingStored" -> {
                         val reader=prefs.getString("reader",null) ?: return@addWebMessageListener
                         val name="${target.origin}|$reader|${data.optLong("id")}"
-                        val raw=pendingAudio.getString(name,null) ?: return@addWebMessageListener
+                        val raw=pendingAudio.get(name) ?: return@addWebMessageListener
                         if (JSONObject(raw).getJSONObject("data").getString("MutationID")==data.optString("mutation"))
-                            pendingAudio.edit().remove(name).apply()
+                            pendingAudio.remove(name)
                     }
                     "expired" -> { LegacySiteSessions.forget(this,target.origin);PlaybackService.online=false;stopDownloads();stopService(Intent(this,PlaybackService::class.java)) }
                     "confirmed" -> {
@@ -593,8 +591,8 @@ class MainActivity : Activity() {
                         prefs.edit().remove("reader").remove("route").remove("last-read").remove("widget").apply();LibraryWidget.refresh(this)
                         if (key!=null) {
                             AlbumSubscriptions.forget(this,OfflineShelf(this,target,key))
-                            pendingAudio.all.keys.filter { it.startsWith("${target.origin}|$key|") }
-                                .forEach { pendingAudio.edit().remove(it).apply() }
+                            pendingAudio.keys().filter { it.startsWith("${target.origin}|$key|") }
+                                .forEach { pendingAudio.remove(it) }
                             shelfWorker.execute { OfflineShelf(this,target,key).clear(data.optBoolean("keepLocal")) }
                         }
                     }
@@ -784,7 +782,7 @@ class MainActivity : Activity() {
                         val ok=runCatching {
                             check(id>0 && prefs.getString("reader",null)==key && prefs.getString("origin",null)==target.origin)
                             check(!PlaybackService.ownsPending(target,key,id))
-                            val entry=JSONObject(requireNotNull(pendingAudio.getString(name,null)))
+                            val entry=JSONObject(requireNotNull(pendingAudio.get(name)))
                             val body=entry.getJSONObject("data")
                             val remote=entry.getJSONObject("conflict")
                             check(body.optString("MutationID")==mutation && remote.optLong("Revision")==d.optLong("revision"))
@@ -792,12 +790,12 @@ class MainActivity : Activity() {
                                 check(body.getString("ContentVersion")==remote.getString("ContentVersion"))
                                 body.put("BaseRevision",remote.getLong("Revision")).put("MutationID",java.util.UUID.randomUUID().toString())
                                 entry.remove("conflict");entry.remove("parent")
-                                check(pendingAudio.edit().putString(name,entry.toString()).commit())
+                                check(pendingAudio.set(name,entry.toString(),durable=true))
                             } else {
                                 val version=shelf.entry("track-$id")?.getJSONObject("record")?.optString("ContentVersion")
                                 check(body.getString("ContentVersion")==remote.getString("ContentVersion") ||
                                     version==remote.getString("ContentVersion") && version==d.optString("version"))
-                                check(pendingAudio.edit().remove(name).commit())
+                                check(pendingAudio.remove(name,durable=true))
                             }
                         }.isSuccess
                         runOnUiThread {if(view===web){
@@ -998,7 +996,7 @@ class MainActivity : Activity() {
                     val items=shelf.list(includeMissing=true)
                     for(i in 0 until items.length()) {
                         val e=items.getJSONObject(i)
-                        if(e.optString("kind")=="track") pendingAudio.getString("${target.origin}|$key|"+e.optLong("id"),null)?.let {
+                        if(e.optString("kind")=="track") pendingAudio.get("${target.origin}|$key|"+e.optLong("id"))?.let {
                             val pending=JSONObject(it)
                             e.put("pending",pending.optJSONObject("data"))
                             if(!PlaybackService.ownsPending(target,key,e.optLong("id")))e.put("conflict",pending.optJSONObject("conflict"))
@@ -1016,13 +1014,12 @@ class MainActivity : Activity() {
     private fun flushTracks(target:Site,key:String,shelf:OfflineShelf,view:WebView,only:Long?=null){
         val cookie=target.cookie() ?:return
         val prefix="${target.origin}|$key|"
-        if(!pendingAudio.all.keys.any{it.startsWith(prefix)})return
+        if(!pendingAudio.keys().any{it.startsWith(prefix)})return
         if(only==null && !syncingTracks.compareAndSet(false,true))return
         shelfWorker.execute {
             try {
                 if(runCatching {target.json("/api/session",cookie=cookie).optString("readerKey")}.getOrNull()!=key)return@execute
-                for((name,raw) in pendingAudio.all){
-                    if(!name.startsWith(prefix) || raw !is String)continue
+                for((name,raw) in pendingAudio.entries(prefix)){
                     val id=name.removePrefix(prefix).toLongOrNull() ?: continue
                     if(only!=null && id!=only)continue
                     if(PlaybackService.ownsPending(target,key,id))continue
@@ -1034,9 +1031,9 @@ class MainActivity : Activity() {
                             val remote=entry.getJSONObject("conflict")
                             if(remote.getString("ContentVersion")==body.getString("ContentVersion"))return@runCatching
                             val latest=target.json("/api/progress?kind=track&id=$id",cookie=cookie)
-                            if(!PlaybackService.ownsPending(target,key,id) && pendingAudio.getString(name,null)==raw){
+                            if(!PlaybackService.ownsPending(target,key,id) && pendingAudio.get(name)==raw){
                                 shelf.update("track-$id",latest)
-                                pendingAudio.edit().putString(name,entry.put("conflict",latest).toString()).apply()
+                                pendingAudio.set(name,entry.put("conflict",latest).toString())
                                 runOnUiThread {if(view===web)post("trackConflict",entry)}
                             }
                             return@runCatching
@@ -1045,33 +1042,33 @@ class MainActivity : Activity() {
                             val latest=target.json("/api/progress?kind=track&id=$id",cookie=cookie)
                             if(latest.optString("MutationID")==entry.getString("parent"))body.put("BaseRevision",latest.getLong("Revision"))
                         }
-                        if(PlaybackService.ownsPending(target,key,id) || pendingAudio.getString(name,null)!=raw)return@runCatching
+                        if(PlaybackService.ownsPending(target,key,id) || pendingAudio.get(name)!=raw)return@runCatching
                         val p=target.json("/api/audio/progress?sync=1&id=$id",body,cookie=cookie)
                         val remote=p.optJSONObject("current")
                         if(remote!=null){
-                            if(pendingAudio.getString(name,null)==raw && !PlaybackService.ownsPending(target,key,id)){
+                            if(pendingAudio.get(name)==raw && !PlaybackService.ownsPending(target,key,id)){
                                 shelf.update("track-$id",remote)
-                                pendingAudio.edit().putString(name,entry.put("conflict",remote).toString()).apply()
+                                pendingAudio.set(name,entry.put("conflict",remote).toString())
                                 runOnUiThread {if(view===web)post("trackConflict",entry)}
                             }
                             return@runCatching
                         }
                         check(p.has("Revision"))
                         shelf.update("track-$id",p)
-                        if(pendingAudio.getString(name,null)==raw && !PlaybackService.ownsPending(target,key,id)){
-                            pendingAudio.edit().remove(name).apply()
+                        if(pendingAudio.get(name)==raw && !PlaybackService.ownsPending(target,key,id)){
+                            pendingAudio.remove(name)
                             runOnUiThread {if(view===web)post("trackSynced",JSONObject().put("id",id).put("record",p)
                                 .put("reader",key).put("title",entry.optString("title")))}
                         }
                     }.onFailure { failure ->
-                        if(pendingAudio.getString(name,null)==raw && !PlaybackService.ownsPending(target,key,id)){
+                        if(pendingAudio.get(name)==raw && !PlaybackService.ownsPending(target,key,id)){
                             val entry=runCatching { JSONObject(raw) }.getOrNull() ?: return@onFailure
                             val message=when ((failure as? ResponseError)?.status) {
                                 401 -> "登录已过期"
                                 403,404 -> "曲目不可访问"
                                 else -> "同步失败，等待重试"
                             }
-                            pendingAudio.edit().putString(name,entry.put("error",message).toString()).apply()
+                            pendingAudio.set(name,entry.put("error",message).toString())
                         }
                     }
                 }

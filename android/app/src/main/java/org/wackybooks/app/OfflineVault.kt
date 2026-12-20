@@ -12,8 +12,8 @@ import javax.crypto.spec.GCMParameterSpec
 /** Independent authenticated blocks allow seeking without a decrypted file on disk. */
 internal object OfflineVault {
     private const val alias="wackybooks-offline-v1"
-    private const val block=256*1024
-    private const val overhead=12+16
+    internal const val block=256*1024
+    internal const val overhead=12+16
     private val key:SecretKey by lazy {
         val store=KeyStore.getInstance("AndroidKeyStore").apply {load(null)}
         store.getKey(alias,null) as? SecretKey ?: KeyGenerator.getInstance("AES","AndroidKeyStore").run {
@@ -24,19 +24,33 @@ internal object OfflineVault {
         }
     }
     private fun cipher()=Cipher.getInstance("AES/GCM/NoPadding")
-    fun seal(source:File,dest:File,binding:String,progress:()->Unit={}) {
-        val size=source.length();require(size>0)
-        DataInputStream(source.inputStream()).use { input -> dest.outputStream().use { out->
-            val buffer=ByteArray(block);var offset=0L
-            while(offset<size){
-                progress()
-                val n=minOf(size-offset,block.toLong()).toInt();input.readFully(buffer,0,n)
-                val c=cipher();c.init(Cipher.ENCRYPT_MODE,key);require(c.iv.size==12)
-                c.updateAAD("$binding:$size:$offset".toByteArray())
-                out.write(c.iv);out.write(c.doFinal(buffer,0,n));offset+=n
+    fun encrypt(binding:String,buffer:ByteArray,size:Int=buffer.size):ByteArray {
+        val c=cipher();c.init(Cipher.ENCRYPT_MODE,key);require(c.iv.size==12)
+        c.updateAAD(binding.toByteArray(Charsets.UTF_8))
+        return c.iv+c.doFinal(buffer,0,size)
+    }
+    fun decrypt(binding:String,bytes:ByteArray):ByteArray {
+        try {
+            val c=cipher();c.init(Cipher.DECRYPT_MODE,key,GCMParameterSpec(128,bytes,0,12))
+            c.updateAAD(binding.toByteArray(Charsets.UTF_8))
+            return c.doFinal(bytes,12,bytes.size-12)
+        } catch(e:Exception){throw IOException("无法解密离线文件",e)}
+    }
+    fun seal(source:InputStream,size:Long,dest:File,binding:String,progress:()->Unit={}) {
+        source.use { input ->
+            require(size>0)
+            val data=DataInputStream(input)
+            dest.outputStream().use { out ->
+                val buffer=ByteArray(block);var offset=0L
+                while(offset<size){
+                    progress()
+                    val n=minOf(size-offset,block.toLong()).toInt()
+                    data.readFully(buffer,0,n)
+                    out.write(encrypt("$binding:$size:$offset",buffer,n));offset+=n
+                }
+                out.fd.sync()
             }
-            out.fd.sync()
-        }}
+        }
     }
     fun stream(file:File,binding:String,size:Long,start:Long):InputStream {
         require(start in 0..size && file.length()==size+((size+block-1)/block)*overhead)
@@ -52,12 +66,9 @@ internal object OfflineVault {
                 val at=pos/block*block
                 if(base!=at){
                     input.seek(at+at/block*overhead)
-                    val iv=ByteArray(12);input.readFully(iv)
-                    val encrypted=ByteArray(minOf(size-at,block.toLong()).toInt()+16);input.readFully(encrypted)
-                    try {
-                        val c=cipher();c.init(Cipher.DECRYPT_MODE,key,GCMParameterSpec(128,iv))
-                        c.updateAAD("$binding:$size:$at".toByteArray());data=c.doFinal(encrypted);base=at
-                    } catch(e:Exception){throw IOException("无法解密离线文件",e)}
+                    val encrypted=ByteArray(minOf(size-at,block.toLong()).toInt()+overhead)
+                    input.readFully(encrypted)
+                    data=decrypt("$binding:$size:$at",encrypted);base=at
                 }
                 val from=(pos-base).toInt();val n=minOf(len,data.size-from)
                 data.copyInto(b,off,from,from+n);pos+=n;return n

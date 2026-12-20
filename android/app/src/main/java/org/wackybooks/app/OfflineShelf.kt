@@ -76,25 +76,29 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     }
     fun remaining()=volumes[destination]?.let(::available) ?:0L
     fun importSpace()=context.filesDir.usableSpace
-    fun file(key:String):File?=if(valid(key) && metadata(key).isFile && content(key).isFile) content(key) else null
+    fun file(key:String):File?=savedEntry(key)?.let {content(key,it).takeIf(File::isFile)}
     fun subtitle(key:String,index:Int?=null)=if(index==null)File(directory,"$key.vtt") else File(directory,"$key.subs/$index.vtt")
     fun cover(key:String)=File(directory,"$key.cover")
-    fun savedEntry(key:String):JSONObject?=if(valid(key))runCatching {JSONObject(metadata(key).readText())}.getOrNull() else null
-    fun entry(key:String):JSONObject?=if(file(key)!=null)savedEntry(key) else null
+    fun savedEntry(key:String):JSONObject?=if(valid(key))runCatching {readMetadata(key)}.getOrNull() else null
+    fun entry(key:String):JSONObject?=savedEntry(key)?.takeIf {content(key,it).isFile}
     private fun mounted(key:String)=settings.getString(scope+key,"internal") in volumes
     var encrypted:Boolean
         get()=settings.getBoolean(scope+"encrypted",false)
         set(value){settings.edit().putBoolean(scope+"encrypted",value).apply()}
     fun size(key:String)=requireNotNull(entry(key)).getLong("bytes")
     fun open(key:String,start:Long=0):InputStream = synchronized(DownloadService.lock){
-        val meta=requireNotNull(entry(key));val file=content(key)
+        val meta=requireNotNull(entry(key));val file=content(key,meta)
         if(meta.has("vault"))OfflineVault.stream(file,scope+key+meta.getString("vault"),meta.getLong("bytes"),start)
         else file.inputStream().apply {channel.position(start)}
     }
-    fun partial(key:String)=File(if(encrypted) directory else location(key),"$key.partial")
+    internal fun importPart(key:String)=DownloadPart(
+        File(directory,if(encrypted)"$key.partial.vault" else "$key.partial"),
+        if(encrypted)"import:$scope$key" else null
+    )
+    internal fun partial(key:String)=File(location(key),"$key.partial")
     fun discardPartial(key:String) {
         if(!valid(key))return
-        for(dir in setOf(directory,location(key))){File(dir,"$key.partial").delete();File(dir,"$key.sealed").delete()}
+        for(dir in setOf(directory,location(key))){File(dir,"$key.partial").delete();File(dir,"$key.partial.vault").delete();File(dir,"$key.sealed").delete()}
         if(!metadata(key).exists())settings.edit().remove(scope+key).apply()
         for(ext in listOf("version","arttmp","subtmp","checkpoint","parts","sealed","etag")) File(directory,"$key.$ext").delete()
         File(directory,"$key.extra").deleteRecursively()
@@ -104,8 +108,8 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     }
     private fun valid(key:String) = key.matches(Regex("(track|book|local)-[0-9]+"))
     private fun metadata(key:String) = File(directory,"$key.json")
-    private fun content(key:String):File {
-        val alt=runCatching {JSONObject(metadata(key).readText()).optBoolean("alternate")}.getOrDefault(false)
+    private fun content(key:String,meta:JSONObject?=savedEntry(key)):File {
+        val alt=meta?.optBoolean("alternate")==true
         return File(location(key),if(alt)"$key.alt" else "$key.data")
     }
     private fun digest(input:InputStream,progress:()->Unit={}):String {
@@ -171,7 +175,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         if(size !in 1..maxBytes)return null
         attachmentInput(key,name,file,meta)
     }
-    private fun prepareAttachments(key:String,meta:JSONObject,parts:Map<String,File>,checkpoint:()->Unit):File {
+    private fun prepareAttachments(key:String,meta:JSONObject,parts:Map<String,DownloadPart>,checkpoint:()->Unit):File {
         val id=java.util.UUID.randomUUID().toString()
         val dest=File(directory,"$key.attach-$id")
         check(directory.usableSpace>parts.values.sumOf {it.length()}+32L*1024*1024)
@@ -181,10 +185,10 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             val hashes=meta.optJSONObject("attachmentHashes") ?:JSONObject()
             for((name,file) in parts) {
                 checkpoint()
-                val actual=digest(file.inputStream(),checkpoint)
+                val actual=digest(file.input(),checkpoint)
                 check(!hashes.has(name) || hashes.getString(name)==actual)
                 hashes.put(name,actual);sizes.put(name,file.length())
-                OfflineVault.seal(file,File(dest,name),"${scope}$key/$id/$name",checkpoint)
+                OfflineVault.seal(file.input(),file.length(),File(dest,name),"${scope}$key/$id/$name",checkpoint)
             }
             meta.put("attachmentVault",id).put("attachmentSizes",sizes).put("attachmentHashes",hashes)
             return dest
@@ -279,18 +283,26 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     // Keep the active file and its metadata intact until the replacement is complete.
     fun encryptExisting(key:String,active:()->Boolean) {
         val meta=requireNotNull(entry(key))
-        if(meta.has("vault") && meta.has("attachmentVault"))return
+        if(meta.has("vault") && meta.has("attachmentVault")){
+            synchronized(DownloadService.lock){
+                check(active())
+                val latest=requireNotNull(entry(key))
+                check(latest.has("vault") && latest.has("attachmentVault"))
+                if(!isSealed(metadata(key)))writeMetadata(key,latest)
+            }
+            return
+        }
         val old=requireNotNull(file(key))
         check(active())
         val wasSealed=meta.has("vault")
         val prepared=if(wasSealed)null else {
             check(old.length()==meta.getLong("bytes"))
-            prepare(key,old,meta,true){check(active())}
+            prepare(key,DownloadPart(old),meta,true){check(active())}
         }
         var attachmentPack:File?=null
         var published=false
         try {
-            attachmentPack=prepareAttachments(key,meta,attachments(key,meta,false)){check(active())}
+            attachmentPack=prepareAttachments(key,meta,attachments(key,meta,false).mapValues {DownloadPart(it.value)}){check(active())}
             synchronized(DownloadService.lock){
                 check(active() && file(key)==old)
                 val latest=requireNotNull(entry(key))
@@ -307,15 +319,15 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             if(!published)attachmentPack?.deleteRecursively()
         }
     }
-    private fun prepare(key:String,tmp:File,meta:JSONObject,seal:Boolean,progress:()->Unit={}):File {
-        val actual=digest(tmp.inputStream(),progress)
+    private fun prepare(key:String,tmp:DownloadPart,meta:JSONObject,seal:Boolean,progress:()->Unit={}):File {
+        val actual=digest(tmp.input(),progress)
         check(!meta.has("sha256") || meta.getString("sha256")==actual)
         meta.put("bytes",tmp.length()).put("sha256",actual)
-        if(!seal)return tmp
+        if(!seal)return tmp.file
         val volume=location(key);require(volume.usableSpace>tmp.length()+32L*1024*1024)
         val sealed=File(volume,"$key.sealed")
         val id=java.util.UUID.randomUUID().toString();meta.put("vault",id)
-        try { OfflineVault.seal(tmp,sealed,scope+key+id,progress);return sealed }
+        try { OfflineVault.seal(tmp.input(),tmp.length(),sealed,scope+key+id,progress);return sealed }
         catch(e:Exception){sealed.delete();throw e}
     }
     // Switch metadata only after the complete replacement is durable. A failed write leaves the old slot readable.
@@ -331,8 +343,10 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         directory.listFiles()?.filter { it.extension=="json" && valid(it.nameWithoutExtension) }?.forEach {
             runCatching {
                 val key=it.nameWithoutExtension
-                val present=content(key).isFile
-                if(present || includeMissing)result.put(JSONObject(it.readText()).apply{
+                val data=readMetadata(key)
+                val present=content(key,data).isFile
+                if(present || includeMissing)result.put(data.apply{
+                    if(has("vault") && isSealed(it))put("sealedMetadata",true)
                     if(!present)put("integrity",if(mounted(key))"missing" else "unavailable")
                 })
             }
@@ -359,7 +373,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     }
     fun update(key:String,record:JSONObject):Unit=synchronized(DownloadService.lock) {
         if (!valid(key) || !metadata(key).exists()) return
-        val meta=JSONObject(metadata(key).readText())
+        val meta=readMetadata(key)
         if (meta.getJSONObject("record").getString("ContentVersion")!=record.getString("ContentVersion")) {
             // An available new version is not a revocation. Keep the offline copy until replacement succeeds.
             if(!meta.optBoolean("outdated"))writeMetadata(key,meta.put("outdated",true))
@@ -369,45 +383,65 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         if (record.getLong("Revision") >= meta.getJSONObject("record").getLong("Revision"))
             writeMetadata(key,meta.put("record",record))
     }
-    private fun writeMetadata(key:String, meta:JSONObject) {
+    private fun isSealed(file:File)=file.inputStream().use {it.read()==0}
+    private fun readJSON(file:File,binding:String):JSONObject {
+        val bytes=file.readBytes()
+        val data=if(bytes.firstOrNull()==0.toByte()) {
+            OfflineVault.decrypt(binding,bytes.copyOfRange(1,bytes.size))
+        } else bytes
+        return JSONObject(data.toString(Charsets.UTF_8))
+    }
+    private fun readMetadata(key:String)=readJSON(metadata(key),"metadata:$scope$key")
+    private fun writeJSON(file:File,meta:JSONObject,binding:String?) {
         val tmp=File.createTempFile("meta",".part",directory)
         try {
-            tmp.outputStream().use { out -> out.write(meta.toString().toByteArray()); out.fd.sync() }
-            check(tmp.renameTo(metadata(key)))
+            val bytes=meta.toString().toByteArray(Charsets.UTF_8)
+            tmp.outputStream().use { out ->
+                if(binding==null)out.write(bytes) else {
+                    out.write(0);out.write(OfflineVault.encrypt(binding,bytes))
+                }
+                out.fd.sync()
+            }
+            check(tmp.renameTo(file))
         } finally { tmp.delete() }
     }
+    private fun writeMetadata(key:String,meta:JSONObject)=writeJSON(
+        metadata(key),meta,if(meta.has("vault") || encrypted || metadata(key).isFile && isSealed(metadata(key)))
+            "metadata:$scope$key" else null
+    )
     // Imported documents have no server id. Their positions stay on this device.
     fun importDocument(uri:android.net.Uri,title:String,format:String) {
         require(uri.scheme=="content" && LocalFormats.limit(format)>0)
         var id=System.currentTimeMillis()
-        while(metadata("local-$id").exists() || partial("local-$id").exists())id++
+        while(metadata("local-$id").exists() || importPart("local-$id").file.exists())id++
         val key="local-$id"
         directory.mkdirs()
-        val tmp=partial(key)
+        val tmp=importPart(key)
         try {
             val limit=minOf(importSpace()-(32L shl 20),LocalFormats.limit(format))
             requireNotNull(context.contentResolver.openInputStream(uri)).use {input->
-                tmp.outputStream().use {out->
+                tmp.output(false).use {out->
                     val buf=ByteArray(65536);var size=0L
                     while(true){val n=input.read(buf);if(n<0)break;size+=n;require(size<=limit);out.write(buf,0,n)}
-                    require(size>0);out.fd.sync()
+                    require(size>0)
                 }
             }
+            tmp.sync()
             val prefs=context.getSharedPreferences("sites",0)
             synchronized(DownloadService.lock) {
                 check(prefs.getString("reader",null)==reader && prefs.getString("origin",null)==site.origin)
-                finishImport(id,title,format)
+                finishImport(id,title,format,tmp)
             }
         } finally {tmp.delete()}
     }
-    internal fun finishImport(id:Long,title:String,format:String){
-        val key="local-$id";val tmp=partial(key)
+    internal fun finishImport(id:Long,title:String,format:String,tmp:DownloadPart=importPart("local-$id")){
+        val key="local-$id"
         check(!content(key).exists() && !metadata(key).exists())
         val record=JSONObject().put("Position",0).put("Revision",0).put("ContentVersion",key)
         val data=JSONObject().put("id",id).put("kind","local").put("format",format).put("title",title).put("key",key)
             .put("image",LocalFormats.image(format)).put("media",LocalFormats.media(format)).put("audio",LocalFormats.audio(format))
             .put("reader",reader).put("record",record).put("saved",id).put("bytes",tmp.length())
-        val prepared=prepare(key,tmp,data,encrypted)
+        val prepared=prepare(key,tmp,data,encrypted || tmp.sealed)
         try {
             if(data.has("vault"))prepareAttachments(key,data,emptyMap()){}
             publish(key,prepared,data)
@@ -459,7 +493,16 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         return request(meta)?.put("video",true)?.put("convert",true)
     }
 
-    fun download(d:JSONObject, progress:(Long,Long)->Unit) {
+    fun download(d:JSONObject,progress:(Long,Long)->Unit) {
+        try {downloadItem(d,progress)}
+        catch(e:IOException){
+            if(e.cause is javax.crypto.AEADBadTagException){
+                discardPartial("${d.getString("kind")}-${d.getLong("id")}")
+            }
+            throw e
+        }
+    }
+    private fun downloadItem(d:JSONObject,progress:(Long,Long)->Unit) {
         val kind=d.getString("kind")
         val id=d.getLong("id")
         val key="$kind-$id"
@@ -499,26 +542,41 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             check(settings.edit().putString(scope+key,chosen).commit());root
         }
         val seal=encrypted || savedEntry(key)?.has("vault")==true
-        val tmp=File(if(seal)directory else volume,"$key.partial")
-        if(volume!=directory)File(if(seal)volume else directory,"$key.partial").delete()
+        val plain=File(volume,"$key.partial")
+        val secured=File(directory,"$key.partial.vault")
         val stamp=File(directory,"$key.version")
         val version=record.getString("ContentVersion")+path
-        val same=stamp.exists() && stamp.readText()==version
+        val storedVersion=(if(seal)"sealed:" else "")+version
+        val same=stamp.isFile && stamp.readText()==storedVersion
         val extras=File(directory,"$key.extra")
-        if(!same)extras.deleteRecursively()
-        extras.mkdirs()
         val checkpoint=File(directory,"$key.parts")
-        val saved=if(same && tmp.exists())runCatching {
-            JSONObject(checkpoint.readText()).also { data ->
+        val validator=File(directory,"$key.etag")
+        if(!same) {
+            plain.delete();secured.delete();checkpoint.delete();validator.delete()
+            extras.deleteRecursively()
+            for(ext in listOf("arttmp","subtmp","subparts","imageparts"))
+                File(directory,"$key.$ext").deleteRecursively()
+        }
+        if(volume!=directory)File(directory,"$key.partial").delete()
+        if(seal)plain.delete() else secured.delete()
+        extras.mkdirs()
+        val stageBinding="download:$scope$key:$version"
+        val pendingFile=if(seal)secured else plain
+        val tmp=try {DownloadPart(pendingFile,stageBinding.takeIf {seal})}
+        catch(_:IllegalArgumentException){
+            pendingFile.delete();checkpoint.delete();validator.delete()
+            DownloadPart(pendingFile,stageBinding.takeIf {seal})
+        }
+        val saved=if(same && tmp.file.exists())runCatching {
+            readJSON(checkpoint,"$stageBinding:checkpoint").also { data ->
                 val points=data.getJSONArray("offsets")
                 require(points.length()>1 && points.getLong(points.length()-1) in 1..tmp.length())
             }
         }.getOrNull() else null
-        val validator=File(directory,"$key.etag")
         val legacyRange=!convert && format !in listOf("chm","txt","md","csv","mid","midi","tif","tiff","heic","heif","avif","svg")
         val resume=same && (saved!=null || validator.isFile || legacyRange)
         if(!resume) {checkpoint.delete();tmp.delete();validator.delete()}
-        stamp.writeText(version)
+        stamp.writeText(storedVersion)
         val meta=JSONObject().put("id",id).put("key",key).put("format",output).put("kind",kind)
             .put("favorite",choices?.optBoolean("favorite") ?: d.optBoolean("favorite")).put("tags",choices?.optJSONArray("tags") ?: d.optJSONArray("tags") ?: JSONArray())
             .put("lists",choices?.optJSONObject("lists"))
@@ -531,7 +589,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         if(video && convert)d.optString("tone").takeIf{it in setOf("PQ","HLG")}?.let{meta.put("sdrFrom",it)}
         val offsets=saved?.getJSONArray("offsets") ?: JSONArray().put(0)
         if(saved!=null){
-            RandomAccessFile(tmp,"rw").use {f->val n=offsets.getLong(offsets.length()-1);require(n<=f.length());f.setLength(n)}
+            tmp.truncate(offsets.getLong(offsets.length()-1))
             meta.put("encoding",saved.optString("encoding"))
             if(comic)meta.put("format",saved.optString("format",format))
         }else checkpoint.delete()
@@ -539,10 +597,9 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             val count=offsets.length()-1
             val total=meta.optJSONArray("titles")?.length() ?: pages
             if(!complete && count>16 && count!=total && count%minOf(128,1+count/16)!=0)return
-            RandomAccessFile(tmp,"rw").use { it.fd.sync() }
+            tmp.sync()
             val data=JSONObject().put("pages",pages).put("format",meta.getString("format")).put("offsets",offsets).put("encoding",meta.optString("encoding")).put("titles",meta.optJSONArray("titles")).put("outline",meta.optJSONArray("outline"))
-            val pending=File(directory,"$key.checkpoint")
-            pending.writeText(data.toString());check(pending.renameTo(checkpoint))
+            writeJSON(checkpoint,data,"$stageBinding:checkpoint".takeIf {seal})
         }
         fun transfer(url:String,append:Boolean,part:Int):Int {
             val (c,start)=requestBytes(url,cookie,tmp,validator,append && part==0,legacyRange && part==0) {
@@ -559,22 +616,23 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 val length=c.contentLengthLong
                 val offset=if(part>0) tmp.length() else start
                 val size=if(length<0) -1L else length+if(keep)offset else 0L
-                require(length<0 || length<tmp.parentFile!!.usableSpace-32*1024*1024)
+                require(length<0 || length<tmp.file.parentFile!!.usableSpace-32*1024*1024)
                 val count=c.getHeaderFieldInt("X-Text-Pages",1)
                 require(count in 1..100000)
                 c.getHeaderField("X-Text-Encoding")?.let { meta.put("encoding",it) }
-                c.inputStream.use { input -> FileOutputStream(tmp,keep).use { out ->
+                c.inputStream.use { input -> tmp.output(keep).use { out ->
                     if(part==0) saveValidator(validator,c)
                     val buf=ByteArray(65536);var done=if(keep)offset else 0L
                     while(true) {
                         val n=input.read(buf);if(n<0) break
-                        if(done/1048576!=(done+n)/1048576) check(tmp.parentFile!!.usableSpace>32*1024*1024)
+                        if(done/1048576!=(done+n)/1048576) check(tmp.file.parentFile!!.usableSpace>32*1024*1024)
                         out.write(buf,0,n);done+=n
                         progress(done,if(count>1 || format=="chm") -1 else size)
                     }
                     if(size>=0 && done!=size) throw EOFException()
-                    if(count==1 && format!="chm") out.fd.sync()
+
                 } }
+                if(count==1 && format!="chm")tmp.sync()
                 offsets.put(tmp.length())
                 return count
             } finally { c.disconnect() }
@@ -582,7 +640,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         val manifest=if(format=="chm") path+(if('?' in path)"&" else "?")+"outline=1" else path
         val pages=saved?.getInt("pages") ?: transfer(manifest,resume,0)
         if(format=="chm") {
-            val pack=if(saved==null)org.json.JSONTokener(tmp.readText()).nextValue() else saved
+            val pack=if(saved==null)org.json.JSONTokener(tmp.input().bufferedReader().use {it.readText()}).nextValue() else saved
             val titles=if(pack is JSONObject) pack.getJSONArray("titles") else pack as JSONArray
             require(titles.length() in 1..5000)
             meta.put("titles",titles).put("outline",(pack as? JSONObject)?.optJSONArray("outline"))
@@ -596,33 +654,46 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         }
         // Persist a finished stream or preview before requesting any attachments.
         checkpoint(pages,true)
-        fun extra(url:String,dest:File,max:Long):Boolean {
+        val stagedAttachments=linkedMapOf<String,DownloadPart>()
+        fun extra(name:String,url:String,dest:File,max:Long):Boolean {
             val cached=File(extras,MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString(""){"%02x".format(it)})
-            if(cached.isFile){cached.copyTo(dest,overwrite=true);return true}
-            val part=File(extras,cached.name+".partial")
+            val binding="$stageBinding:attachment:${cached.name}".takeIf {seal}
+            fun useCached():Boolean {
+                if(seal){
+                    val part=runCatching {DownloadPart(cached,binding)}.getOrElse {cached.delete();return false}
+                    if(part.length()==0L){cached.delete();return false}
+                    stagedAttachments[name]=part
+                } else cached.copyTo(dest,overwrite=true)
+                return true
+            }
+            if(cached.isFile && useCached())return true
+            val partialFile=File(extras,cached.name+".partial")
             val tag=File(extras,cached.name+".etag")
+            val part=try {DownloadPart(partialFile,binding)}
+            catch(_:IllegalArgumentException){
+                partialFile.delete();tag.delete();DownloadPart(partialFile,binding)
+            }
             val (c,start)=requestBytes(url,cookie,part,tag,true,false){progress(tmp.length(),-1)}
             try {
                 if(c.responseCode in listOf(204,404,422)) {part.delete();tag.delete();return false}
                 if(c.responseCode!=200 && c.responseCode!=206) throw ResponseError(c.responseCode)
                 require(start<=max && c.contentLengthLong in -1..(max-start))
-                c.inputStream.use { input -> FileOutputStream(part,start>0).use { out ->
+                c.inputStream.use { input -> part.output(start>0).use { out ->
                     saveValidator(tag,c)
                     val bytes=ByteArray(32768);var total=start
                     while(true) {
                         val n=input.read(bytes);if(n<0)break
                         total+=n
-                        require(total<=max && part.parentFile!!.usableSpace>32L*1024*1024)
+                        require(total<=max && extras.usableSpace>32L*1024*1024)
                         out.write(bytes,0,n)
                         progress(tmp.length(),-1)
                     }
                     if(c.contentLengthLong>=0 && total-start!=c.contentLengthLong)throw EOFException()
                     if(total==0L)return false
-                    out.fd.sync()
                 } }
-                check(part.renameTo(cached));tag.delete()
-                cached.copyTo(dest,overwrite=true)
-                return true
+                part.sync()
+                check(part.file.renameTo(cached));tag.delete()
+                return useCached()
             } finally { c.disconnect() }
         }
 
@@ -630,7 +701,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             val images=File(directory,"$key.imageparts").apply {deleteRecursively();mkdirs()}
             val refs=mutableSetOf<String>()
             val pattern=Regex("/api/book/$id/resource[?]index=([0-9]+)")
-            RandomAccessFile(tmp,"r").use {input->
+            DataInputStream(tmp.input()).use {input->
                 for(i in 0 until offsets.length()-1) {
                     val size=offsets.getLong(i+1)-offsets.getLong(i);require(size in 0..(32L shl 20))
                     val data=ByteArray(size.toInt());input.readFully(data)
@@ -641,16 +712,16 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 progress(tmp.length(),-1)
                 check(directory.usableSpace>64L*1024*1024)
                 val dest=File(images,index)
-                if(!extra("/api/book/$id/resource?index=$index",dest,32L shl 20)) dest.delete()
+                if(!extra("image-$index","/api/book/$id/resource?index=$index",dest,32L shl 20)) dest.delete()
             }
         }
         val coverURL=if(kind=="track") "/api/audio/cover?id=$id" else "/api/book/$id/cover"
         val coverPart=File(directory,"$key.arttmp")
-        val art=extra(coverURL,coverPart,8L shl 20)
+        val art=extra("cover",coverURL,coverPart,8L shl 20)
         val sub=d.optString("subtitle")
         val subPart=File(directory,"$key.subtmp")
         val shift=(d.optDouble("delay",0.0)*1000).toLong().coerceIn(-60000,60000)
-        val subtitle=video && sub.isNotBlank() && extra("/api/book/$id/subtitle?track="+android.net.Uri.encode(sub)+"&shiftMs=$shift",subPart,16L shl 20)
+        val subtitle=video && sub.isNotBlank() && extra("subtitle","/api/book/$id/subtitle?track="+android.net.Uri.encode(sub)+"&shiftMs=$shift",subPart,16L shl 20)
         check(!video || sub.isBlank() || subtitle)
         val tracks=JSONArray();val tempSubs=File(directory,"$key.subparts");tempSubs.deleteRecursively()
         val choicesSub=d.optJSONArray("subtitles")
@@ -669,7 +740,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 if(ident.isBlank() || (ident==sub && subtitle))continue
                 val dest=File(tempSubs,"$i.vtt")
                 progress(tmp.length(),-1)
-                if(extra("/api/book/$id/subtitle?track="+android.net.Uri.encode(ident),dest,8L shl 20)){
+                if(extra("sub-$i","/api/book/$id/subtitle?track="+android.net.Uri.encode(ident),dest,8L shl 20)){
                     tracks.put(JSONObject().put("index",i).put("label",track.optString("label").ifBlank {"字幕 "+(i+1)}))
                 }else dest.delete()
             }
@@ -678,7 +749,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         meta.put("cover",art).put("subtitle",subtitle)
         if(tempSubs.isDirectory)meta.put("subtitles",tracks)
         val hashes=JSONObject()
-        for((name,file) in attachments(key,meta,true)) {
+        if(!seal)for((name,file) in attachments(key,meta,true)) {
             hashes.put(name,digest(file.inputStream()){progress(tmp.length(),-1)})
         }
         meta.put("attachmentHashes",hashes)
@@ -686,7 +757,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         var attachmentPack:File?=null
         var published=false
         try {
-            if(seal)attachmentPack=prepareAttachments(key,meta,attachments(key,meta,true)){progress(tmp.length(),-1)}
+            if(seal)attachmentPack=prepareAttachments(key,meta,stagedAttachments){progress(tmp.length(),-1)}
             progress(tmp.length(),tmp.length())
             val latest=site.json("/api/progress?kind=$kind&id=$id",cookie=cookie)
             if(latest.getString("ContentVersion")!=record.getString("ContentVersion")){
@@ -711,7 +782,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 images.deleteRecursively();tempSubs.deleteRecursively();coverPart.delete();subPart.delete()
             }
         } finally {
-            if(prepared!=tmp)prepared.delete()
+            if(prepared!=tmp.file)prepared.delete()
             if(!published)attachmentPack?.deleteRecursively()
         }
     }
@@ -729,7 +800,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     }
 
     private fun requestBytes(
-        url:String,cookie:String,partial:File,validator:File,resume:Boolean,legacyRange:Boolean,
+        url:String,cookie:String,partial:DownloadPart,validator:File,resume:Boolean,legacyRange:Boolean,
         preparing:()->Unit
     ):Pair<java.net.HttpURLConnection,Long> {
         val target=url+(if('?' in url)"&" else "?")+"offline=1"
@@ -801,7 +872,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             } else if (path.startsWith("local/")) {
                 val key=path.removePrefix("local/")
                 if (!valid(key)) return empty
-                val meta=JSONObject(metadata(key).readText())
+                val meta=readMetadata(key)
                 val format=meta.getString("format")
                 val mime=LocalFormats.mime(format) ?: URLConnection.guessContentTypeFromName("item."+format) ?: "application/octet-stream"
                 val size=meta.getLong("bytes")

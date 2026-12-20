@@ -457,7 +457,7 @@ function render(result) {
       const chosen=entries.filter(e=>selection.has(e.key));
       const verify=button('校验 '+Math.min(chosen.length,500)+' 项',()=>maintainFiles(chosen.slice(0,500)));
       verify.disabled=!chosen.length||!!integrityCheck;
-      const sealable=chosen.filter(e=>!(e.vault&&e.attachmentVault)&&!e.integrity).slice(0,500);
+      const sealable=chosen.filter(e=>!(e.vault&&e.attachmentVault&&e.sealedMetadata)&&!e.integrity).slice(0,500);
       const seal=button('加密 '+sealable.length+' 项文件',()=>maintainFiles(sealable,true));
       seal.disabled=!sealable.length||!!integrityCheck;
       if(result.volumes?.length>1){

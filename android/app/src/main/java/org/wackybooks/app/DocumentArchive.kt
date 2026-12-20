@@ -47,16 +47,17 @@ class DocumentArchive(private val shelf:OfflineShelf) {
             val limit=LocalFormats.limit(format)
             require(active() && id>0 && seen.add(id) && limit>0 && zip.nextEntry?.name==key)
             require(size in 1..limit && size<shelf.importSpace()-(32L shl 20))
-            val temp=shelf.partial(key);temp.parentFile!!.mkdirs()
+            val temp=shelf.importPart(key);temp.file.parentFile!!.mkdirs()
             try {
-                temp.outputStream().use { out->
+                temp.output(false).use { out->
                     var total=0L
                     while(true){val n=zip.read(buffer);if(n<0)break;total+=n;require(total<=size);out.write(buffer,0,n)}
-                    check(total==size);out.fd.sync()
+                    check(total==size)
                 }
+                temp.sync()
                 synchronized(DownloadService.lock){
                     check(active())
-                    if(shelf.file(key)==null){shelf.finishImport(id,item.getString("title").take(180),format);added++}
+                    if(shelf.file(key)==null){shelf.finishImport(id,item.getString("title").take(180),format,temp);added++}
                 }
             } finally {temp.delete()}
         }

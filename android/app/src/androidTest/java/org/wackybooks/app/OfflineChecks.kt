@@ -27,7 +27,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control, range relay and optional subtitle transfer, encrypted range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"}), document archive and local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control, range relay and optional subtitle transfer, encrypted resumable staging, shelf records, range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"}), document archive and local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -238,15 +238,31 @@ class OfflineChecks:Instrumentation() {
             check(!plain.exists() && shelf.verify("book-1")=="ok")
             check(shelf.open("book-1").use{it.readBytes()}.contentEquals(bytes))
             check(shelf.entry("book-1")!!.getJSONObject("record").getInt("Position")==8)
+            val metadata=java.io.File(plain.parentFile,"book-1.json")
+            check(metadata.readBytes().first()==0.toByte() && !metadata.readText().contains("ContentVersion"))
+            val encoded=metadata.readBytes()
+            metadata.writeBytes(encoded.clone().also {it[it.lastIndex]=(it.last().toInt() xor 1).toByte()})
+            check(shelf.entry("book-1")==null)
+            metadata.writeBytes(encoded)
             fileVersion.set("v2")
+            resumed=false
+            check(runCatching {shelf.download(item){n,_->if(n>=65536)error("paused")}}.isFailure)
+            val scratch=java.io.File(metadata.parentFile,"book-1.partial.vault")
+            check(scratch.length()>65536 && !shelf.partial("book-1").exists())
+            check(!scratch.readBytes().copyOfRange(4,128).contentEquals(bytes.copyOfRange(0,124)))
+            // A process may stop during a new frame write. Only its complete predecessors survive.
+            scratch.appendBytes(byteArrayOf(0,0,0,32,1,2))
+            shelf.download(item){_,_->}
+            check(resumed && !scratch.exists() && shelf.verify("book-1")=="ok")
+            fileVersion.set("v3")
             val active=requireNotNull(shelf.file("book-1"))
             var complete=0
-            val failed=runCatching {shelf.download(item){n,total->if(n==total && total>0 && ++complete==2)fileVersion.set("v3")}}
+            val failed=runCatching {shelf.download(item){n,total->if(n==total && total>0 && ++complete==2)fileVersion.set("v4")}}
             check(failed.exceptionOrNull()?.message=="下载期间源文件已变更，请重新下载")
             check(shelf.file("book-1")==active && shelf.open("book-1").use{it.readBytes()}.contentEquals(bytes))
-            check(shelf.entry("book-1")!!.getJSONObject("record").getString("ContentVersion")=="v1")
+            check(shelf.entry("book-1")!!.getJSONObject("record").getString("ContentVersion")=="v2")
             shelf.download(item){_,_->}
-            check(shelf.entry("book-1")!!.getJSONObject("record").getString("ContentVersion")=="v3")
+            check(shelf.entry("book-1")!!.getJSONObject("record").getString("ContentVersion")=="v4")
             for(id in listOf(11,12)) {
                 val chm=JSONObject("""{"kind":"book","id":$id,"format":"chm","title":"Contents"}""")
                 val key="book-$id"
@@ -403,14 +419,25 @@ class OfflineChecks:Instrumentation() {
             check(requests==listOf(0,1,2,2,3)){requests.toString()}
             check(shelf.open("book-2").bufferedReader().use {it.readText()}=="part-0part-1part-2part-3")
             check(shelf.entry("book-2")!!.getJSONArray("offsets").length()==5)
+            val priorEncryption=shelf.encrypted
+            shelf.encrypted=true
+            shelf.remove("book-2");requests.clear()
+            check(runCatching {shelf.download(text){n,_->if(n>12)error("paused")}}.isFailure)
+            val parent=shelf.importPart("local-1").file.parentFile!!
+            check(java.io.File(parent,"book-2.parts").readBytes().first()==0.toByte())
+            check(!shelf.partial("book-2").exists())
+            shelf.download(text){_,_->}
+            check(requests==listOf(0,1,2,2,3)){requests.toString()}
+            check(shelf.open("book-2").bufferedReader().use {it.readText()}=="part-0part-1part-2part-3")
+            shelf.encrypted=priorEncryption
             shelf.selectVolume("internal")
             check(shelf.open("book-2").bufferedReader().use {it.readText()}=="part-0part-1part-2part-3")
-            shelf.partial("local-123").writeText("portable")
+            shelf.importPart("local-123").output(false).use {it.write("portable".toByteArray())}
             shelf.finishImport(123,"test.txt","txt")
             check(LocalFormats.resolve("Quarterly.DOCX","application/octet-stream")=="docx")
             check(LocalFormats.resolve("photo.jpeg","image/jpeg")=="jpg")
             check(LocalFormats.resolve("unknown.apk","text/plain")==null)
-            shelf.partial("local-124").writeBytes(video)
+            shelf.importPart("local-124").output(false).use {it.write(video)}
             shelf.finishImport(124,"resume.webm","webm")
             check(shelf.entry("local-124")!!.getBoolean("media"))
             check(other.file("local-124")==null)
@@ -420,7 +447,10 @@ class OfflineChecks:Instrumentation() {
             check(runCatching {DocumentArchive(other).read(backup.inputStream()){true}}.isFailure)
             shelf.remove("local-123")
             shelf.remove("local-124")
+            shelf.encrypted=true
             check(archive.read(backup.inputStream()){true}==2)
+            check(shelf.entry("local-123")!!.has("vault"))
+            shelf.encrypted=priorEncryption
             check(archive.read(backup.inputStream()){true}==0)
             check(shelf.open("local-123").bufferedReader().use {it.readText()}=="portable")
             check(runCatching {shelf.associate("local-123",21)}.isFailure && shelf.entry("book-21")==null)
@@ -778,6 +808,8 @@ class OfflineChecks:Instrumentation() {
             val end = android.os.SystemClock.elapsedRealtime() + 15000
             while (!pending.contains(storageKey) && android.os.SystemClock.elapsedRealtime() < end) Thread.sleep(100)
             check(pending.contains(storageKey)) { "Missing progress recorded offline" }
+            check(pending.getString(storageKey,"")!!.startsWith("vault:"))
+            check(JSONObject(requireNotNull(PendingAudio(targetContext).get(storageKey))).getJSONObject("data").has("Position"))
             runOnMainSync { SiteProfiles.manager(site.origin).setCookie(site.origin, "wacky_session=renewed; Path=/") }
             check(audioSynced.await(15, TimeUnit.SECONDS)) { "Offline progress was not uploaded after the cookie returned" }
             runOnMainSync {
