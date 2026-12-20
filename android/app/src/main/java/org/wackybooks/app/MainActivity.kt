@@ -53,7 +53,7 @@ class MainActivity : Activity() {
     }
     private var fullCallback: WebChromeClient.CustomViewCallback? = null
     private var fileCallback:ValueCallback<Array<Uri>>?=null
-    private var download: Pair<Site, Uri>? = null
+    private var download: Triple<Site, Uri, String?>? = null
     private var archive:OfflineShelf?=null
     private var request = 0
     private var oidcVerifier: String? = null
@@ -107,7 +107,7 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
     private fun client() {
-        val data=JSONObject().put("type","client").put("version",updater.version).put("code",updater.code).put("capabilities",3).put("audioSnapshot",true).put("audioPendingList",true).put("narration",true).put("fontPicker",true)
+        val data=JSONObject().put("type","client").put("version",updater.version).put("code",updater.code).put("capabilities",3).put("audioSnapshot",true).put("audioPendingList",true).put("narration",true).put("fontPicker",true).put("annotationExport",true)
             .put("webview",WebView.getCurrentWebViewPackage()?.versionName).put("android",Build.VERSION.RELEASE)
             .put("brightness",prefs.getFloat("brightness",-1f).toDouble()).put("secure",getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure)
         for(name in listOf("awake","volume","lock")) data.put(name,prefs.getBoolean(name,false))
@@ -572,10 +572,10 @@ class MainActivity : Activity() {
         }
         view.setDownloadListener { url,_,disposition,mime,_ ->
             val uri=Uri.parse(url)
-            if (!target.owns(uri) || !uri.path.orEmpty().matches(Regex("/api/(book/[0-9]+/(download|file)|audio/file|android/apk)"))) {
-                toast("仅支持本站的原文件和 Android 安装包下载"); return@setDownloadListener
+            if (!target.owns(uri) || !uri.path.orEmpty().matches(Regex("/api/(book/[0-9]+/(download|file)|audio/file|android/apk|annotations/export)"))) {
+                toast("仅支持本站的原文件、笔记和 Android 安装包下载"); return@setDownloadListener
             }
-            download=target to uri
+            download=Triple(target,uri,if(uri.path=="/api/annotations/export")prefs.getString("reader",null) else null)
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type=mime ?: "application/octet-stream"
@@ -950,13 +950,16 @@ class MainActivity : Activity() {
         }
         if(code==51){actions.saved(result,data);return}
         if(code==44) { authenticating=false;if(result==RESULT_OK) {locked=false;root.visibility=View.VISIBLE} else finish();return }
-        val (target,source)=download ?: return
+        if(code!=42)return
+        val (target,source,reader)=download ?: return
         download=null
-        if (code!=42 || result!=RESULT_OK || target!==site) return
+        if (result!=RESULT_OK || target!==site) return
+        if(source.path=="/api/annotations/export" && (reader==null || reader!=prefs.getString("reader",null)))return toast("请重新打开笔记导出")
         val destination=data?.data ?: return
         val cookie=target.cookie() ?: return toast("请重新登录")
         worker.execute {
             val ok=runCatching {
+                if(reader!=null)check(target.json("/api/session",cookie=cookie).optString("readerKey")==reader)
                 val c=target.connect(source.encodedPath!! + (source.encodedQuery?.let { "?$it" } ?: ""),cookie)
                 try {
                     check(c.responseCode==200)

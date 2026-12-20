@@ -25,7 +25,7 @@ import (
 	"wackybooks/internal/webui"
 )
 
-const appVersion = "0.0.9"
+const appVersion = "0.0.10"
 
 // Library 表示一项书库配置；内部 key 用于稳定识别其中的书籍文件。
 type Library struct {
@@ -249,7 +249,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/ai/config", "/api/ai/test", "/api/ai/jobs", "/api/ai/review", "/api/ai/aliases", "/api/ai/history":
 		operation = r.URL.Path
-	case "/api/devices", "/api/offline/item", "/api/annotations", "/api/offline/time", "/api/android/apk", "/api/progress", "/api/session", "/api/login", "/api/logout", "/api/password", "/api/opds/keys", "/api/opds/keys/copy",
+	case "/api/devices", "/api/offline/item", "/api/annotations", "/api/annotations/export", "/api/offline/time", "/api/android/apk", "/api/progress", "/api/session", "/api/login", "/api/logout", "/api/password", "/api/opds/keys", "/api/opds/keys/copy",
 		"/api/oidc/login", "/api/oidc/callback", "/api/oidc", "/api/oidc/test",
 		"/api/ldap", "/api/ldap/test", "/api/users", "/api/users/access",
 		"/api/library", "/api/library/scan", "/api/library/check", "/api/library/groups", "/api/directories", "/api/scan/status",
@@ -326,6 +326,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			info["version"] = appVersion
 			info["readerExtras"] = true
 			info["annotationLibrary"] = true
+			info["annotationExport"] = true
 			info["offlineSync"] = 2
 			info["offlineLists"] = true
 			if webui.AndroidAPK != "" {
@@ -462,6 +463,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.offlineItem(w, r, session)
 	case "GET /api/annotations", "POST /api/annotations":
 		s.annotations(w, r, session)
+	case "GET /api/annotations/export":
+		s.mu.Unlock()
+		defer s.mu.Lock()
+		s.exportAnnotations(w, r, session)
 	case "POST /api/offline/time":
 		s.offlineTime(w, r, session)
 	case "GET /api/android/apk", "HEAD /api/android/apk":

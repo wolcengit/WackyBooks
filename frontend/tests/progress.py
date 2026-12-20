@@ -460,6 +460,53 @@ def exercise(browser, base, directory):
     pc.frame_locator('iframe[title="PDF 阅读器"]').locator('#findInput').wait_for()
     assert pc.frame_locator('iframe[title="PDF 阅读器"]').locator('#findInput').input_value()=='WackyBooks Page 12'
 
+    # Exercise the real all-book screen and a second signed-in browser.
+    url=base+f"/api/annotations?id={ids['pdf']}"
+    version=progress("pdf")["ContentVersion"]
+    for i in range(32):
+        note=dict(UID=f"library-note-{i:02d}",Note=f"Index fixture {i:02d}",Position=3,
+                  ContentVersion=version,ReaderKey=reader_key,MutationID=secrets.token_hex(12))
+        assert pc.request.post(url,data=note).ok
+    other=client(390)
+    for page in (pc,other):
+        page.goto(base+"/#device")
+        page.get_by_text('全库书签与笔记',exact=True).click()
+        library=page.locator('details').filter(has=page.locator('summary',has_text='全库书签与笔记'))
+        library.get_by_placeholder('搜索书名、笔记或摘录').fill('Index fixture')
+        library.get_by_role('button',name='搜索',exact=True).click()
+        library.get_by_role('button',name='加载更多').wait_for()
+        assert library.locator('article').count()==30
+    library=pc.locator('details').filter(has=pc.locator('summary',has_text='全库书签与笔记'))
+    with pc.expect_download() as download:
+        library.get_by_role('link',name='导出全部匹配结果（Markdown）').click()
+    contents=download.value.path().read_text()
+    assert contents.count('Index fixture')==32 and 'Updated bookmark' not in contents
+    library.get_by_role('button',name='加载更多').click()
+    library.get_by_role('button',name='加载更多').wait_for(state='detached')
+    assert library.locator('article').count()==32
+    row=library.locator('article').filter(has_text='Index fixture 31')
+    row.get_by_role('button',name='编辑',exact=True).click()
+    library.get_by_label('编辑笔记').fill('Index fixture desktop draft')
+    remote=other.locator('details article').filter(has_text='Index fixture 31')
+    remote.get_by_role('button',name='编辑',exact=True).click()
+    other.get_by_label('编辑笔记').fill('Index fixture mobile edit')
+    other.get_by_role('button',name='保存修改').click()
+    other.get_by_text('Index fixture mobile edit',exact=True).wait_for()
+    library.get_by_role('button',name='保存修改').click()
+    pc.get_by_text('服务器版本 · Index fixture mobile edit',exact=True).wait_for()
+    pc.get_by_role('button',name='另存副本').click()
+    copy=library.locator('article').filter(has_text='Index fixture desktop draft')
+    copy.get_by_text('Index fixture desktop draft',exact=True).wait_for()
+    pc.once('dialog',lambda d:d.accept())
+    copy.get_by_role('button',name='删除',exact=True).click()
+    copy.wait_for(state='detached')
+    library.locator('article').filter(has_text='Index fixture mobile edit').get_by_role('button',name='位置 4').click()
+    pc.wait_for_function("""() => document.querySelector('iframe')?.contentWindow
+        .PDFViewerApplication?.page===4""")
+    other.close()
+    assert not errors,errors
+    print('PASS annotation library search, pagination, complete export, concurrent edit, deletion and reader jump')
+
     print("PASS desktop/mobile PDF conflict, Android offline PDF handoff, EPUB cross-chapter search and resume, TXT CFI, offline retry, audio progress and pending list, subscription deduplication")
 
 
