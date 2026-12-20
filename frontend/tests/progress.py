@@ -224,13 +224,13 @@ def exercise(browser, base, directory):
       const reader=(await (await fetch('/api/session')).json()).readerKey;
       const prefix='wackybooks:shelf:'+reader+':';
       localStorage.setItem(prefix+'cleanup',JSON.stringify({days:1}));
-      localStorage.setItem(prefix+'book-9',JSON.stringify({favorite:true,tags:['test']}));
+      localStorage.setItem(prefix+'book-9',JSON.stringify({favorite:true,tags:['test'],lists:{ReadLater:true},completedEnd:{position:5}}));
     }""")
     app.evaluate("""async () => {
       const {readerKey}=await (await fetch('/api/session')).json();
       window.audioEntries=[
         {id:11,title:'Pending track one',error:'同步失败，等待重试',data:{ReaderKey:readerKey,MutationID:'track-one',Position:12}},
-        {id:12,title:'Pending track two',conflict:{Position:8},data:{ReaderKey:readerKey,MutationID:'track-two',Position:26}},
+        {id:12,kind:'track',title:'Pending track two',conflict:{Position:8},data:{ReaderKey:readerKey,MutationID:'track-two',ID:12,Position:26,BaseRevision:1,ContentVersion:'track-fixture'}},
         {id:13,title:'Another account',data:{ReaderKey:'other',MutationID:'other',Position:42}}
       ];
       WackyBooksHost.onmessage({data:JSON.stringify({type:'client',audioSnapshot:true,audioPendingList:true})});
@@ -253,18 +253,34 @@ def exercise(browser, base, directory):
     app.locator('.device details p').get_by_text('Pending track one',exact=False).wait_for()
     app.once('dialog',lambda d:d.accept())
     app.get_by_text('备份阅读记录',exact=True).click()
+    app.wait_for_function("sent.some(m=>m.type==='exportText')")
     backup=app.evaluate("JSON.parse(sent.find(m=>m.type==='exportText').text)")
-    assert len(backup['entries'])==1 and backup['entries'][0][0].endswith(':book-9')
-    import json
+    assert len(backup['entries'])==2 and backup['entries'][0][0].endswith(':book-9')
+    assert app.evaluate("sent.filter(m=>m.type==='audioSnapshot').some(m=>m.readOnly&&m.settle)")
+    assert json.loads(backup['entries'][0][1])['lists']=={'ReadLater':True}
+    assert 'completedEnd' not in json.loads(backup['entries'][0][1])
+    native_key,native_payload=backup['entries'][1]
+    assert native_key.endswith(':native-track-two')
+    assert json.loads(native_payload)['data']['Position']==26
     fake=dict(backup,entries=[['wackybooks:shelf:'+backup['reader']+':cleanup','{"days":1}']])
     def restore(data):
         app.locator('input[type=file]').set_input_files(dict(name='records.json',mimeType='application/json',buffer=json.dumps(data).encode()))
     restore(fake)
     app.get_by_text('恢复失败',exact=False).first.wait_for()
     app.evaluate('(k)=>localStorage.removeItem(k)',backup['entries'][0][0])
+    original_progress='**/api/progress?kind=track&id=12'
+    upload_progress='**/api/audio/progress?sync=1&id=12'
+    app.route(original_progress,lambda r:r.fulfill(json={'Revision':1,'ContentVersion':'track-fixture','Position':8}))
+    app.route(upload_progress,lambda r:r.fulfill(json={'Revision':2,'ContentVersion':'track-fixture','Position':26,'MutationID':'track-two'}))
     app.once('dialog',lambda d:d.accept())
-    with app.expect_navigation():restore(backup)
+    with app.expect_request(lambda r:r.method=='POST' and r.url.endswith('/api/audio/progress?sync=1&id=12')) as upload:
+        with app.expect_navigation():restore(backup)
     assert app.evaluate('(k)=>JSON.parse(localStorage.getItem(k)).favorite',backup['entries'][0][0])
+    assert upload.value.post_data_json['Position']==26 and upload.value.post_data_json['MutationID']=='track-two'
+    app.wait_for_function('k=>localStorage.getItem(k)===null',arg=native_key)
+    app.unroute(original_progress)
+    app.unroute(upload_progress)
+    print('PASS backup captures pending native audio without a network flush and restores its position')
     # A subscription schedules each new track once, even when refreshed twice.
     app.evaluate("""reader=>localStorage.setItem('wackybooks:subscriptions:'+reader, JSON.stringify({albums:[{name:'Test',library:'1',initialized:true,seen:[1]}]}))""",backup['reader'])
     app.route('**/api/audio?*album=Test*',lambda r:r.fulfill(json={'total':2,'items':[dict(ID=i,Kind='music',Format='mp3',Title='Part '+str(i)) for i in (1,2)]}))

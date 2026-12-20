@@ -25,7 +25,7 @@ import (
 	"wackybooks/internal/webui"
 )
 
-const appVersion = "0.0.25"
+const appVersion = "0.0.26"
 
 // Library 表示一项书库配置；内部 key 用于稳定识别其中的书籍文件。
 type Library struct {

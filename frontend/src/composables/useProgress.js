@@ -25,7 +25,7 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
     try { return Object.keys(localStorage).filter(k => k.startsWith(extras(reader))); } catch { return []; }
   }
   const failures = new Map(), extraErrors = new Map(), sendingExtras = new Set();
-  function audioSnapshot(readOnly = false) {
+  function audioSnapshot(readOnly = false, settle = false) {
     const reader = identity.value?.readerKey;
     if (!client.audioSnapshot || !reader) return Promise.resolve([]);
     const request = uuid();
@@ -42,7 +42,7 @@ export function useProgress({ api, identity, signed, notice, catalog, onLogout }
         reject(Error('未能确认原生收听记录，请稍后重试'));
       }, 12000);
       window.addEventListener('wb:audioSnapshot', receive);
-      send('audioSnapshot', {reader, request, readOnly});
+      send('audioSnapshot', {reader, request, readOnly, settle});
     });
   }
   let nativeRows = [], readingNative = false;

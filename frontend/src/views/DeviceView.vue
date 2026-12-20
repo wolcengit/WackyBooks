@@ -1,7 +1,7 @@
 <script setup>
 import { clock } from '../composables/useAudio.js';
 import AnnotationLibrary from '../components/AnnotationLibrary.vue';
-import { recordKey, validRecord } from '../lib/readerBackup.js';
+import { exportRecord, recordKey, validRecord } from '../lib/readerBackup.js';
 import { saveText } from '../lib/readingTools.js';
 import { onUnmounted, ref, shallowRef } from 'vue';
 import { client, listen, send } from '../platform/index.js';
@@ -16,14 +16,16 @@ async function listDevices(id){
 async function backup(){
   if(!confirm('备份包含阅读位置、笔记、标签和待同步记录，不包含文档原件。请保存在安全位置。'))return;
   const data={version:1,origin:location.origin,reader:identity.value.readerKey,entries:[]};
-  for(const k of Object.keys(localStorage))if(recordKey(k,data.reader))data.entries.push([k,localStorage.getItem(k)]);
   try {
+    for(const k of Object.keys(localStorage))if(recordKey(k,data.reader))
+      data.entries.push([k,exportRecord(k,localStorage.getItem(k),data.reader)]);
     const seen=new Set(data.entries.map(([key])=>key));
-    for(const {kind,id,title,parent,data:body} of await sync.audioSnapshot()){
+    for(const {kind,id,title,parent,data:body} of await sync.audioSnapshot(true,true)){
+      if(body?.ReaderKey!==data.reader)continue;
       const key='wackybooks:progress:'+data.reader+':native-'+body.MutationID;
       const entry={kind,id,title,parent,data:body};
       if(!validRecord(key,entry,data.reader))throw Error('无法备份收听记录，请先同步');
-      if(!seen.has(key))data.entries.push([key,JSON.stringify(entry)]);
+      if(!seen.has(key)){seen.add(key);data.entries.push([key,JSON.stringify(entry)]);}
     }
   }catch(e){notice.value=e.message;return;}
   if(identity.value?.readerKey!==data.reader)return;

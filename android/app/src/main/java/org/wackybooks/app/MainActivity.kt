@@ -530,8 +530,9 @@ class MainActivity : Activity() {
                             reply.postMessage(JSONObject().put("type","audioSnapshot").put("reader",reader)
                                 .put("request",data.optString("request")).put("entries",entries).toString())
                         }
-                        if(data.optBoolean("readOnly")) replySnapshot()
-                        else {
+                        if(data.optBoolean("readOnly")) {
+                            if(data.optBoolean("settle"))PlaybackService.finishWrites(::replySnapshot) else replySnapshot()
+                        } else {
                             PlaybackService.dispatch(this,target,JSONObject().put("action","flush").put("reader",reader))
                             PlaybackService.finishWrites(::replySnapshot)
                         }
