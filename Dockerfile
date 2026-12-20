@@ -14,7 +14,7 @@ FROM scratch AS binary
 COPY --from=build /out/wackybooks /wackybooks
 
 FROM ${RUNTIME_IMAGE} AS runtime
-ARG WACKY_INSTALL_OFFICE=0
+ARG WACKY_INSTALL_OFFICE=1
 RUN apk add --no-cache ca-certificates-bundle poppler-utils vips-tools vips-heif font-dejavu 7zip ffmpeg fluidsynth soundfont-timgm \
     && mkdir -m 0700 /data \
     && chown 10001:10001 /data
