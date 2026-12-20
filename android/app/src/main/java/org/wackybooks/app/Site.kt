@@ -32,8 +32,7 @@ class Site(address: String) {
         target.rawUserInfo == null && Site("${target.scheme}://${target.rawAuthority}").origin == origin
     }.getOrDefault(false)
 
-    fun cookie() = SiteProfiles.manager(origin).getCookie(origin)?.split(';')
-        ?.map { it.trim() }?.firstOrNull { it.startsWith("wacky_session=") }
+    fun cookie() = SiteProfiles.cookie(origin)
 
     fun connect(path: String, cookie: String? = null, ticket: String? = null): HttpURLConnection {
         require(path.startsWith("/api/"))

@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -321,9 +321,61 @@ class OfflineChecks:Instrumentation() {
             check(shelf.entry("local-124")!!.getBoolean("media") && shelf.open("local-124").use{it.readBytes()}.contentEquals(video))
             checkAudioReconnect(shelf, audioSynced, snapshotStarted, snapshotAdvanced, temporaryTicketFailure, rejectedAudioTicket, recoveredAt)
             checkVideoCheckpoint(shelf)
+            checkLegacySiteSwitch()
         } finally {
             server.close();responder.join(1000);shelf.clear()
             runOnMainSync { CookieManager.getInstance().setCookie(site.origin,"wacky_session=; Max-Age=0; Path=/") }
+        }
+    }
+
+    private fun checkLegacySiteSwitch(){
+        val first=Site("http://127.0.0.99:8080")
+        val second=Site("http://127.0.0.99:9090")
+        val tokenA="wacky_session="+"c".repeat(64)
+        val tokenB="wacky_session="+"d".repeat(64)
+        if(!SiteProfiles.supported())return // The fallback is tested in a disposable cookie manager.
+        val name="legacy-site-test-"+System.nanoTime()
+        lateinit var jar:CookieManager
+        runOnMainSync {jar=androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(name).cookieManager}
+        fun cookie(site:Site)=SiteProfiles.guardedCookie(jar,site.origin)
+        fun setCookie(origin:String,value:String){
+            val done=CountDownLatch(1)
+            runOnMainSync {jar.setCookie(origin,value+"; Path=/; HttpOnly; SameSite=Strict"){if(it)done.countDown()}}
+            check(done.await(10,TimeUnit.SECONDS))
+        }
+        fun move(old:Site,target:Site){
+            val done=CountDownLatch(1)
+            runOnMainSync {SiteProfiles.switchLegacy(targetContext,old,target,{true},jar){ok->if(ok)done.countDown()}}
+            check(done.await(10,TimeUnit.SECONDS))
+        }
+        try {
+            LegacySiteSessions.forget(targetContext,first.origin)
+            LegacySiteSessions.forget(targetContext,second.origin)
+            setCookie(first.origin,tokenA)
+            move(first,second)
+            check(cookie(first)==null && cookie(second)==null)
+            val sealed=targetContext.getSharedPreferences("legacy-site-sessions",0).getString(first.origin,null)
+            check(sealed!=null && !sealed.contains(tokenA))
+            // Encrypted credentials cannot be restored for a different port.
+            targetContext.getSharedPreferences("legacy-site-sessions",0).edit().putString(second.origin,sealed).commit()
+            check(LegacySiteSessions.cookie(targetContext,second.origin)==null)
+            setCookie(second.origin,tokenB)
+            move(second,first)
+            check(cookie(first)==tokenA && cookie(second)==null)
+            move(first,second)
+            check(cookie(first)==null && cookie(second)==tokenB)
+            runOnMainSync {jar.setCookie(second.origin,"wacky_session=; Max-Age=0; Path=/")}
+            LegacySiteSessions.forget(targetContext,second.origin)
+            move(second,first)
+            move(first,second)
+            check(cookie(second)==null)
+        }finally{
+            runOnMainSync {
+                SiteProfiles.resetLegacyGuard()
+                androidx.webkit.ProfileStore.getInstance().deleteProfile(name)
+            }
+            LegacySiteSessions.forget(targetContext,first.origin)
+            LegacySiteSessions.forget(targetContext,second.origin)
         }
     }
 

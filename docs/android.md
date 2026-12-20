@@ -52,6 +52,9 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - 阅读设置支持字体、行距、主题、自定义前景和背景色、页边距和翻页手势。本机可导入一个不超过 32 MiB 的 TTF、OTF、WOFF 或 WOFF2 字体。PDF 由 PDF.js 控制。摘录可跨文字节点高亮，依赖浏览器的高亮支持，跨章节或跨独立页面的摘录可能无法完整显示。
 - EPUB、TXT、CHM 及能提取章节文字的 Foliate 文档支持跨章节搜索，最多列出 100 处。可编辑、检索笔记并导出 Markdown 或 TXT。朗读可选择已加载文字，或从本章开始连续朗读。普通 TXT 只有一个章节时从文首开始。Android 依赖系统语音引擎和语音包。可调整朗读或自动翻阅速度，离开阅读器会停止。
 
+### 多服务器切换
+
+新版 WebView 每个站点使用独立配置。旧版 WebView 切站时清空共享 Cookie，仅恢复目标站点的有效会话。恢复记录在本机加密，按协议、主机和端口隔离。退出、会话过期或设备密钥不可用时需重新登录。
 ### Office 排版转换
 
 启用后，书库里的 DOC、DOCX、RTF、XLS、XLSX、PPT、PPTX、ODT、ODS 和 ODP 可保存为离线 PDF。App 保留原文件的下载来源。PDF 保留转换后的插图、表格和分页，排版受服务器字体、电子表格打印范围及 LibreOffice 兼容性影响。源文件最大 48 MiB，PDF 最大 64 MiB。宏和活跃嵌入内容不运行，助手没有网络访问。浏览器的原件下载不变，未启用转换时新版 Office 仍使用文本预览。本机导入旧版 Office 可先在其他工具转成 PDF。

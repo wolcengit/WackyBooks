@@ -290,17 +290,33 @@ class MainActivity : Activity() {
                     if (status != null) status.text=msg else settings(msg)
                 } else if (!open) status?.text="连接成功"
                 else {
-                    mobileOIDC = result.getOrThrow().optBoolean("mobileOIDC")
-                    val old = prefs.getString("origin",null)
+                    val old=prefs.getString("origin",null)
+                    val changingSite=old!=null && old!=target.origin
                     SiteProfiles.prepare(this,target)
-                    val recent = (listOf(target.origin) + prefs.getStringSet("recent",emptySet()).orEmpty()).distinct().take(5)
-                    if(old!=null && old!=target.origin) stopDownloads()
-                    prefs.edit().putString("origin",target.origin).putStringSet("recent",recent.toSet()).apply()
-                    if (old != null && old != target.origin) {
-                        stopService(Intent(this, PlaybackService::class.java))
-                        prefs.edit().remove("route").remove("last-read").remove("reader").remove("widget").apply();LibraryWidget.refresh(this)
-                        if(SiteProfiles.supported())openSite(target) else CookieManager.getInstance().removeAllCookies { openSite(target) }
-                    } else openSite(target)
+                    val recent=(listOf(target.origin)+prefs.getStringSet("recent",emptySet()).orEmpty()).distinct().take(5)
+                    fun commitTarget():Boolean {
+                        if(generation!=request||isDestroyed)return false
+                        val edit=prefs.edit().putString("origin",target.origin).putStringSet("recent",recent.toSet())
+                        if(changingSite)edit.remove("route").remove("last-read").remove("reader").remove("widget")
+                        return edit.commit()
+                    }
+                    fun opened(){
+                        if(generation!=request || isDestroyed)return
+                        mobileOIDC=result.getOrThrow().optBoolean("mobileOIDC")
+                        if(changingSite)LibraryWidget.refresh(this)
+                        openSite(target)
+                    }
+                    if(changingSite){
+                        stopDownloads();stopService(Intent(this,PlaybackService::class.java))
+                        closeVideo();disposeWeb()
+                    }
+                    if(changingSite && !SiteProfiles.supported()) {
+                        SiteProfiles.switchLegacy(this,Site(requireNotNull(old)),target,::commitTarget){ok->
+                            if(ok)opened()
+                            else if(generation==request && !isDestroyed)settings("无法安全切换站点，请稍后重试")
+                        }
+                    } else if(commitTarget())opened()
+                    else settings("无法保存站点配置")
                 }
             }
         }
@@ -487,7 +503,7 @@ class MainActivity : Activity() {
                         if (JSONObject(raw).getJSONObject("data").getString("MutationID")==data.optString("mutation"))
                             pendingAudio.edit().remove(name).apply()
                     }
-                    "expired" -> { PlaybackService.online=false;stopDownloads();stopService(Intent(this,PlaybackService::class.java)) }
+                    "expired" -> { LegacySiteSessions.forget(this,target.origin);PlaybackService.online=false;stopDownloads();stopService(Intent(this,PlaybackService::class.java)) }
                     "confirmed" -> {
                         val reader = prefs.getString("reader",null) ?: return@addWebMessageListener
                         if (reader != data.optString("reader")) return@addWebMessageListener
@@ -501,6 +517,7 @@ class MainActivity : Activity() {
                         }
                     }
                     "signout" -> {
+                        LegacySiteSessions.forget(this,target.origin)
                         PlaybackService.online=false
                         stopDownloads(true)
                         stopService(Intent(this,PlaybackService::class.java))
