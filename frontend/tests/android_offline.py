@@ -63,12 +63,16 @@ for i, (fmt, data) in enumerate(files.items(), 1):
             {'title':'Intra-chapter anchor','index':1,'fragment':'paragraph-40'}]}]
     if fmt=='webm':
         item['media']=True
+        item.update(subtitle=True,subtitleLabel='Primary language',subtitles=[{'index':0,'label':'Alternate language'}])
         item['record'].update(Position=2, Progress=16)
     items.append(item)
 
 
 def serve(route):
     path = route.request.url.split('.test/')[1]
+    if path.startswith('sub/book-7'):
+        label='Alternate caption' if '?index=' in path else 'Primary caption'
+        return route.fulfill(body=f'WEBVTT\n\n00:00:03.000 --> 00:00:06.000\n{label}\n',content_type='text/vtt')
     if path.startswith('local/'):
         fmt = items[int(path.split('-')[1].split('?')[0])-1]['format']
         content = files[fmt]
@@ -483,6 +487,11 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     page.get_by_role('button',name='打开兼容副本').click()
     settled(4)
     assert saved_video()['Position']==checkpoint['Position']
+    video=page.locator('video')
+    assert video.evaluate('v=>Array.from(v.textTracks,t=>t.label)')==['Primary language','Alternate language']
+    video.evaluate("""v=>{v.textTracks[0].mode='disabled';v.textTracks[1].mode='showing';}""")
+    page.wait_for_function("() => document.querySelector('video').textTracks[1].activeCues?.[0]?.text==='Alternate caption'")
+    print('PASS offline alternate text subtitle is selectable and displayed')
     print('PASS video decode fallback, connected-only compatibility download, stale reply isolation and position handoff')
     assert not errors, errors
     print('PASS paused video seek, page reload, immediate back, native handover and completed video replay')

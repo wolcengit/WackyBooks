@@ -519,6 +519,13 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         check(!video || sub.isBlank() || subtitle)
         val tracks=JSONArray();val tempSubs=File(directory,"$key.subparts");tempSubs.deleteRecursively()
         val choicesSub=d.optJSONArray("subtitles")
+        if(subtitle && choicesSub!=null){
+            val selected=(0 until choicesSub.length()).firstNotNullOfOrNull {i->
+                choicesSub.optJSONObject(i)?.takeIf{it.optString("id")==sub}?.optString("label")?.takeIf(String::isNotBlank)
+            }
+            if(selected!=null)meta.put("subtitleLabel",selected)
+        }
+        if(subtitle)meta.put("subtitleOffsetMs",shift)
         if(video && choicesSub!=null){
             tempSubs.mkdirs()
             for(i in 0 until minOf(12,choicesSub.length())) {

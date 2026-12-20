@@ -20,9 +20,10 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, subtitle timing and style, and offline decode fallback, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, downloaded text subtitles, subtitle timing and style, and offline decode fallback, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun exercise() {
         val reader="a".repeat(32)
         val bytes=ByteArray(400000){(it%199).toByte()}
@@ -117,6 +118,9 @@ class OfflineChecks:Instrumentation() {
                         url=="/api/book/11/manifest?outline=1"->"""{"titles":["A","B"],"outline":[{"title":"Part","children":[{"title":"B","index":1,"fragment":"inside"}]}]}""".toByteArray()
                         url=="/api/book/12/manifest?outline=1"->"""["A","B"]""".toByteArray()
                         url.startsWith("/api/book/11/chapter?index=")||url.startsWith("/api/book/12/chapter?index=")->""""<p data-anchor='inside'>Chapter ${url.last()}</p>"""".toByteArray()
+                        url=="/api/book/22/file"->video
+                        url=="/api/book/22/subtitle?track=first&shiftMs=500"->"WEBVTT\n\n00:00:01.500 --> 00:00:04.500\nSelected text\n".toByteArray()
+                        url=="/api/book/22/subtitle?track=second"->"WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nAlternate text\n".toByteArray()
                         url=="/api/book/15/file?office=pdf"->"%PDF-1.7 fixture".toByteArray()
                         url=="/api/book/13/file?comic=cbz"->comic.copyOfRange(range,comic.size)
                         url=="/api/book/9/file"->video.copyOfRange(range,video.size)
@@ -225,6 +229,17 @@ class OfflineChecks:Instrumentation() {
             check(shelf.entry("book-16")?.getString("format")=="docx")
             shelf.remove("book-16")
             officeAvailable.set(true)
+            val subtitles=JSONObject("""{"kind":"book","id":22,"format":"webm","title":"Text subtitles","video":true,
+                "subtitle":"first","delay":0.5,"subtitles":[{"id":"first","label":"Default language"},{"id":"second","label":"Alternate language"}]}""")
+            shelf.download(subtitles){_,_->}
+            val meta=requireNotNull(shelf.entry("book-22"))
+            check(meta.getString("subtitleLabel")=="Default language" && meta.getLong("subtitleOffsetMs")==500L)
+            check(meta.getJSONArray("subtitles").getJSONObject(0).getString("label")=="Alternate language")
+            val selected=VideoSubtitles.read(shelf.subtitle("book-22").inputStream())
+            val alternate=VideoSubtitles.read(shelf.subtitle("book-22",1).inputStream())
+            check(selected.text(1200,0).isEmpty() && selected.text(1800,0)=="Selected text" && alternate.text(1200,0)=="Alternate text")
+            check(shelf.verify("book-22")=="ok")
+            shelf.remove("book-22")
             val converted=JSONObject("""{"kind":"book","id":10,"format":"webm","title":"Conversion","convert":true,"subtitle":"s1"}""")
             check(runCatching {shelf.download(converted){n,total->if(n in 1 until total)error("paused")}}.isFailure)
             check(shelf.partial("book-10").length() in 1 until convertedVideo.size.toLong())

@@ -214,7 +214,7 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
         if(shelf!=null) {
             subtitleDelay=0  // The downloaded default track already carries its requested offset.
             val file=shelf.subtitle("book-$id")
-            if(file.isFile)setSubtitle("离线字幕",localSubtitle(file))
+            if(file.isFile)setSubtitle(shelf.entry("book-$id")?.optString("subtitleLabel").orEmpty().ifBlank{"离线字幕"},localSubtitle(file))
         }else input.optString("subtitle").takeIf(String::isNotBlank)?.let(::onlineSubtitle)
     }
 
@@ -229,7 +229,10 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
         if(shelf!=null){
             val key="book-$id"
             val standard=shelf.subtitle(key)
-            if(standard.isFile)choices.add("离线字幕" to {setSubtitle("离线字幕",localSubtitle(standard))})
+            if(standard.isFile){
+                val name=shelf.entry(key)?.optString("subtitleLabel").orEmpty().ifBlank{"离线字幕"}
+                choices.add("字幕 · $name" to {setSubtitle(name,localSubtitle(standard))})
+            }
             val tracks=shelf.entry(key)?.optJSONArray("subtitles")
             if(tracks!=null)for(i in 0 until tracks.length()){
                 val item=tracks.getJSONObject(i);val name=item.optString("label");val file=shelf.subtitle(key,item.getInt("index"))

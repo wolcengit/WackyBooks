@@ -967,7 +967,7 @@ async function show(e,override) {
         if(s.closed)restore(here.Progress===100?0:here.Position||0);
         if(s.offlineFailure)fallback('原生播放器打不开当前副本。可以尝试页面播放或下载兼容副本。');
       };
-      if(e.subtitle)el.append(Object.assign(node('track'),{kind:'subtitles',src:'/sub/'+key,default:true,label:'离线字幕'}));
+      if(e.subtitle)el.append(Object.assign(node('track'),{kind:'subtitles',src:'/sub/'+key,default:true,label:e.subtitleLabel||'离线字幕'}));
       for(const t of e.subtitles||[])el.append(Object.assign(node('track'),{kind:'subtitles',src:'/sub/'+key+'?index='+t.index,label:t.label}));
       el.onloadedmetadata=()=>restore(resume);
       el.onplaying=()=>{if(!native){watching=true;el.flush();}};
