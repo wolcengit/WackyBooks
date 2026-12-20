@@ -1,5 +1,5 @@
 <script setup>
-import { fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, touchEdgeSizes, touchEdgeActions, touchEdgeSetting, saveTouchEdge, paperStyle, touchPaging, textRange,annotationSelection,chapterTextLayers,highlightColors,highlightPalette,paintHighlights,pdfTextLayers,watchPDFLayers,readerBrightness,readerBrightnessKey,pdfDisplayMode,pdfDisplayModes,setPDFDisplay,searchSections,searchPDF,notesText,saveText,readAloud } from '../lib/readingTools.js';
+import { fontStyle, importFont, forgetFont, narrate, stopNarration, narrationBookmark, paperThemes, touchModes, touchEdgeSizes, touchEdgeActions, touchEdgeSetting, saveTouchEdge, paperStyle, touchPaging, textRange,annotationSelection,chapterTextLayers,highlightColors,highlightPalette,paintHighlights,pdfTextLayers,watchPDFLayers,readerBrightness,readerBrightnessKey,pdfDisplayMode,pdfDisplayModes,setPDFDisplay,searchSections,searchPDF,notesText,saveText,readAloud } from '../lib/readingTools.js';
 import { clock } from '../composables/useAudio.js';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Bookmark, Share2 } from '@lucide/vue';
@@ -17,6 +17,8 @@ const highlights = new Map();
 const api = '/api/annotations?id=' + item.ID;
 const owner = session.identity.value || {};
 const storageKey = 'wackybooks:shelf:' + owner.readerKey + ':book-' + item.ID;
+const speechKey=storageKey+':narration-online';
+const canResumeSpeech=ref(false);
 const line = ref(Number(localStorage.getItem('wb-line')) || 0);
 const font = ref(localStorage.getItem('wb-font') || '');
 function documents() {
@@ -128,11 +130,12 @@ async function typeface(event){
     custom.value=localStorage.getItem('wb-custom-font');font.value=localStorage.getItem('wb-font')||'';decorate();
   }catch(e){error.value='无法设置字体。'+e.message;}
 }
-function continuous(){
+function continuous(resume=false){
   const source=reader.sections();if(!source)return;
   const start=item.Format==='txt' && source.frame?0:reader.position.value;
   audio.pause();dialog.value.close();
-  narrate(source,start,reader.setPage,nativeSend(),speed.value,message=>session.notice.value=message);
+  narrate(source,start,reader.setPage,nativeSend(),speed.value,message=>session.notice.value=message,
+    {key:speechKey,version:reader.mark()?.ContentVersion,resume});
 }
 function speak(){
   stopNarration(nativeSend());
@@ -154,6 +157,7 @@ function relocate(m) {
   change();
 }
 function show() {
+  canResumeSpeech.value=!!narrationBookmark(speechKey,reader.mark()?.ContentVersion);
   editing.value=conflictNote.value=null;history.value=[];hits.value=[];nextHit.value=null;filter.value='';
   const mark=reader.mark(),selected=annotationSelection(annotationLayers(mark),mark?.Position);
   offset=selected?.Offset||0;selectedPosition=selected?.Position;
@@ -262,7 +266,8 @@ listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.er
       <button v-if="nextHit" :disabled="busy" @click="find(true)">继续搜索</button>
     </div>
     <section class="wrap"><select v-model.number="speed" aria-label="朗读与滚屏速度"><option v-for="n in [0.5,1,1.5,2]" :key="n" :value="n">{{ n }}×</option></select>
-      <button v-if="client.capabilities>=3 || canSpeak" @click="speak">朗读</button><button v-if="(client.narration || !client.capabilities && canSpeak) && reader.sections()" @click="continuous">从本章连续朗读</button><button v-if="client.capabilities>=3 || canSpeak" @click="stopNarration(nativeSend())">停止朗读</button>
+      <button v-if="client.capabilities>=3 || canSpeak" @click="speak">朗读</button><button v-if="(client.narration || !client.capabilities && canSpeak) && reader.sections()" @click="continuous()">从本章连续朗读</button>
+      <button v-if="canResumeSpeech && (client.narration || !client.capabilities && canSpeak) && reader.sections()" @click="continuous(true)">继续上次朗读</button><button v-if="client.capabilities>=3 || canSpeak" @click="stopNarration(nativeSend())">停止朗读</button>
       <button @click="scroll">{{ auto?'停止自动翻阅':'自动翻阅' }}</button>
     </section>
     <section class="wrap">

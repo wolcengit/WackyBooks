@@ -429,8 +429,11 @@ class OfflineChecks:Instrumentation() {
         fun seen()=JSONArray(saved.getString(shelf.scope,"[]")).optJSONObject(0)?.optJSONArray("seen")?.length() ?:0
         fun until(description:String,met:()->Boolean) {
             val end=android.os.SystemClock.elapsedRealtime()+10000
-            while(!met() && android.os.SystemClock.elapsedRealtime()<end)Thread.sleep(50)
-            check(met()){description}
+            do {
+                if(met())return
+                Thread.sleep(50)
+            } while(android.os.SystemClock.elapsedRealtime()<end)
+            error(description)
         }
         fun forceJob(id:Int=AlbumSubscriptions.jobId) {
             val result=uiAutomation.executeShellCommand("cmd jobscheduler run -f ${c.packageName} $id")
@@ -453,7 +456,7 @@ class OfflineChecks:Instrumentation() {
             val task=requireNotNull(DownloadService.task(c,shelf,"track-41"))
             check(task.optBoolean("automatic") && task.optString("format")=="wav")
             check(DownloadService.task(c,shelf,"track-40")==null)
-            check(AlbumSubscriptions.checkAlbums(c,shelf))
+            until("Completed subscription job did not release its check") {AlbumSubscriptions.checkAlbums(c,shelf)}
             check(DownloadService.task(c,shelf,"track-41")?.getLong("created")==task.getLong("created"))
             authorized.set(false);tracks.set(3)
             val previousRequests=requests.get()

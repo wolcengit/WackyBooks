@@ -286,7 +286,15 @@ let narration;
 export function stopNarration(send){
   narration?.abort();narration=null;readAloud('',send);
 }
-export async function narrate(source,start,move,send,rate,failed){
+export function narrationBookmark(key,version){
+  if(!key || !version)return null;
+  try {
+    const saved=JSON.parse(localStorage.getItem(key));
+    return saved?.version===version && Number.isInteger(saved.index) && saved.index>=0 &&
+      Number.isInteger(saved.offset) && saved.offset>=0 && typeof saved.fingerprint==='string' ? saved : null;
+  } catch {return null;}
+}
+export async function narrate(source,start,move,send,rate,failed,{key,version,resume=false}={}){
   stopNarration(send);
   const controller=narration=new AbortController(),signal=controller.signal;
   function say(text){
@@ -306,23 +314,41 @@ export async function narrate(source,start,move,send,rate,failed){
       }
     });
   }
+  const restored=resume?narrationBookmark(key,version):null;
+  const first=restored?.index<source.titles.length ? restored.index : start;
+  function checkpoint(index,offset,text) {
+    try {
+      if(key && version)localStorage.setItem(key,JSON.stringify({version,index,offset,fingerprint:String(textFingerprint(text,offset))}));
+    } catch { /* Continue reading if local storage is full. */ }
+  }
   try {
-    for(let index=start;index<source.titles.length;index++){
+    for(let index=first;index<source.titles.length;index++){
       const text=await source.sectionText(index);signal.throwIfAborted();
       if(!text.trim())continue;
       if(index!==start)await move(index);
-      for(let pos=0;pos<text.length;){
+      const offset=index===restored?.index && restored.offset<=text.length &&
+        restored.fingerprint===String(textFingerprint(text,restored.offset)) ? restored.offset : 0;
+      for(let pos=offset;pos<text.length;){
         signal.throwIfAborted();
         let end=Math.min(pos+(send?1400:220),text.length);
-        if(end<text.length){
+        const paragraph=text.indexOf('\n',pos);
+        if(paragraph>=pos && paragraph<end)end=paragraph+1;
+        else if(end<text.length){
           const split=text.slice(pos,end).search(/[。！？.!?\n][^。！？.!?\n]*$/);
           if(split>=30)end=pos+split+1;
           if(/[\uD800-\uDBFF]/.test(text[end-1]))end--;
         }
-        const part=text.slice(pos,end).trim();pos=end;
-        if(part)await say(part);
+        const part=text.slice(pos,end).trim();
+        if(part){
+          checkpoint(index,pos,text);
+          await say(part);
+          signal.throwIfAborted();
+        }
+        pos=end;
+        checkpoint(index,pos,text);
       }
     }
+    try {if(key && version)localStorage.removeItem(key);} catch {}
   }catch(e){if(!signal.aborted)failed(e.message);}
   finally{if(narration===controller)narration=null;}
 }
