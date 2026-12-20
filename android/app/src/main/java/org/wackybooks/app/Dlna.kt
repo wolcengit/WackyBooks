@@ -81,25 +81,39 @@ internal object Dlna {
     }
 }
 
+/** Compatibility output is a new stream whose zero represents a position in the source. */
+internal class CastTranscode(start:Long,private val options:Map<String,String> = emptyMap()){
+    val offset=start.coerceIn(0,4294967295L*1000)/1000*1000
+    fun position(relative:Long)=if(relative>Long.MAX_VALUE-offset)Long.MAX_VALUE else offset+relative.coerceAtLeast(0)
+    fun path(id:Long)=buildString {
+        append("/api/book/$id/file?compat=1&start="+offset/1000)
+        for(name in listOf("tone","audio","bitmap","delay")){
+            options[name]?.takeIf {it.isNotBlank()}?.let {append("&$name="+android.net.Uri.encode(it))}
+        }
+    }
+}
+
 /** A selected renderer receives only one short-lived, peer-bound media URL. */
 internal class CastRelay(private val peer:InetAddress,private val site:Site,private val id:Long,
-                         private val shelf:OfflineShelf?,format:String,private val captions:ByteArray?=null):Closeable {
+                         private val shelf:OfflineShelf?,format:String,private val captions:ByteArray?=null,private val transcode:CastTranscode?=null):Closeable {
+    init {require(transcode==null || shelf==null)}
     private val local=DatagramSocket().use{it.connect(peer,1900);it.localAddress}
     private val server=ServerSocket(0,4,local)
-    private val path="/"+UUID.randomUUID()+"."+format.takeIf{it.matches(Regex("[a-z0-9]{2,6}"))}.orEmpty()
+    private val path="/"+UUID.randomUUID()+"."+(if(transcode!=null)"mp4" else format).takeIf{it.matches(Regex("[a-z0-9]{2,6}"))}.orEmpty()
     private val address="http://"+local.hostAddress+":"+server.localPort
     val url=address+path
     private val subtitlePath=captions?.let {"$path.srt"}
     val subtitleURL=subtitlePath?.let {address+it}
-    private val videoType=LocalFormats.mime(format) ?: URLConnection.guessContentTypeFromName(path) ?: "video/mp4"
+    private val videoType=if(transcode!=null)"video/mp4" else LocalFormats.mime(format) ?: URLConnection.guessContentTypeFromName(path) ?: "video/mp4"
     fun transportArguments(withSubtitles:Boolean=true):String {
-        val meta=subtitleURL?.takeIf {withSubtitles}?.let {track->
-            """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:sec="http://www.sec.co.kr/"><item id="0" parentID="-1" restricted="1"><dc:title>WackyBooks</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:$videoType:*">$url</res><sec:CaptionInfoEx sec:type="srt">$track</sec:CaptionInfoEx></item></DIDL-Lite>"""
-        }.orEmpty()
+        val subtitle=subtitleURL?.takeIf {withSubtitles}
+            ?.let {"""<sec:CaptionInfoEx sec:type="srt">$it</sec:CaptionInfoEx>"""}.orEmpty()
+        val meta="""<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:sec="http://www.sec.co.kr/"><item id="0" parentID="-1" restricted="1"><dc:title>WackyBooks</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:$videoType:*">$url</res>$subtitle</item></DIDL-Lite>"""
         return "<CurrentURI>"+android.text.TextUtils.htmlEncode(url)+"</CurrentURI><CurrentURIMetaData>"+
             android.text.TextUtils.htmlEncode(meta)+"</CurrentURIMetaData>"
     }
     private val cookie=if(shelf==null)site.cookie() else null
+    private val upstream=ConcurrentHashMap.newKeySet<HttpURLConnection>()
     private val clients=ConcurrentHashMap.newKeySet<Socket>()
     private val pool=Executors.newFixedThreadPool(5)
     init {
@@ -131,7 +145,7 @@ internal class CastRelay(private val peer:InetAddress,private val site:Site,priv
         fun reply(type:String,size:Long,contentRange:String?){
             val status=if(contentRange==null)"200 OK" else "206 Partial Content"
             val headers=buildString {
-                append("HTTP/1.1 $status\r\nConnection: close\r\nAccept-Ranges: bytes\r\nContent-Type: $type\r\n")
+                append("HTTP/1.1 $status\r\nConnection: close\r\nAccept-Ranges: ${if(transcode!=null && !isSubtitle)"none" else "bytes"}\r\nContent-Type: $type\r\n")
                 append("transferMode.dlna.org: Streaming\r\nCache-Control: no-store\r\n")
                 if(size>=0)append("Content-Length: $size\r\n")
                 if(contentRange!=null)append("Content-Range: $contentRange\r\n")
@@ -162,15 +176,33 @@ internal class CastRelay(private val peer:InetAddress,private val site:Site,priv
             }
         }else{
             require(cookie!=null && cookie==site.cookie())
-            val c=site.connect("/api/book/$id/file",cookie)
+            if(transcode!=null && range!=null && range.substringAfter('=').substringBefore('-').toLong()!=0L){
+                out.write("HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\nAccept-Ranges: none\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                return
+            }
+            val c=site.connect(transcode?.path(id) ?: "/api/book/$id/file",cookie)
+            upstream.add(c)
             try{
+                if(server.isClosed)return
                 c.requestMethod=request[0];c.setRequestProperty("Accept-Encoding","identity")
-                if(range!=null)c.setRequestProperty("Range",range)
-                check(c.responseCode in listOf(200,206))
-                reply(c.contentType?:"video/mp4",c.contentLengthLong,c.getHeaderField("Content-Range"))
+                if(transcode==null && range!=null)c.setRequestProperty("Range",range)
+                val status=c.responseCode
+                if(status !in listOf(200,206)){
+                    out.write("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                    return
+                }
+                if(transcode!=null)check(status==200 && c.contentType?.substringBefore(';')=="video/mp4")
+                reply(c.contentType?:videoType,c.contentLengthLong,c.getHeaderField("Content-Range"))
                 if(!head)c.inputStream.use {it.copyTo(out,65536)}
-            }finally{c.disconnect()}
+            }finally{upstream.remove(c);c.disconnect()}
         }
     }
-    override fun close(){server.close();clients.forEach{runCatching{it.close()}};pool.shutdownNow()}
+    override fun close(){
+        server.close();clients.forEach{runCatching{it.close()}}
+        upstream.forEach{connection->
+            // Disconnect can wait on a blocking read. Keep the UI responsive.
+            Thread {runCatching {connection.disconnect()}}.apply {isDaemon=true;start()}
+        }
+        pool.shutdownNow()
+    }
 }

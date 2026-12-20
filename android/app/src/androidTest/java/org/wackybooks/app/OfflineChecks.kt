@@ -29,7 +29,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);testDirectory=arguments?.getString("directoryFixture")=="true";testNarration=arguments?.getString("narrationFixture")=="true";start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control, range relay and optional subtitle transfer, encrypted resumable staging, shelf records, range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"})${if(testDirectory)" and system directory grant/recovery" else ""}, authenticated document backup and legacy restore, local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions${if(testNarration)", background TTS with media controls and resume" else ""}, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control, range relay, transcode relay and subtitle timeline, encrypted resumable staging, shelf records, range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"})${if(testDirectory)" and system directory grant/recovery" else ""}, authenticated document backup and legacy restore, local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions${if(testNarration)", background TTS with media controls and resume" else ""}, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -41,6 +41,7 @@ class OfflineChecks:Instrumentation() {
         val shelf=OfflineShelf(targetContext,site,reader)
         val other=OfflineShelf(targetContext,site,"b".repeat(32))
         var resumed=false
+        val castRequests=java.util.concurrent.CopyOnWriteArrayList<String>()
         val corruptRange=java.util.concurrent.atomic.AtomicBoolean(false)
         val oidcAccepted=CountDownLatch(1)
         val verifier="11111111-1111-1111-1111-11111111111122222222-2222-2222-2222-222222222222"
@@ -80,7 +81,8 @@ class OfflineChecks:Instrumentation() {
                     val input=it.getInputStream().buffered()
                     fun line()=generateSequence { input.read().takeIf { b->b>=0 && b!=10 } }
                         .map { b->b.toChar() }.joinToString("").trimEnd('\r')
-                    val wireURL=line().split(' ')[1]
+                    val request=line().split(' ')
+                    val wireURL=request[1]
                     val url=wireURL.removeSuffix("&offline=1").removeSuffix("?offline=1")
                     val headers=generateSequence {line()}.takeWhile {h->h.isNotEmpty()}.toList()
                     val range=headers.firstOrNull {h->h.startsWith("Range:",true)}?.substringAfter("bytes=")?.substringBefore('-')?.toInt() ?: 0
@@ -172,6 +174,12 @@ class OfflineChecks:Instrumentation() {
                         url=="/api/book/21/download"->"badcopy!".toByteArray()
                         url=="/api/book/15/file?office=pdf"->"%PDF-1.7 fixture".toByteArray()
                         url=="/api/book/13/file?comic=cbz"->comic.copyOfRange(range,comic.size)
+                        url.startsWith("/api/book/9/file?compat=1") -> {
+                            check(headers.none {h->h.startsWith("Range:",true)})
+                            check(headers.any {h->h.equals("Cookie: wacky_session=offline-test",true)})
+                            castRequests.add(request[0]+" "+url)
+                            convertedVideo
+                        }
                         url=="/api/book/9/file"->video.copyOfRange(range,video.size)
                         url=="/api/book/9/subtitle?track=fixture&shiftMs=0"->"WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nSubtitle fixture\n\n".toByteArray()
                         attachment=="/api/book/10/file"->{
@@ -198,7 +206,7 @@ class OfflineChecks:Instrumentation() {
                     val length=if(attachment=="/api/book/10/subtitle" && attempts==1)7 else payload.size
                     val comicHeader=if(url=="/api/book/13/file?comic=cbz")"Content-Type: application/vnd.comicbook+zip\r\n" else ""
                     val officeHeader=if(url=="/api/book/15/file?office=pdf")"Content-Type: application/pdf\r\n" else ""
-                    val transferHeaders=(if(url=="/")"Content-Type: text/html; charset=utf-8\r\n" else "")+officeHeader+comicHeader+(if(preparing)"X-Wacky-Preparing: 1\r\nRetry-After: 1\r\n" else "")+
+                    val transferHeaders=(if(url.startsWith("/api/book/9/file?compat=1"))"Content-Type: video/mp4\r\n" else "")+(if(url=="/")"Content-Type: text/html; charset=utf-8\r\n" else "")+officeHeader+comicHeader+(if(preparing)"X-Wacky-Preparing: 1\r\nRetry-After: 1\r\n" else "")+
                         (tag?.let {"ETag: $it\r\n"} ?: "")
                     val out=it.getOutputStream();out.write("HTTP/1.1 $status\r\nConnection: close\r\n${pages}${transferHeaders}Content-Length: $length\r\n\r\n".toByteArray());out.write(payload);out.flush()
                 }}
@@ -411,6 +419,31 @@ class OfflineChecks:Instrumentation() {
                     check(c.responseCode==206 && c.contentLengthLong==10000L)
                     check(c.inputStream.use {it.readBytes()}.contentEquals(bytes.copyOfRange(260000,270000)))
                 }finally{c.disconnect()}
+            }
+            val transcode=CastTranscode(2700,mapOf("audio" to "1","tone" to "PQ"))
+            check(transcode.offset==2000L && transcode.position(3500)==5500L)
+            val timed=VideoSubtitles.read("WEBVTT\n\n00:00:03.000 --> 00:00:04.000\nClip caption\n".byteInputStream())
+            val shifted=requireNotNull(timed.srt(250-transcode.offset))
+            check(shifted.decodeToString().contains("00:00:01,250 --> 00:00:02,250"))
+            CastRelay(InetAddress.getByName("127.0.0.1"),site,9,null,"webm",shifted,transcode).use {relay->
+                val expected="/api/book/9/file?compat=1&start=2&tone=PQ&audio=1"
+                fun request(method:String,range:String?,checkResponse:(java.net.HttpURLConnection)->Unit){
+                    val connection=java.net.URL(relay.url).openConnection() as java.net.HttpURLConnection
+                    try {
+                        connection.requestMethod=method
+                        connection.readTimeout=5000
+                        if(range!=null)connection.setRequestProperty("Range",range)
+                        checkResponse(connection)
+                    } finally {connection.disconnect()}
+                }
+                check(relay.url.endsWith(".mp4"))
+                request("HEAD",null){check(it.responseCode==200 && it.getHeaderField("Accept-Ranges")=="none")}
+                request("GET","bytes=10-"){check(it.responseCode==416)}
+                request("GET","bytes=0-"){
+                    check(it.responseCode==200 && it.contentType=="video/mp4")
+                    check(it.inputStream.use {input->input.readBytes()}.contentEquals(convertedVideo))
+                }
+                check(castRequests==listOf("HEAD $expected","GET $expected")){castRequests}
             }
             java.io.RandomAccessFile(encrypted,"rw").use {f->val b=f.read();f.seek(0);f.write(b xor 1)}
             check(runCatching {shelf.open("book-1").use {it.read()}}.isFailure)

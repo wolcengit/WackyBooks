@@ -65,30 +65,36 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
     }
     private var presentation:android.app.Presentation?=null
     private var remote:CastSession?=null
-    private fun wireless(){
+    private fun wireless(compatible:Boolean=false){
         if(remote!=null)return
         presentation?.dismiss();player.pause();announce()
         val format=shelf?.entry("book-$id")?.optString("format") ?: input.optString("format","mp4")
         val start=positionMs
         val captions=timeline?.takeIf {externalSubtitle}
         val delay=subtitleDelay
+        val transcode=if(compatible && shelf==null)CastTranscode(start,
+            listOf("tone","audio","bitmap","delay").associateWith {input.optString(it)}) else null
         val session=CastSession(host,site,id,shelf,format,{ms,total->
             val duration=if(total>0)total else durationMs
             if(duration>0)report(JSONObject().put("type","videoState").put("id",id).put("position",ms/1000).put("progress",(ms*100/duration).coerceIn(0,99)))
         },{last->
             remote=null
             if(!released && last!=start){opened=false;jump(last);player.pause()}
-        },captions?.let {text->{text.srt(delay)}})
+        },captions?.let {text->{offset:Long->text.srt(delay-offset)}},transcode)
         remote=session;session.search(start)
     }
     private fun cast(){
         val displays=host.getSystemService(android.hardware.display.DisplayManager::class.java)
             .getDisplays(android.hardware.display.DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-        val entries=displays.map {it.name}.toMutableList();entries.add("搜索 DLNA 电视");entries.add("连接系统无线显示器")
+        val entries=displays.map {it.name}.toMutableList()
+        val direct=entries.size;entries.add("搜索 DLNA 电视")
+        val compatible=entries.size.takeIf {shelf==null}
+        if(compatible!=null)entries.add("搜索 DLNA 电视 · 兼容转码")
+        val system=entries.size;entries.add("连接系统无线显示器")
         if(presentation!=null)entries.add("停止投屏")
         AlertDialog.Builder(host).setTitle("选择显示设备").setItems(entries.toTypedArray()){_,index->
-            if(index==displays.size){wireless();return@setItems}
-            if(index==displays.size+1){runCatching{host.startActivity(Intent(Settings.ACTION_CAST_SETTINGS))}.onFailure {toast("设备不支持系统投屏")};return@setItems}
+            if(index==direct || index==compatible){wireless(index==compatible);return@setItems}
+            if(index==system){runCatching{host.startActivity(Intent(Settings.ACTION_CAST_SETTINGS))}.onFailure {toast("设备不支持系统投屏")};return@setItems}
             presentation?.dismiss()
             if(index>=displays.size)return@setItems
             runCatching {
