@@ -483,10 +483,11 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     }""")
     assert page.get_by_role('button',name='打开兼容副本').count()==0
     page.wait_for_function("() => sent.some(m=>m.action==='compatibleVideo'&&!m.enqueue)")
-    page.evaluate("compatibleReply('ready',{...items[6],saved:100,format:'mp4'})")
+    page.evaluate("compatibleReply('ready',{...items[6],saved:100,format:'mp4',sdrFrom:'HLG'})")
     page.get_by_role('button',name='打开兼容副本').click()
     settled(4)
     assert saved_video()['Position']==checkpoint['Position']
+    page.get_by_text('HDR 转 SDR · HLG',exact=True).wait_for()
     video=page.locator('video')
     assert video.evaluate('v=>Array.from(v.textTracks,t=>t.label)')==['Primary language','Alternate language']
     video.evaluate("""v=>{v.textTracks[0].mode='disabled';v.textTracks[1].mode='showing';}""")

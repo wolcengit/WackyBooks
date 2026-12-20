@@ -394,6 +394,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             .put("media",kind=="track" || video).put("image",d.optBoolean("image"))
             .put("artist",d.optString("artist")).put("album",d.optString("album"))
             .put("order",d.optInt("order")).put("saved",System.currentTimeMillis())
+        if(video && convert)d.optString("tone").takeIf{it in setOf("PQ","HLG")}?.let{meta.put("sdrFrom",it)}
         val offsets=saved?.getJSONArray("offsets") ?: JSONArray().put(0)
         if(saved!=null){
             RandomAccessFile(tmp,"rw").use {f->val n=offsets.getLong(offsets.length()-1);require(n<=f.length());f.setLength(n)}

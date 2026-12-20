@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, downloaded text subtitles, subtitle timing and style, and offline decode fallback, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -124,7 +124,9 @@ class OfflineChecks:Instrumentation() {
                         url=="/api/book/15/file?office=pdf"->"%PDF-1.7 fixture".toByteArray()
                         url=="/api/book/13/file?comic=cbz"->comic.copyOfRange(range,comic.size)
                         url=="/api/book/9/file"->video.copyOfRange(range,video.size)
-                        attachment=="/api/book/10/file"->if(preparing)ByteArray(0) else convertedVideo.copyOfRange(range,convertedVideo.size)
+                        attachment=="/api/book/10/file"->{
+                            check(url.contains("tone=PQ"));if(preparing)ByteArray(0) else convertedVideo.copyOfRange(range,convertedVideo.size)
+                        }
                         attachment=="/api/book/10/cover"->"cover fixture".toByteArray()
                         attachment=="/api/book/10/subtitle"->if(attempts==1)"WEB".toByteArray() else "WEBVTT\n".toByteArray().let { data->data.copyOfRange(range,data.size) }
                         url.contains("/file")->bytes.copyOfRange(range,bytes.size)
@@ -240,7 +242,7 @@ class OfflineChecks:Instrumentation() {
             check(selected.text(1200,0).isEmpty() && selected.text(1800,0)=="Selected text" && alternate.text(1200,0)=="Alternate text")
             check(shelf.verify("book-22")=="ok")
             shelf.remove("book-22")
-            val converted=JSONObject("""{"kind":"book","id":10,"format":"webm","title":"Conversion","convert":true,"subtitle":"s1"}""")
+            val converted=JSONObject("""{"kind":"book","id":10,"format":"webm","title":"Conversion","convert":true,"subtitle":"s1","tone":"PQ"}""")
             check(runCatching {shelf.download(converted){n,total->if(n in 1 until total)error("paused")}}.isFailure)
             check(shelf.partial("book-10").length() in 1 until convertedVideo.size.toLong())
             check(runCatching {shelf.download(converted){_,_->}}.isFailure && shelf.file("book-10")==null)
@@ -248,6 +250,7 @@ class OfflineChecks:Instrumentation() {
             check(attachmentRequests==mapOf("/api/book/10/file" to 3,"/api/book/10/cover" to 1,"/api/book/10/subtitle" to 2)) {attachmentRequests.toString()}
             check(strongRanges==listOf("/api/book/10/file","/api/book/10/subtitle")) {strongRanges.toString()}
             check(shelf.subtitle("book-10").readText()=="WEBVTT\n")
+            check(shelf.entry("book-10")?.getString("sdrFrom")=="PQ")
             check(shelf.open("book-10").use {it.readBytes()}.contentEquals(convertedVideo))
             check(shelf.verify("book-10")=="ok")
             shelf.subtitle("book-10").writeText("WEBVXX\n")

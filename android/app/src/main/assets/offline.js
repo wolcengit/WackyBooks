@@ -944,6 +944,7 @@ async function show(e,override) {
         send('video',{id,position:Math.floor(at)});
       }
       if(e.kind!=='local'){tools.hidden=false;tools.append(button('原生播放',prepareNative));}
+      if(e.sdrFrom==='PQ'||e.sdrFrom==='HLG'){tools.hidden=false;tools.append(node('small','HDR 转 SDR · '+e.sdrFrom));}
       const checkCompatible=()=>send('compatibleVideo',{key,request:compatible.request,saved:e.saved});
       wake.signal.addEventListener('abort',()=>clearTimeout(timer),{once:true});
       el.compatibleResult=result=>{
