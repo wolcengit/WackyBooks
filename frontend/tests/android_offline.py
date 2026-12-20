@@ -47,6 +47,7 @@ def serve(route):
             return route.fulfill(body=content,content_type='video/webm',headers={'Accept-Ranges':'bytes'})
         return route.fulfill(body=content,content_type='text/plain')
     if path=='appearance.css':return route.fulfill(path=ROOT/'frontend/src/styles/appearance.css',content_type='text/css')
+    if path=='readerZoom.js':return route.fulfill(path=ROOT/'frontend/src/lib/readerZoom.js',content_type='text/javascript')
     if path=='readingTools.js':return route.fulfill(path=ROOT/'frontend/src/lib/readingTools.js',content_type='text/javascript')
     file = (BUNDLES if path.startswith('vendor/') else ASSETS) / path
     if not file.is_file():
@@ -85,6 +86,10 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     page.get_by_text('本批 1 处',exact=True).wait_for()
     page.get_by_role('button',name='关闭',exact=True).click()
     page.get_by_text('设置',exact=True).click()
+    page.get_by_label('屏幕亮度').evaluate("""el=>{el.value=62;el.dispatchEvent(new Event('change',{bubbles:true}));}""")
+    assert page.evaluate("sent.filter(x=>x.action==='readingBrightness').at(-1)?.value") == 0.62
+    page.get_by_role('button',name='跟随系统').click()
+    assert page.evaluate("sent.filter(x=>x.action==='readingBrightness').at(-1)?.value") == -1
     page.locator('dialog select').filter(has_text='自定义').select_option('custom')
     assert page.locator('dialog input[type=color]').first.is_visible()
     font=Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')

@@ -93,6 +93,7 @@ class MainActivity : Activity() {
         val key=prefs.getString("reader",null) ?: return
         DownloadService.stop(this,OfflineShelf(this,Site(origin),key),clear)
     }
+    private fun readerBrightness(value:Double)=if(!value.isFinite() || value<=0) -1f else value.toFloat().coerceIn(.03f,1f)
     private fun readerMode(enabled:Boolean) {
         reading=enabled
         if(enabled && prefs.getBoolean("awake",false)) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -362,7 +363,7 @@ class MainActivity : Activity() {
                     "preferences" -> {
                         val edit=prefs.edit()
                         for(name in listOf("volume","awake","lock")) if(data.has(name)) edit.putBoolean(name,data.optBoolean(name))
-                        if(data.has("brightness")) edit.putFloat("brightness",data.optDouble("brightness",-1.0).let {if(it<0) -1f else it.toFloat().coerceIn(0.03f,1f)})
+                        if(data.has("brightness")) edit.putFloat("brightness",readerBrightness(data.optDouble("brightness",-1.0)))
                         edit.apply();LibraryWidget.refresh(this);readerMode(reading);client()
                     }
                     "video" -> startVideo(target,data)
@@ -655,6 +656,10 @@ class MainActivity : Activity() {
                 "speak" -> actions.speak(d)
                 "exportText" -> actions.export(d)
                 "reading" -> readerMode(d.optBoolean("value"))
+                "readingBrightness" -> {
+                    prefs.edit().putFloat("brightness",readerBrightness(d.optDouble("value",-1.0))).apply()
+                    readerMode(reading)
+                }
                 "flushTracks" -> flushTracks(target,key,shelf,view)
                 "resolveTrack" -> {
                     val id=d.optLong("id")
@@ -827,7 +832,7 @@ class MainActivity : Activity() {
                             if(!PlaybackService.ownsPending(target,key,e.optLong("id")))e.put("conflict",pending.optJSONObject("conflict"))
                         }
                     }
-                    val result=shelf.storageUsage(items).put("items",items).put("reader",key).put("afterClean",d.optBoolean("afterClean")).toString()
+                    val result=shelf.storageUsage(items).put("items",items).put("reader",key).put("brightness",prefs.getFloat("brightness",-1f).toDouble()).put("afterClean",d.optBoolean("afterClean")).toString()
                     runOnUiThread { if (view===web) reply.postMessage(result) }
                 }
             }

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch } from 'vue';
 import { LoaderCircle, RefreshCw } from '@lucide/vue';
+import { restorePDFDisplay } from '../lib/readingTools.js';
 import { Button } from '@/components/ui/button';
 
 const props = defineProps({ src: { type: String, required: true }, initialPage: Number });
@@ -29,6 +30,7 @@ watch(frame, (element, _, cleanup) => {
   }
   function restore() {
     if (frame.value !== element) return;
+    restorePDFDisplay(element.contentWindow.PDFViewerApplication);
     if (props.initialPage != null) pdf.currentPageNumber = Math.min(pdf.pagesCount, props.initialPage + 1);
     // A delayed initial layout (including the local PDF.js history) can
     // emit page 1 even after documentinit. Do not turn it into a user edit.
@@ -93,7 +95,7 @@ watch(frame, (element, _, cleanup) => {
 </script>
 
 <template>
-  <div class="relative flex min-h-0 flex-1">
+  <div class="pdf-reader-frame relative flex min-h-0 flex-1">
     <iframe v-if="!failed" :key="attempt" ref="frame" title="PDF 阅读器"
       :src="'/vendor/pdfjs/web/viewer.html?file=' + encodeURIComponent(src) + (initialPage == null ? '' : '#page=' + (initialPage + 1))"></iframe>
     <div v-if="failed" class="reader-message preview-placeholder" role="alert">

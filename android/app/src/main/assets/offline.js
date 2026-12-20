@@ -1,4 +1,5 @@
-import { sectionProgress, fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange, annotationSelection, chapterTextLayers, highlightColors, paintHighlights, pdfTextLayers, watchPDFLayers, searchSections, searchPDF, notesText, saveText, readAloud } from './readingTools.js';
+import { sectionProgress, fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange, annotationSelection, chapterTextLayers, highlightColors, paintHighlights, pdfTextLayers, watchPDFLayers, pdfDisplayMode, pdfDisplayModes, restorePDFDisplay, setPDFDisplay, searchSections, searchPDF, notesText, saveText, readAloud } from './readingTools.js';
+import { zoomText } from './readerZoom.js';
 const host = window.OfflineHost;
 const send = (action, data={}) => host.postMessage(JSON.stringify({action,...data}));
 const audio = (action, data={}) => send('audio',{command:{action,...data}});
@@ -176,7 +177,7 @@ function artwork(e) {
   return Object.assign(node('img','','art'),{src:'/art/'+e.key,loading:'lazy',alt:''});
 }
 let entries=[],opened,view,media,wake,generation=0,flush,player,playing,items,query='',category='all',sort='recent',favoriteList='';
-let list=read('wackybooks-list-mode',false);
+let list=read('wackybooks-list-mode',false),brightness=0;
 const dark=localStorage.getItem('wackybooks-color-mode');
 document.documentElement.classList.toggle('dark',dark==='dark'||(!dark&&matchMedia('(prefers-color-scheme: dark)').matches));
 let scrollTimer, decorationTimer;
@@ -233,6 +234,7 @@ function cleanStorage(entries){
   send('cleanStorage',{entries:entries.slice(0,500).map(({key,saved})=>({key,saved}))});
 }
 function render(result) {
+  if(Number.isFinite(result.brightness))brightness=Math.max(0,Math.round(100*result.brightness));
   entries=result.items;title.textContent='离线书架';back.textContent='返回在线书库';main.replaceChildren();
   for(const e of entries)if(e.kind==='book' && Array.isArray(e.marks) && !read(storeKey(e))){
     change(e,{marks:mergeMarks(e,e.marks)});
@@ -642,8 +644,12 @@ async function show(e,override) {
   document.addEventListener('visibilitychange',()=>{if(document.hidden)checkpoint();else flush?.();},{signal:wake.signal});
   window.addEventListener('pagehide',checkpoint,{signal:wake.signal});
   const timer=setInterval(flush,5000);wake.signal.onabort=()=>clearInterval(timer);
-  const scale=doc=>{if(doc?.documentElement)doc.documentElement.style.fontSize=zoom+'%';};
-  const setZoom=value=>{zoom=Math.max(50,Math.min(200,value));write('wackybooks-reader-zoom',zoom);main.style.fontSize=zoom+'%';view?.relayout?.();};
+  const scale=doc=>{if(doc?.documentElement)zoomText(doc,zoom);};
+  const setZoom=value=>{
+    zoom=Math.max(50,Math.min(200,value));write('wackybooks-reader-zoom',zoom);main.style.fontSize=zoom+'%';
+    for(const frame of main.querySelectorAll('iframe'))if(frame.contentDocument)scale(frame.contentDocument);
+    view?.relayout?.();
+  };
   const resize=d=>setZoom(zoom+d);
   main.style.fontSize=zoom+'%';
   if(!e.media){
@@ -688,6 +694,14 @@ async function show(e,override) {
       await load();
     }
     const options=()=>{
+      const brightnessLabel=node('label','屏幕亮度');
+      const slider=Object.assign(node('input'),{type:'range',min:0,max:100,value:brightness});
+      const onBrightness=value=>{brightness=value;send('readingBrightness',{value:value>0?value/100:-1});};
+      slider.onchange=()=>onBrightness(Number(slider.value));brightnessLabel.append(slider);
+      const system=button('跟随系统',()=>{slider.value='0';onBrightness(0);});
+      const pdfLayout=select(pdfDisplayModes,pdfDisplayMode(),value=>
+        setPDFDisplay(main.querySelector('iframe')?.contentWindow?.PDFViewerApplication,value));
+      pdfLayout.setAttribute('aria-label','PDF 显示方式');
       const speed=select({'0.5':'0.5×',1:'1×',1.5:'1.5×',2:'2×'},read('wb-read-rate',1),v=>write('wb-read-rate',+v));
       const custom=localStorage.getItem('wb-custom-font');
       const picker=Object.assign(node('input'),{type:'file',accept:'.ttf,.otf,.woff,.woff2',hidden:true});
@@ -703,7 +717,7 @@ async function show(e,override) {
       const paper=select(paperThemes,localStorage.getItem('wb-paper')||'auto',v=>{localStorage.setItem('wb-paper',v);colors.hidden=v!=='custom';decorate();});
       const margin=select({0:'默认边距',8:'8 px',16:'16 px',24:'24 px',32:'32 px'},read('wb-margin',0),v=>{write('wb-margin',+v);decorate();});
       const gesture=select(touchModes,localStorage.getItem('wb-turn')||'swipe',v=>localStorage.setItem('wb-turn',v));
-      panel('阅读设置',...(format==='pdf'?[]:[font,picker,button('导入字体',()=>picker.click()),...(custom?[button('移除字体',async()=>{await forgetFont();options();decorate();})]:[]),line,paper,colors,margin,gesture]),node('p','朗读与自动翻阅速度'),speed,button('朗读',()=>{
+      panel('阅读设置',brightnessLabel,system,...(format==='pdf'?[pdfLayout]:[font,picker,button('导入字体',()=>picker.click()),...(custom?[button('移除字体',async()=>{await forgetFont();options();decorate();})]:[]),line,paper,colors,margin,gesture]),node('p','朗读与自动翻阅速度'),speed,button('朗读',()=>{
         const text=root()?.innerText;if(!text)return alert('当前内容没有可朗读的文字');audio('pause');stopNarration(send);readAloud(text,send,+speed.value);dialog.close();
       }),...(sections()?[button('从本章连续朗读',()=>{
         const source=sections(),start=format==='txt'&&source.frame?0:here.Position;
@@ -764,7 +778,7 @@ async function show(e,override) {
       },'primary'));
     });
     add.onmousedown=event=>event.preventDefault();
-    tools.append(zoomGroup,button('查找',search),button('设置',options),add,button('书签',()=>markList(e,here)));
+    tools.append(...(format==='pdf'?[]:[zoomGroup]),button('查找',search),button('设置',options),add,button('书签',()=>markList(e,here)));
 
   }
   try {
@@ -818,6 +832,7 @@ async function show(e,override) {
         if(event.detail.source!==frame.contentWindow)return;
         const app=frame.contentWindow.PDFViewerApplication;
         app.initializedPromise.then(()=>app.eventBus.on('documentinit',()=>{
+          restorePDFDisplay(app);
           app.page=Math.min(app.pagesCount,p.Position+1);view={turn:f=>{app.page=Math.min(app.pagesCount,Math.max(1,app.page+(f?1:-1)));}};
           app.eventBus.on('pagechanging',({pageNumber})=>save(pageNumber-1,Math.round(100*pageNumber/app.pagesCount),{V:1}));
         }));

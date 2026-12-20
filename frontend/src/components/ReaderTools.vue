@@ -1,5 +1,5 @@
 <script setup>
-import { fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange,annotationSelection,chapterTextLayers,highlightColors,highlightPalette,paintHighlights,pdfTextLayers,watchPDFLayers,searchSections,searchPDF,notesText,saveText,readAloud } from '../lib/readingTools.js';
+import { fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange,annotationSelection,chapterTextLayers,highlightColors,highlightPalette,paintHighlights,pdfTextLayers,watchPDFLayers,readerBrightness,readerBrightnessKey,pdfDisplayMode,pdfDisplayModes,setPDFDisplay,searchSections,searchPDF,notesText,saveText,readAloud } from '../lib/readingTools.js';
 import { clock } from '../composables/useAudio.js';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Bookmark, Share2 } from '@lucide/vue';
@@ -25,6 +25,29 @@ function documents() {
   }
   return docs;
 }
+const screenBrightness=ref(readerBrightness(localStorage.getItem(readerBrightnessKey)));
+const pdfDisplay=ref(pdfDisplayMode());
+const nativeBrightness=computed(()=>client.capabilities>0&&Number.isFinite(client.brightness));
+function applyBrightness(){
+  const el=document.querySelector('.reader');
+  if(!el)return;
+  if(reading&&!nativeBrightness.value&&screenBrightness.value<100)
+    el.style.setProperty('--reader-content-filter','brightness('+screenBrightness.value/100+')');
+  else el.style.removeProperty('--reader-content-filter');
+}
+function setBrightness(value){
+  if(nativeBrightness.value)send('preferences',{brightness:value>0?value/100:-1});
+  else{
+    screenBrightness.value=readerBrightness(value);
+    localStorage.setItem(readerBrightnessKey,screenBrightness.value);
+    applyBrightness();
+  }
+}
+function changePDFDisplay(value){
+  pdfDisplay.value=value;
+  setPDFDisplay(document.querySelector('.reader iframe[title="PDF 阅读器"]')?.contentWindow?.PDFViewerApplication,value);
+}
+watch(nativeBrightness,applyBrightness);
 const gestures = new AbortController();
 const installed = new WeakSet();
 const paper=ref(localStorage.getItem('wb-paper')||'auto'),margin=ref(Number(localStorage.getItem('wb-margin'))||0),gesture=ref(localStorage.getItem('wb-turn')||'swipe');
@@ -199,12 +222,12 @@ function schedule() { clearTimeout(timer);timer=setTimeout(decorate,350); }
 watch([reader.previewBusy,reader.position,reader.pageCount,reader.pdfStart],schedule);
 watch([line,font],()=>{ localStorage.setItem('wb-line',line.value);localStorage.setItem('wb-font',font.value);decorate(); });
 onMounted(()=>{
-  send('reading',{value:reading});load();document.addEventListener('load',schedule,true);
+  send('reading',{value:reading});applyBrightness();load();document.addEventListener('load',schedule,true);
   const host=document.querySelector('.reader');
   if(item.Format==='pdf'&&host)watchPDFLayers(host,schedule,gestures.signal);
 });
 window.addEventListener('wb:locatorFallback',()=>{session.notice.value='原定位已失效，已按章节或页码恢复';},{signal:gestures.signal});
-onUnmounted(()=>{clearInterval(scrollTimer);search?.abort();if(reading)stopNarration(nativeSend());gestures.abort();paintHighlights(highlights,[],[]);send('reading',{value:false});clearTimeout(timer);document.removeEventListener('load',schedule,true);document.getElementById('wb-reading-style')?.remove();});
+onUnmounted(()=>{clearInterval(scrollTimer);search?.abort();if(reading)stopNarration(nativeSend());gestures.abort();paintHighlights(highlights,[],[]);send('reading',{value:false});clearTimeout(timer);document.removeEventListener('load',schedule,true);document.getElementById('wb-reading-style')?.remove();document.querySelector('.reader')?.style.removeProperty('--reader-content-filter');});
 function nativeVideo() {
   reader.handoffVideo();audio.pause();
   const state=reader.videoState.value;
@@ -236,6 +259,17 @@ listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.er
     <section class="wrap"><select v-model.number="speed" aria-label="朗读与滚屏速度"><option v-for="n in [0.5,1,1.5,2]" :key="n" :value="n">{{ n }}×</option></select>
       <button v-if="client.capabilities>=3 || canSpeak" @click="speak">朗读</button><button v-if="(client.narration || !client.capabilities && canSpeak) && reader.sections()" @click="continuous">从本章连续朗读</button><button v-if="client.capabilities>=3 || canSpeak" @click="stopNarration(nativeSend())">停止朗读</button>
       <button @click="scroll">{{ auto?'停止自动翻阅':'自动翻阅' }}</button>
+    </section>
+    <section class="wrap">
+      <label>{{ nativeBrightness?'屏幕亮度':'阅读区亮度' }}
+        <input type="range" :min="nativeBrightness?0:25" max="100"
+          :value="nativeBrightness?Math.max(0,Math.round(client.brightness*100)):screenBrightness"
+          @change="setBrightness(Number($event.target.value))">
+      </label>
+      <button @click="setBrightness(nativeBrightness?0:100)">{{ nativeBrightness?'跟随系统':'恢复默认亮度' }}</button>
+      <select v-if="item.Format==='pdf'" aria-label="PDF 显示方式" :value="pdfDisplay" @change="changePDFDisplay($event.target.value)">
+        <option v-for="(label,key) in pdfDisplayModes" :key="key" :value="key">{{ label }}</option>
+      </select>
     </section>
     <section v-if="item.Format !== 'pdf'">
       <select v-model="font" aria-label="字体"><option value="">默认字体</option><option value="serif">衬线</option><option value="sans-serif">无衬线</option><option value="monospace">等宽</option><option v-if="custom" value="WBLocal">{{ custom }}</option></select>

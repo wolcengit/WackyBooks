@@ -29,8 +29,10 @@ def offline_pdf_handoff(browser, base, directory, book_id, reader, current, send
     try:
         page.route("**/offline.html", lambda route: route.fulfill(path=assets / "offline.html"))
         page.route("**/offline.js", lambda route: route.fulfill(path=assets / "offline.js"))
-        page.route("**/readingTools.js", lambda route: route.fulfill(
-            path=root / "frontend/src/lib/readingTools.js"))
+        page.route("**/readingTools.js",lambda route: route.fulfill(
+            path=root / "frontend/src/lib/readingTools.js",content_type="text/javascript"))
+        page.route("**/readerZoom.js",lambda route: route.fulfill(
+            path=root / "frontend/src/lib/readerZoom.js",content_type="text/javascript"))
         page.route(f"**/local/book-{book_id}", lambda route: route.fulfill(path=directory / "demo.pdf"))
         item = {"key": f"book-{book_id}", "kind": "book", "id": book_id, "reader": reader,
                 "format": "pdf", "title": "Offline PDF", "tags": [], "record": current}
@@ -91,6 +93,10 @@ def offline_pdf_handoff(browser, base, directory, book_id, reader, current, send
         page.evaluate("connected = false")
         page.get_by_text("Offline PDF",exact=True).click()
         frame=page.frames[1]
+        page.get_by_role('button',name='设置',exact=True).click()
+        page.get_by_label('PDF 显示方式').select_option('page-width')
+        frame.wait_for_function("() => PDFViewerApplication.pdfViewer.currentScaleValue==='page-width'")
+        page.get_by_role('button',name='关闭',exact=True).click()
         layer=f'.page[data-page-number="{next_position+1}"] .textLayer span'
         frame.locator(layer).first.wait_for()
         frame.locator(layer).first.evaluate("""el=>{
@@ -459,6 +465,16 @@ def exercise(browser, base, directory):
     pc.get_by_role('button',name='查找',exact=True).click()
     pc.frame_locator('iframe[title="PDF 阅读器"]').locator('#findInput').wait_for()
     assert pc.frame_locator('iframe[title="PDF 阅读器"]').locator('#findInput').input_value()=='WackyBooks Page 12'
+
+    pc.get_by_role('button',name='书签、笔记与阅读设置').click()
+    pc.get_by_label('PDF 显示方式').select_option('page-fit')
+    pc.get_by_label('阅读区亮度').evaluate("""el=>{el.value=55;el.dispatchEvent(new Event('change',{bubbles:true}));}""")
+    pc.locator('.marks header button').click()
+    assert pc.locator('.pdf-reader-frame').evaluate("el=>getComputedStyle(el).filter")=='brightness(0.55)'
+    pc.reload()
+    pc.wait_for_function("""()=>document.querySelector('.pdf-reader-frame iframe')?.contentWindow
+        .PDFViewerApplication?.pdfViewer?.currentScaleValue==='page-fit'""")
+    assert pc.locator('.pdf-reader-frame').evaluate("el=>getComputedStyle(el).filter")=='brightness(0.55)'
 
     # Exercise the real all-book screen and a second signed-in browser.
     url=base+f"/api/annotations?id={ids['pdf']}"

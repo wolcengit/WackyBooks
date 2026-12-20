@@ -274,3 +274,25 @@ export function fontStyle(doc,font){
   }
   return ['serif','sans-serif','monospace'].includes(font)?'font-family:'+font+'!important;':'';
 }
+
+// Browser brightness applies to the reading surface and leaves the controls legible.
+export const readerBrightnessKey='wb-reader-brightness';
+export function readerBrightness(value){
+  const n=Number(value);
+  return value==null||!Number.isFinite(n)?100:Math.max(25,Math.min(100,Math.round(n)));
+}
+
+export const pdfDisplayModes={auto:'自动缩放','page-fit':'适合整页','page-width':'适合页宽','page-actual':'实际大小'};
+const pdfDisplayKey='wb-pdf-display';
+export function pdfDisplayMode(){
+  const value=localStorage.getItem(pdfDisplayKey);
+  return Object.hasOwn(pdfDisplayModes,value)?value:'auto';
+}
+export function setPDFDisplay(app,value,persist=true){
+  if(!Object.hasOwn(pdfDisplayModes,value))return;
+  if(persist)localStorage.setItem(pdfDisplayKey,value);
+  if(app?.pdfDocument && app.pdfViewer)app.pdfViewer.currentScaleValue=value;
+}
+export function restorePDFDisplay(app){
+  if(localStorage.getItem(pdfDisplayKey)!=null)setPDFDisplay(app,pdfDisplayMode(),false);
+}

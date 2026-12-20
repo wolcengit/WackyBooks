@@ -409,3 +409,9 @@ body:has(.drawer[open]) { overflow: hidden; }
   .reader-tools select { min-width: 0; }
   .reader .video-reader { min-height: 0; }
 }
+
+/* Dim the supported reading surfaces without changing the controls or the rest of the site. */
+.reader > :is(.prose-reader,.foliate-reader,.markdown-reader,.text-reader,.file-table,.pdf-reader-frame) {
+  filter: var(--reader-content-filter, none);
+}
+.marks input[type=range]{width: min(36vw,10rem);}
