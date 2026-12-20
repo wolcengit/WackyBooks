@@ -25,7 +25,7 @@ import (
 	"wackybooks/internal/webui"
 )
 
-const appVersion = "0.0.16"
+const appVersion = "0.0.17"
 
 // Library 表示一项书库配置；内部 key 用于稳定识别其中的书籍文件。
 type Library struct {
@@ -338,6 +338,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			if os.Getenv("WACKY_PROGRESS_SYNC") != "0" {
 				info["progressProtocol"] = 1
 				info["nativeAudio"] = os.Getenv("WACKY_NATIVE_AUDIO") != "0"
+				info["audioQueueSnapshot"] = true
 			}
 		}
 		reply(w, info)

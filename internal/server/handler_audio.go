@@ -151,6 +151,10 @@ func (s *Server) audioProgress(w http.ResponseWriter, r *http.Request, session S
 func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Session) {
 	q := r.URL.Query()
 	view := q.Get("view")
+	if view == "tracks" && q.Get("kind") == "music" && q.Has("ids") {
+		s.audioSlots(w, r, session)
+		return
+	}
 	if kind := q.Get("kind"); kind != "music" && !(view == "collections" && kind == "") {
 		fail(w, 400, "音频查询无效")
 		return
@@ -245,6 +249,10 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 				return
 			}
 		}
+		if view == "tracks" && q.Get("snapshot") == "1" {
+			s.audioSnapshot(w, r, from+where, args, offset)
+			return
+		}
 		countFrom, countArgs := from, args
 		if view == "recent" {
 			countFrom += join
@@ -254,17 +262,14 @@ func (s *Server) audioList(w http.ResponseWriter, r *http.Request, session Sessi
 			storageError(w, err)
 			return
 		}
-		query := `SELECT a.id,a.library_id,a.title,a.artist,a.album,a.genre,a.folder,a.path,a.disc,a.track,a.artwork<>'',coalesce(p.position,0),coalesce(p.duration,0),a.codec,a.seconds,a.source<>''` + from + join + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
+		query := audioItemQuery + from + join + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
 		args = append([]any{session.readerID}, args...)
 		err = readRowsContext(ctx, s.db, query, func(rows *sql.Rows) error {
-			t := audioItem{Kind: "music"}
-			var path string
-			if err := rows.Scan(&t.ID, &t.Library, &t.Title, &t.Artist, &t.Album, &t.Genre, &t.Folder, &path, &t.Disc, &t.Track, &t.Cover, &t.Position, &t.Duration, &t.Codec, &t.Seconds, &t.Cue); err != nil {
-				return err
+			t, err := scanAudioItem(rows)
+			if err == nil {
+				items = append(items, t)
 			}
-			t.Format = fileFormat(path)
-			items = append(items, t)
-			return nil
+			return err
 		}, append(args, limit, offset)...)
 	}
 	if err != nil {

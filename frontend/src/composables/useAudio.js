@@ -37,29 +37,42 @@ export function useAudio({ api, notice, signed, onLogout, catalog, sync, identit
     else element.value?.pause();
   }
   const resumeQueue=ref(null);
+  let activeSnapshot, pendingSnapshot, remembered='';
   const queueKey=()=> 'wackybooks:shelf:'+identity.value?.readerKey+':stream';
   watch(signed,active=>{
     resumeQueue.value=null;
+    activeSnapshot=pendingSnapshot=null;
+    remembered='';
     if(!active||!native.value)return;
     try{resumeQueue.value=JSON.parse(localStorage.getItem(queueKey()));}catch{}
   });
+  function rememberQueue(saved){
+    const raw=JSON.stringify(saved);
+    if(remembered!==raw){try{localStorage.setItem(queueKey(),raw);}catch{}remembered=raw;resumeQueue.value=saved;}
+  }
   function restoreQueue(){
     const saved=resumeQueue.value;if(!saved || !signed.value)return;
     rate.value=saved.rate;mode.value=saved.mode;
+    if(saved.snapshot?.ids?.length && native.value && client.audioQueueSnapshot && identity.value?.audioQueueSnapshot){
+      return select(saved.filter,saved.index,saved.id,saved.snapshot);
+    }
     select(saved.filter,saved.index,saved.id);
   }
-  let remembered='';
   listen('audioState', state => {
     if (!signed.value || !native.value || state.reader !== identity.value.readerKey) return;
+    if(pendingSnapshot && state.snapshot!==pendingSnapshot)return;
+    pendingSnapshot=null;
     if (current.value?.ID !== state.item.ID) current.value = state.item;
     localQueue.value = !!state.offlineQueue;
     if (state.mode && state.mode !== mode.value) mode.value = state.mode;
     if (state.rate && state.rate !== rate.value) rate.value = state.rate;
     filter = Object.fromEntries(new URLSearchParams(state.filter));
     if(!state.offlineQueue){
-      const saved={id:state.item.ID,title:state.item.Title,index:state.index,filter,rate:state.rate,mode:state.mode};
-      const raw=JSON.stringify(saved);
-      if(remembered!==raw){try{localStorage.setItem(queueKey(),raw);}catch{}remembered=raw;resumeQueue.value=saved;}
+      const known=activeSnapshot?.tag===state.snapshot?activeSnapshot:resumeQueue.value?.snapshot;
+      if(!state.snapshot||known?.tag===state.snapshot){
+        activeSnapshot=state.snapshot?known:null;
+        rememberQueue({id:state.item.ID,title:state.item.Title,index:state.index,filter,rate:state.rate,mode:state.mode,snapshot:activeSnapshot});
+      }
     }
     index.value = state.index;
     total.value = state.total;
@@ -203,6 +216,17 @@ export function useAudio({ api, notice, signed, onLogout, catalog, sync, identit
     const token = ++queueRevision;
     if (localQueue.value) return command('queue', { offset, limit: queueSize.value });
     try {
+      if (activeSnapshot) {
+        const ids=activeSnapshot.ids.slice(offset,offset+queueSize.value);
+        const pages=[];
+        for(let i=0;i<ids.length;i+=100)pages.push(list({ view:'tracks', ids:ids.slice(i,i+100).join(',') }));
+        const items=(await Promise.all(pages)).flatMap(result=>result.items);
+        if(token!==queueRevision)return;
+        queue.value=ids.map((id,i)=>items[i]??{ID:id,Title:'已移除或无权访问',unavailable:true});
+        start.value=offset;
+        total.value=activeSnapshot.ids.length;
+        return;
+      }
       const result = await list({ ...filter, view: 'tracks', offset, limit: queueSize.value });
       if (token !== queueRevision) return;
       queue.value = result.items;
@@ -210,15 +234,40 @@ export function useAudio({ api, notice, signed, onLogout, catalog, sync, identit
       total.value = result.total;
     } catch (e) { if (token === queueRevision) notice.value = e.message; }
   }
-  async function select(params, offset = 0, locate = '') {
+  async function select(params, offset = 0, locate = '', savedSnapshot = null) {
     const token = ++revision;
     try {
       const query = { ...params, view: 'tracks', offset, limit: 1 };
       if (locate) query.locate = locate;
-      const result = await list(query);
+      let snapshot, result;
+      if(native.value && client.audioQueueSnapshot && identity.value?.audioQueueSnapshot){
+        if(savedSnapshot){
+          snapshot=savedSnapshot;
+          offset=locate?snapshot.ids.indexOf(Number(locate)):offset;
+        }else{
+          const saved=await list({...query,snapshot:1});
+          offset=saved.index;
+          snapshot={ids:saved.ids,tag:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)};
+          if(saved.truncated)notice.value='本次播放队列最多保存 10000 首，可从其他位置重新开始';
+        }
+        const id=snapshot.ids[offset];
+        if(!id)throw new Error('队列位置已失效');
+        result={...await list({view:'tracks',ids:id}),offset,total:snapshot.ids.length};
+        if(savedSnapshot && !result.items[0]) {
+          const order=[...snapshot.ids.slice(offset+1).map((_,i)=>offset+1+i),
+            ...snapshot.ids.slice(0,offset).map((_,i)=>offset-1-i)];
+          for(let i=0;i<order.length&&!result.items[0];i+=100) {
+            if(token!==revision || !signed.value)return;
+            const slots=order.slice(i,i+100);
+            const {items}=await list({view:'tracks',ids:slots.map(n=>snapshot.ids[n]).join(',')});
+            const first=items.findIndex(Boolean);
+            if(first>=0){result.offset=slots[first];result.items=[items[first]];}
+          }
+        }
+      }else result=await list(query);
       if (token !== revision || !signed.value) return;
       const item = result.items[0];
-      if (!item) throw new Error('播放列表已变化，请刷新');
+      if (!item) throw new Error('曲目已移除或无权访问');
       if (native.value) {
         const record = await (await api('/api/progress?kind=track&id=' + item.ID)).json();
         if (token !== revision || !signed.value) return;
@@ -227,8 +276,12 @@ export function useAudio({ api, notice, signed, onLogout, catalog, sync, identit
         current.value = item;
         index.value = result.offset;
         total.value = result.total;
+        activeSnapshot=snapshot??null;
+        pendingSnapshot=snapshot?.tag;
+        if(snapshot)rememberQueue({ id:item.ID,title:item.Title,index:result.offset,filter,rate:rate.value,mode:mode.value,snapshot });
         command('load', { item, record, filter: new URLSearchParams(params).toString(), index: result.offset,
-          total: result.total, rate: rate.value, quality: quality.value, mode: mode.value });
+          total: result.total, rate: rate.value, quality: quality.value, mode: mode.value,
+          ...(snapshot?{snapshot:snapshot.tag,ids:snapshot.ids}:{}) });
         if (queueOpen.value) showQueue();
         return;
       }
@@ -289,6 +342,7 @@ export function useAudio({ api, notice, signed, onLogout, catalog, sync, identit
     ++queueRevision;
     if (native.value) command('close');
     nativeConflict.value = null;
+    activeSnapshot = pendingSnapshot = null;
     const written = save();
     sync.close(visit);
     visit = null;
@@ -322,5 +376,5 @@ export function useAudio({ api, notice, signed, onLogout, catalog, sync, identit
   window.addEventListener('pagehide', save);
   onUnmounted(() => { clearTimeout(timer); window.removeEventListener('pagehide', save); });
   return { resumeQueue,restoreQueue,pause, localQueue, nativeConflict, command, element, current, quality, output, playing, time, duration, rate, mode, sleep, index, total, queue, start, queueOpen, queueSize, error,
-    list, select, playAlbumFrom, step, showQueue, jump: offset => localQueue.value ? command('jump', { index: offset }) : select(filter, offset), close, seek, ready, update, paused, ended, failed, play };
+    list, select, playAlbumFrom, step, showQueue, jump: offset => localQueue.value || activeSnapshot ? command('jump', { index: offset }) : select(filter, offset), close, seek, ready, update, paused, ended, failed, play };
 }

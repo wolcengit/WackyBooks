@@ -185,7 +185,7 @@ def exercise(browser, base, directory):
     app.add_init_script("""window.sent=[];window.WackyBooksHost={postMessage(raw){
       const msg=JSON.parse(raw);sent.push(msg);
       const reply=data=>queueMicrotask(()=>this.onmessage({data:JSON.stringify(data)}));
-      if(msg.type==='ready')reply({type:'client',capabilities:3,version:'1.2.0',code:4,brightness:-1});
+      if(msg.type==='ready')reply({type:'client',capabilities:3,audioQueueSnapshot:true,version:'1.2.0',code:4,brightness:-1});
       if(msg.type==='audioSnapshot')reply({type:'audioSnapshot',reader:msg.reader,request:msg.request,
         entries: msg.readOnly ? (window.audioEntries || []) : []});
       if(msg.type==='downloads')reply({type:'downloads',count:2,free:2048,used:100,wifi:false,
@@ -308,6 +308,32 @@ def exercise(browser, base, directory):
     assert not app.evaluate("sent.some(m=>m.type==='signout')")
     assert app.request.get(base+'/api/session').json()['authenticated']
     print('PASS logout remains signed in after missing snapshot and cancelled two-track warning')
+    def fake_deleted_slot(route):
+        if 'snapshot=1' not in route.request.url:
+            return route.continue_()
+        response=route.fetch()
+        if not response.ok:
+            return route.fulfill(response=response)
+        snapshot=response.json()
+        snapshot['ids'].append(999999)
+        route.fulfill(json=snapshot)
+    app.route('**/api/audio?**',fake_deleted_slot)
+    app.goto(base+'/#music')
+    app.get_by_role('button',name='歌曲',exact=True).click()
+    app.get_by_role('button',name='播放全部',exact=True).click()
+    app.wait_for_function("() => sent.some(m=>m.type==='audio' && m.action==='load' && m.ids?.at(-1)===999999)")
+    queued=app.evaluate("sent.findLast(m=>m.type==='audio' && m.action==='load')")
+    assert queued['snapshot'] and len(queued['ids'])==2
+    app.get_by_role('button',name='播放队列',exact=True).click()
+    unavailable=app.get_by_role('button',name='2. 已移除或无权访问')
+    unavailable.wait_for()
+    assert unavailable.is_disabled()
+    app.reload()
+    app.get_by_role('button',name='恢复播放队列',exact=False).click()
+    app.wait_for_function("() => sent.some(m=>m.type==='audio' && m.action==='load' && m.ids?.at(-1)===999999)")
+    restored=app.evaluate("sent.findLast(m=>m.type==='audio' && m.action==='load')")
+    assert restored['ids']==queued['ids'] and restored['item']['ID']==queued['item']['ID']
+    print('PASS Android online queue snapshot, unavailable slot and resume after page reload')
     app.close()
 
     def progress(fmt):

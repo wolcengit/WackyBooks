@@ -123,7 +123,7 @@ load();
         </button>
       </div>
       <AudioTracks v-else-if="data.items.length" :items="data.items"
-        @play="(track, i) => tab==='home' ? audio.playAlbumFrom(track) : audio.select(filter, offset+i)" />
+        @play="(track, i) => tab==='home' ? audio.playAlbumFrom(track) : audio.select(filter, offset+i, track.ID)" />
       <div v-else class="empty"><p>{{ scanPending ? '正在扫描书库…' : query ? '未找到匹配的音频' : '暂无音频' }}</p><button v-if="admin && !query && !scanPending" @click="go('admin-libraries')">管理书库</button></div>
       <MediaPagination :label="tab==='home' ? '最近更新' : tabs[tab]" :page="offset / data.limit + 1" :total="data.total" :limit="data.limit"
         @turn="load(($event - 1) * data.limit, recent?.offset)" />

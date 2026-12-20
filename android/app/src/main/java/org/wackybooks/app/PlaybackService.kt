@@ -57,7 +57,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     private class Track(val site: Site, val item: JSONObject, val filter: String, val index: Int, val total: Int,
-                        val reader: String, @Volatile var cookie: String, @Volatile var record: JSONObject, val queue: List<Long>?=null) {
+                        val reader: String, @Volatile var cookie: String, @Volatile var record: JSONObject, val queue: List<Long>?=null,
+                        val onlineIds: List<Long>?=null, val snapshot: String="") {
         var local=false
         val id=item.getLong("ID")
         val storageKey="${site.origin}|${reader}|$id"
@@ -174,7 +175,17 @@ class PlaybackService : MediaSessionService() {
             localTrack(shelf,ids,ids.indexOf(d.optLong("id"))) ?: return START_NOT_STICKY
         } else {
             if(cookie.isEmpty()) return START_NOT_STICKY
-            Track(site,d.getJSONObject("item"),d.getString("filter"),d.getInt("index"),d.getInt("total"),reader,cookie,d.getJSONObject("record"))
+            val item=d.getJSONObject("item")
+            val index=d.getInt("index")
+            val tag=d.optString("snapshot")
+            val ordered=d.optJSONArray("ids")?.let { array ->
+                if(array.length() !in 1..10_000 || tag.length !in 1..80)return START_NOT_STICKY
+                (0 until array.length()).map { array.optLong(it) }.also { ids ->
+                    if(ids.any {it<=0} || ids.toSet().size!=ids.size || ids.getOrNull(index)!=item.optLong("ID"))return START_NOT_STICKY
+                }
+            }
+            Track(site,item,d.getString("filter"),index,ordered?.size?:d.getInt("total"),reader,cookie,
+                d.getJSONObject("record"),onlineIds=ordered,snapshot=tag)
         }
         save()
         reconnectAttempts=0
@@ -227,8 +238,10 @@ class PlaybackService : MediaSessionService() {
         val shelf=OfflineShelf(this,t.site,t.reader)
         if(t.queue==null && t.index+1<t.total && mode=="order" && getSharedPreferences("downloads",0).getBoolean(shelf.scope+"prefetch",false)) {
             covers.execute {runCatching {
-                val result=t.site.json("/api/audio?kind=music&view=tracks&limit=1&offset="+(t.index+1)+"&"+t.filter,ticket=t.authorize())
-                val next=result.getJSONArray("items").getJSONObject(0)
+                val next=t.onlineIds?.let { ids -> onlineSlots(t,listOf(ids[t.index+1])).optJSONObject(0) }
+                    ?: if(t.onlineIds==null)t.site.json("/api/audio?kind=music&view=tracks&limit=1&offset="+(t.index+1)+"&"+t.filter,ticket=t.authorize())
+                          .getJSONArray("items").optJSONObject(0) else null
+                if(next==null)return@runCatching
                 val id=next.getLong("ID");val format=next.getString("Format")
                 if(track!==t || shelf.file("track-$id")!=null || !getSharedPreferences("downloads",0).getBoolean(shelf.scope+"prefetch",false))return@execute
                 val item=JSONObject().put("id",id).put("kind","track").put("format",format).put("title",next.optString("Title"))
@@ -364,6 +377,32 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun onlineSlots(t:Track, ids:List<Long>) = t.site.json(
+        "/api/audio?kind=music&view=tracks&ids="+ids.joinToString(","),ticket=t.authorize()).getJSONArray("items")
+
+    private fun openSnapshot(t:Track, candidates:List<Int>) {
+        val ids=t.onlineIds ?: return
+        val version=++generation
+        io.execute {
+            try {
+                for(page in candidates.chunked(100)) {
+                    val result=onlineSlots(t,page.map{ids[it]})
+                    for(i in page.indices) {
+                        val item=result.optJSONObject(i) ?: continue
+                        val id=item.getLong("ID")
+                        if(id!=ids[page[i]])continue
+                        val record=try {t.site.json("/api/progress?kind=track&id=$id",ticket=t.authorize())}
+                            catch(e:ResponseError){if(e.status==404)continue;throw e}
+                        val next=Track(t.site,item,t.filter,page[i],ids.size,t.reader,t.cookie,record,onlineIds=ids,snapshot=t.snapshot)
+                        handler.post {if(generation==version && track===t)load(next,resumeAt(next),true)}
+                        return@execute
+                    }
+                }
+                handler.post {if(generation==version && track===t){error="队列中没有其他可播放曲目";publish()}}
+            } catch(e:Exception) {failed(t,e)}
+        }
+    }
+
     private fun step(delta:Int, automatic:Boolean=false) {
         val t=track ?: return
         if (automatic && mode=="one") { load(t,0.0,true); return }
@@ -374,6 +413,15 @@ class PlaybackService : MediaSessionService() {
             next=(next+t.total)%t.total
         }
         if (!automatic) save()
+        if(t.onlineIds!=null) {
+            val indices=when(mode){
+                "random" -> listOf(next)+(0 until t.total).filter{it!=next && it!=t.index}.shuffled()
+                "loop" -> (0 until maxOf(1,t.total-1)).map{(next+if(delta<0)-it else it).mod(t.total)}
+                else -> if(delta<0)(next downTo 0).toList() else (next until t.total).toList()
+            }
+            openSnapshot(t,indices)
+            return
+        }
         if(t.queue!=null) {
             val shelf=OfflineShelf(this,t.site,t.reader)
             val newTrack=localTrack(shelf,t.queue,next)
@@ -430,9 +478,14 @@ class PlaybackService : MediaSessionService() {
                     handler.post {if(track===t)observer?.invoke(t.site.origin,event)}
                 }
             }
-            "jump" -> t.queue?.let { ids ->
-                val next=localTrack(OfflineShelf(this,t.site,t.reader),ids,d.optInt("index",-1)) ?: return
-                save();load(next,resumeAt(next),true)
+            "jump" -> {
+                val target=d.optInt("index",-1)
+                if(target !in 0 until t.total)return
+                val ids=t.queue
+                if(ids!=null){
+                    val next=localTrack(OfflineShelf(this,t.site,t.reader),ids,target) ?: return
+                    save();load(next,resumeAt(next),true)
+                }else if(t.onlineIds!=null){save();openSnapshot(t,listOf(target))}
             }
             "step" -> step(d.optInt("delta",1))
             "seek" -> {
@@ -463,7 +516,7 @@ class PlaybackService : MediaSessionService() {
         val t=track ?: return
         val listener=observer ?: return
         listener(t.site.origin,JSONObject().put("type","audioState").put("item",t.item).put("reader",t.reader)
-            .put("index",t.index).put("total",t.total).put("filter",t.filter).put("position",position(t))
+            .put("index",t.index).put("total",t.total).put("filter",t.filter).put("snapshot",t.snapshot).put("position",position(t))
             .put("duration",t.duration).put("playing",player.isPlaying).put("output",t.output)
             .put("local",t.local).put("offlineQueue",t.queue!=null).put("rate",player.playbackParameters.speed.toDouble()).put("mode",mode)
             .put("pending",t.pending!=null).put("error",error).put("conflict",t.conflict)

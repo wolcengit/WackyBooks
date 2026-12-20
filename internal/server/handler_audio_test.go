@@ -132,6 +132,25 @@ func TestAudioLibrary(t *testing.T) {
 		t.Fatal(items)
 	}
 	id := strconv.FormatInt(items[0].ID, 10)
+	var snapshot struct {
+		IDs   []int64
+		Index int
+	}
+	if err = json.Unmarshal(call("reader", "?"+tracks+"&snapshot=1&locate="+id, "", 200).Body.Bytes(), &snapshot); err != nil ||
+		!slices.Equal(snapshot.IDs, []int64{items[0].ID}) || snapshot.Index != 0 {
+		t.Fatal(err, snapshot)
+	}
+	var slots struct{ Items []*audioItem }
+	if err = json.Unmarshal(call("reader", "?"+tracks+"&ids=999999,"+id, "", 200).Body.Bytes(), &slots); err != nil ||
+		len(slots.Items) != 2 || slots.Items[0] != nil || slots.Items[1] == nil || slots.Items[1].ID != items[0].ID {
+		t.Fatal(err, slots)
+	}
+	if got := call("other", "?"+tracks+"&ids="+id, "", 200).Body.String(); !strings.Contains(got, `"items":[null]`) {
+		t.Fatal(got)
+	}
+	call("other", "?"+tracks+"&snapshot=1", "", 404)
+	call("reader", "?"+tracks+"&ids=0", "", 400)
+
 	for _, view := range []string{"album", "genre", "artist", "folder"} {
 		if !strings.Contains(call("reader", "?kind=music&view="+view, "", 200).Body.String(), `"Count":1`) {
 			t.Fatal(view)

@@ -41,8 +41,8 @@ function toggleQueue() {
         </div>
       </template>
       <div v-else v-for="(t,i) in queue" :key="t.ID" class="queue-row" :class="{ selected:t.ID===current.ID }">
-        <button @click="audio.jump(start+i)"><span>{{ start+i+1 }}. {{ t.Title }} · {{ t.Artist }}</span></button>
-        <MediaActions :item="t" compact />
+        <button :disabled="t.unavailable" @click="audio.jump(start+i)"><span>{{ start+i+1 }}. {{ t.Title }} · {{ t.Artist }}</span></button>
+        <MediaActions v-if="!t.unavailable" :item="t" compact />
       </div>
     </section>
     <div v-if="audio.nativeConflict.value" class="error" role="alert">

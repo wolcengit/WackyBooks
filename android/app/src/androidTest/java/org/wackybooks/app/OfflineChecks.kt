@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, fixed online audio queue and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     private fun exercise() {
@@ -37,6 +37,8 @@ class OfflineChecks:Instrumentation() {
         val strongRanges=java.util.concurrent.CopyOnWriteArrayList<String>()
         val requests=java.util.concurrent.CopyOnWriteArrayList<Int>()
         val audioSynced = CountDownLatch(1)
+        val snapshotStarted = CountDownLatch(1)
+        val snapshotAdvanced = CountDownLatch(1)
         val fileVersion=java.util.concurrent.atomic.AtomicReference("v1")
         val officeAvailable=java.util.concurrent.atomic.AtomicBoolean(true)
         val video=context.assets.open("resume.webm").use { it.readBytes() }
@@ -91,7 +93,15 @@ class OfflineChecks:Instrumentation() {
                             audioSynced.countDown()
                             body.put("Revision",2).toString().toByteArray()
                         }
-                        url.startsWith("/api/audio/file") -> wave
+                        url=="/api/audio?kind=music&view=tracks&ids=17,18" -> {
+                            check(headers.any { h -> h.equals("Authorization: Bearer fixture-ticket", true) })
+                            """{"items":[null,{"ID":18,"Kind":"music","Title":"Snapshot next","Format":"wav","Seconds":20}]}""".toByteArray()
+                        }
+                        url.startsWith("/api/audio/file") -> {
+                            if(url.contains("id=19"))snapshotStarted.countDown()
+                            if(url.contains("id=18"))snapshotAdvanced.countDown()
+                            wave
+                        }
                         url=="/api/progress?kind=book&id=1"->"""{"Revision":4,"Position":0,"ContentVersion":"${fileVersion.get()}"}""".toByteArray()
                         url.startsWith("/api/progress")->"""{"Revision":1,"Position":0,"ContentVersion":"v1"}""".toByteArray()
                         url.startsWith("/api/book/2/file")-> {
@@ -283,7 +293,7 @@ class OfflineChecks:Instrumentation() {
             check(archive.read(backup.inputStream()){true}==0)
             check(shelf.open("local-123").bufferedReader().use {it.readText()}=="portable")
             check(shelf.entry("local-124")!!.getBoolean("media") && shelf.open("local-124").use{it.readBytes()}.contentEquals(video))
-            checkAudioReconnect(shelf, audioSynced)
+            checkAudioReconnect(shelf, audioSynced, snapshotStarted, snapshotAdvanced)
             checkVideoCheckpoint(shelf)
         } finally {
             server.close();responder.join(1000);shelf.clear()
@@ -330,7 +340,8 @@ class OfflineChecks:Instrumentation() {
         }
     }
 
-    private fun checkAudioReconnect(shelf: OfflineShelf, audioSynced: CountDownLatch) {
+    private fun checkAudioReconnect(shelf: OfflineShelf, audioSynced: CountDownLatch,
+                                    snapshotStarted: CountDownLatch, snapshotAdvanced: CountDownLatch) {
         val site = shelf.site
         shelf.download(JSONObject("""{"kind":"track","id":8,"format":"wav","title":"Reconnect"}""")) { _, _ -> }
         val sites = targetContext.getSharedPreferences("sites", 0)
@@ -352,6 +363,19 @@ class OfflineChecks:Instrumentation() {
             check(pending.contains(storageKey)) { "Missing progress recorded offline" }
             runOnMainSync { SiteProfiles.manager(site.origin).setCookie(site.origin, "wacky_session=renewed; Path=/") }
             check(audioSynced.await(15, TimeUnit.SECONDS)) { "Offline progress was not uploaded after the cookie returned" }
+            runOnMainSync {
+                val item=JSONObject("""{"ID":19,"Kind":"music","Title":"Snapshot start","Format":"wav","Seconds":20}""")
+                val record=JSONObject("""{"Revision":1,"Position":0,"ContentVersion":"v1"}""")
+                PlaybackService.dispatch(activity,site,JSONObject().put("action","load").put("reader",shelf.reader)
+                    .put("item",item).put("filter","album=changed").put("index",0).put("total",3).put("record",record)
+                    .put("snapshot","test-snapshot").put("ids",JSONArray().put(19).put(17).put(18)))
+            }
+            check(snapshotStarted.await(15,TimeUnit.SECONDS)){"Snapshot did not start by ID"}
+            runOnMainSync {
+                PlaybackService.dispatch(activity,site,JSONObject().put("action","step").put("reader",shelf.reader).put("delta",1))
+            }
+            check(snapshotAdvanced.await(15,TimeUnit.SECONDS)){"Snapshot did not skip the unavailable slot"}
+
         } finally {
             runOnMainSync {
                 activity.stopService(Intent(activity, PlaybackService::class.java))
