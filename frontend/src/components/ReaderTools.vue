@@ -1,5 +1,5 @@
 <script setup>
-import { fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange,selectionOffset,searchSections,searchPDF,notesText,saveText,readAloud } from '../lib/readingTools.js';
+import { fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange,annotationSelection,chapterTextLayers,highlightColors,highlightPalette,paintHighlights,pdfTextLayers,watchPDFLayers,searchSections,searchPDF,notesText,saveText,readAloud } from '../lib/readingTools.js';
 import { clock } from '../composables/useAudio.js';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Bookmark, Share2 } from '@lucide/vue';
@@ -12,7 +12,7 @@ const canSpeak=!!window.speechSynthesis;
 const reading = !videoFormats.includes(item.Format) && !imageFormats.includes(item.Format);
 const videoHistory=ref(null);
 const dialog = ref(null), marks = ref([]), quote = ref(''), note = ref(''), query = ref(''), error = ref(''), color = ref('gold');
-const colors = { gold: '#ead15f80', mint: '#61bf9680', rose: '#e894a080' };
+const highlights = new Map();
 const api = '/api/annotations?id=' + item.ID;
 const owner = session.identity.value || {};
 const storageKey = 'wackybooks:shelf:' + owner.readerKey + ':book-' + item.ID;
@@ -37,27 +37,27 @@ function gesturesFor(doc) {
   installed.add(root);
   touchPaging(root,gestures.signal,turn,!reader.paginatedBook.value && (!!client.capabilities || localStorage.getItem('wb-turn')==='swipe'));
 }
+function annotationLayers(mark) {
+  if(!mark)return [];
+  if(item.Format==='pdf')return pdfTextLayers(document.querySelector('.reader iframe[title="PDF 阅读器"]')?.contentDocument);
+  const layers=chapterTextLayers(reader.annotationFrame,[mark.Position,mark.Position-1,mark.Position+1,...marks.value.map(m=>m.Position)],item.Format);
+  const root=document.querySelector('.reader :is(.markdown-reader,.config-reader,.file-table table)');
+  if(root)layers.push({root,position:mark.Position});
+  return layers;
+}
 function decorate() {
-  const mark = reader.mark();
-  for (const doc of documents()) {
+  const mark=reader.mark();
+  if(item.Format!=='pdf')for(const doc of documents()) {
     gesturesFor(doc);
-    const root = doc === document ? doc.querySelector('.markdown-reader,.config-reader') : doc.querySelector('.textLayer') ? doc.querySelector('#viewer') : doc.body;
-    const win = doc.defaultView;
-    if (!root || !win || !doc.head) continue;
-    let style = doc.getElementById('wb-reading-style');
-    if (!style) { style = doc.createElement('style'); style.id = 'wb-reading-style'; doc.head?.append(style); }
-    const target = doc === document ? '.markdown-reader,.config-reader' : 'body';
-    const rules = item.Format === 'pdf' ? '' : `:is(${target}) :is(p,pre,li,blockquote),:is(${target}){${line.value ? 'line-height:'+line.value+' !important;' : ''}${fontStyle(doc,font.value)}}`;
-    style.textContent = rules + (item.Format==='pdf'?'':paperStyle(target,paper.value,margin.value)) + Object.entries(colors).map(([k,c]) => `::highlight(wb-${k}){background:${c}}`).join('');
-    if (!win.CSS?.highlights || !win.Highlight) continue;
-    const highlights = Object.fromEntries(Object.keys(colors).map(k => [k,new win.Highlight()]));
-    for (const m of marks.value) {
-      if (!m.Quote || !mark || m.ContentVersion !== mark?.ContentVersion || m.Position !== mark.Position || !Object.hasOwn(colors,m.Color)) continue;
-      const range=textRange(root,m.Quote,m.Offset);
-      if(range)highlights[m.Color].add(range);
-    }
-    for (const [key,value] of Object.entries(highlights)) win.CSS.highlights.set('wb-'+key,value);
+    const root=doc===document?doc.querySelector('.markdown-reader,.config-reader'):doc.body;
+    if(!root||!doc.head)continue;
+    let style=doc.getElementById('wb-reading-style');
+    if(!style){style=doc.createElement('style');style.id='wb-reading-style';doc.head.append(style);}
+    const target=doc===document?'.markdown-reader,.config-reader':'body';
+    style.textContent=`:is(${target}) :is(p,pre,li,blockquote),:is(${target}){${line.value?'line-height:'+line.value+' !important;':''}${fontStyle(doc,font.value)}}`+
+      paperStyle(target,paper.value,margin.value);
   }
+  paintHighlights(highlights,annotationLayers(mark),marks.value,mark?.ContentVersion);
 }
 function cache() {
   try { localStorage.setItem(storageKey, JSON.stringify({ ...JSON.parse(localStorage.getItem(storageKey) || '{}'), marks:marks.value })); } catch {}
@@ -73,7 +73,7 @@ async function load() {
 const conflictNote=ref(null), editing=ref(null), filter=ref(''), history=ref([]), hits=ref([]), nextHit=ref(null), busy=ref(false), speed=ref(1);
 const visible=computed(()=>marks.value.filter(m=>[m.Note,m.Quote].join(' ').toLowerCase().includes(filter.value.toLowerCase())));
 const nativeSend=()=>client.capabilities>=3?send:null;
-let offset=0,search,scrollTimer;
+let offset=0, selectedPosition, search,scrollTimer;
 const auto=ref(false);
 function scroll(){
   clearInterval(scrollTimer);auto.value=!auto.value;
@@ -118,7 +118,7 @@ async function loadHistory(){
   try {history.value=await (await session.api('/api/progress?kind=book&history=1&id='+item.ID)).json();if(!history.value.length)error.value='尚无历史进度';}
   catch(e){error.value=e.message;}
 }
-function edit(m){conflictNote.value=null;editing.value=m;quote.value=m.Quote;note.value=m.Note;color.value=m.Color||'gold';offset=m.Offset||0;dialog.value.scrollTop=0;}
+function edit(m){conflictNote.value=null;editing.value=m;quote.value=m.Quote;note.value=m.Note;color.value=m.Color||'gold';offset=m.Offset||0;selectedPosition=undefined;dialog.value.scrollTop=0;}
 function relocate(m) {
   const target=reader.mark();
   if(!target || !confirm('将此笔记移到新版当前位置？摘录和笔记正文会保留。'))return;
@@ -127,8 +127,9 @@ function relocate(m) {
 }
 function show() {
   editing.value=conflictNote.value=null;history.value=[];hits.value=[];nextHit.value=null;filter.value='';
-  const doc=documents().find(d=>d.getSelection()?.toString());offset=doc?selectionOffset(doc):0;
-  quote.value = documents().map(doc => doc.getSelection()?.toString().trim()).find(Boolean)?.slice(0,1000) || '';
+  const mark=reader.mark(),selected=annotationSelection(annotationLayers(mark),mark?.Position);
+  offset=selected?.Offset||0;selectedPosition=selected?.Position;
+  quote.value=selected?.Quote||'';color.value='gold';
   note.value = error.value = '';dialog.value.showModal();load();
 }
 async function change(deleted, copy=false) {
@@ -136,9 +137,13 @@ async function change(deleted, copy=false) {
   if (!mark) { error.value = '请等待书籍加载完成'; return; }
   const id=()=>Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
   const data = deleted ? { UID:deleted.UID,Revision:deleted.Revision, Delete:true } : { ...(editing.value||mark), UID:copy?id():editing.value?.UID||id(), Quote:quote.value, Note:note.value, Color:color.value,Offset:offset };
+  if(!deleted&&!editing.value&&selectedPosition!=null&&selectedPosition!==mark.Position){
+    data.Position=selectedPosition;
+    delete data.Locator;
+  }
   if(copy)data.Revision=0;
   Object.assign(data,{MutationID:id(),ReaderKey:owner.readerKey});
-  try { await session.api(api,'POST',data);conflictNote.value=null;note.value=quote.value='';editing.value=null;offset=0;await load(); }
+  try { await session.api(api,'POST',data);conflictNote.value=null;note.value=quote.value='';editing.value=null;offset=0;selectedPosition=undefined;await load(); }
   catch (e) { error.value = e.message;conflictNote.value=e.status===409 ? {remote:e.current,deleted} : null; }
 }
 async function find(more=false) {
@@ -193,9 +198,13 @@ let timer;
 function schedule() { clearTimeout(timer);timer=setTimeout(decorate,350); }
 watch([reader.previewBusy,reader.position,reader.pageCount,reader.pdfStart],schedule);
 watch([line,font],()=>{ localStorage.setItem('wb-line',line.value);localStorage.setItem('wb-font',font.value);decorate(); });
-onMounted(()=>{send('reading',{value:reading});load();document.addEventListener('load',schedule,true);});
+onMounted(()=>{
+  send('reading',{value:reading});load();document.addEventListener('load',schedule,true);
+  const host=document.querySelector('.reader');
+  if(item.Format==='pdf'&&host)watchPDFLayers(host,schedule,gestures.signal);
+});
 window.addEventListener('wb:locatorFallback',()=>{session.notice.value='原定位已失效，已按章节或页码恢复';},{signal:gestures.signal});
-onUnmounted(()=>{clearInterval(scrollTimer);search?.abort();if(reading)stopNarration(nativeSend());gestures.abort();send('reading',{value:false});clearTimeout(timer);document.removeEventListener('load',schedule,true);document.getElementById('wb-reading-style')?.remove();});
+onUnmounted(()=>{clearInterval(scrollTimer);search?.abort();if(reading)stopNarration(nativeSend());gestures.abort();paintHighlights(highlights,[],[]);send('reading',{value:false});clearTimeout(timer);document.removeEventListener('load',schedule,true);document.getElementById('wb-reading-style')?.remove();});
 function nativeVideo() {
   reader.handoffVideo();audio.pause();
   const state=reader.videoState.value;
@@ -215,7 +224,7 @@ listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.er
       <button class="jump" v-for="h in history" :key="h.Revision" @click="reader.seekVideo(h.Position);videoHistory.close()">{{ clock(h.Position) }} · {{ new Date(h.Opened).toLocaleString() }} · {{ h.Device }}</button>
     </dialog>
   </template>
-  <button v-if="reading && owner.readerExtras && session.sync.supported()" title="书签、笔记与阅读设置" aria-label="书签、笔记与阅读设置" @click="show"><Bookmark :size="17" /></button>
+  <button v-if="reading && owner.readerExtras && session.sync.supported()" title="书签、笔记与阅读设置" aria-label="书签、笔记与阅读设置" @mousedown.prevent @click="show"><Bookmark :size="17" /></button>
   <dialog ref="dialog" class="marks" @click.self="dialog.close()">
     <header><h2>书签与笔记</h2><button aria-label="关闭" @click="dialog.close()">关闭</button></header>
     <form @submit.prevent="find()"><input v-model="query" @input="search?.abort(); hits=[]; nextHit=null" placeholder="查找正文" type="search"><button>查找</button></form>
@@ -244,7 +253,7 @@ listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.er
     </section>
     <textarea v-model="quote" placeholder="选中文字后打开，或输入摘录" maxlength="1000" />
     <textarea v-model="note" placeholder="写下想法，留空可保存为书签" maxlength="2500" />
-    <section><select v-model="color" aria-label="高亮颜色"><option value="gold">淡黄</option><option value="mint">薄荷绿</option><option value="rose">浅红</option></select>
+    <section><select v-model="color" aria-label="高亮颜色"><option v-for="(label,key) in highlightColors" :key="key" :value="key">{{ label }}</option></select>
       <button class="primary" @click="change()">{{ editing ? '保存修改' : note || quote ? '保存笔记' : '添加书签' }}</button></section>
     <p v-if="error" role="alert">{{ error }}</p>
     <div v-if="conflictNote">
@@ -258,7 +267,7 @@ listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.er
     <article v-for="m in visible" :key="m.UID">
       <button class="jump" :disabled="m.ContentVersion !== reader.mark()?.ContentVersion" @click="reader.jump(m);dialog.close()">
         <small>位置 {{ m.Position+1 }}{{ m.ContentVersion !== reader.mark()?.ContentVersion ? ' · 旧版本' : '' }}</small>
-        <span v-if="m.Quote" :style="{background:colors[m.Color]}">{{ m.Quote }}</span>{{ m.Note }}
+        <span v-if="m.Quote" :style="{background:highlightPalette[m.Color]}">{{ m.Quote }}</span>{{ m.Note }}
       </button><button v-if="m.ContentVersion===reader.mark()?.ContentVersion" @click="edit(m)">编辑</button>
       <button v-else-if="reader.mark()" @click="relocate(m)">移到当前位置</button>
       <button @click="change(m)">删除</button>

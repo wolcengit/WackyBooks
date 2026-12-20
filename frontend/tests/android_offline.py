@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ASSETS = ROOT / 'android/app/src/main/assets'
 BUNDLES = ROOT / 'internal/webui/dist'
 reader = 'a' * 32
-files = {'md': '# Demo heading\n\nSome text\n\n'+'Literal [match]. '*101, 'csv': 'A,B\n1,2', 'txt': ['Part one', 'Part two'],
+files = {'md': '# Demo heading\n\nSome **text** and some **text**.\n\n'+'Literal [match]. '*101, 'csv': 'A,B\n1,2', 'txt': ['Part one', 'Part two'],
          'chm': [json.dumps('<p>chapter one</p>'), json.dumps('<p>chapter two</p>')], 'mp3': ''}
 document=io.BytesIO()
 with zipfile.ZipFile(document,'w') as archive:
@@ -427,3 +427,54 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     assert repair==dict(action='batch',keys=['book-105'],remove=False),repair
     assert not errors,errors
     print('PASS integrity review, stale result rejection and targeted repair')
+
+    page.evaluate("""()=>{
+      const e={...items[0],kind:'local',key:'local-200',id:200,title:'Highlight sample',record:{Position:0,ContentVersion:'local-200'}};
+      cleanFixture.items.push(e);
+      // Serve the same Markdown fixture at the local import URL.
+      OfflineHost.onmessage({data:JSON.stringify({...cleanFixture,afterClean:true})});
+    }""")
+    page.route('**/local/local-200',lambda route:route.fulfill(body=files['md'],content_type='text/plain'))
+    page.get_by_text('Highlight sample',exact=True).click()
+    page.get_by_text('Demo heading',exact=True).wait_for()
+    offset=page.evaluate("""()=>{
+      const p=document.querySelector('.article p'), leaf=p.querySelectorAll('strong')[1].firstChild;
+      const range=document.createRange();range.setStart(leaf.parentNode.previousSibling,5);range.setEnd(leaf,4);
+      const selected=getSelection();selected.removeAllRanges();selected.addRange(range);
+      return selected.toString();
+    }""")
+    assert offset=='some text',offset
+    page.get_by_role('button',name='记一笔').click()
+    page.get_by_label('高亮颜色').select_option('mint')
+    page.get_by_role('button',name='保存',exact=True).click()
+    page.wait_for_function("""() => [...(CSS.highlights.get('wb-mint')||[])].some(
+      r=>r.toString()==='some text'&&r.endContainer.parentElement===document.querySelectorAll('.article strong')[1])""")
+    page.locator('#back').click()
+    page.get_by_text('Highlight sample',exact=True).click()
+    page.wait_for_function("() => CSS.highlights.get('wb-mint')?.size===1")
+    page.get_by_role('button',name='书签',exact=True).click()
+    page.get_by_role('button',name='编辑',exact=True).click()
+    page.get_by_label('高亮颜色').select_option('rose')
+    page.get_by_role('button',name='保存',exact=True).click()
+    page.get_by_role('button',name='关闭',exact=True).click()
+    page.wait_for_function("() => CSS.highlights.get('wb-rose')?.size===1&&CSS.highlights.get('wb-mint')?.size===0")
+    assert not errors,errors
+    print('PASS offline highlight across text nodes, repeat offset, reopen and recolor')
+
+    page.evaluate("""async()=>{
+      const {chapterTextLayers,paintHighlights}=await import('/readingTools.js');
+      const frames=[0,1].map(i=>{
+        const frame=document.createElement('iframe');document.body.append(frame);
+        frame.contentDocument.body.textContent='Repeated excerpt';
+        return frame;
+      });
+      try{
+        const layers=chapterTextLayers(i=>frames[i].contentDocument,[0,1],'epub');
+        const state=new Map();
+        paintHighlights(state,layers,[{Position:1,Quote:'Repeated excerpt',Color:'mint',ContentVersion:'v1'}],'v1');
+        if(frames[0].contentWindow.CSS.highlights.get('wb-mint').size!==0||
+           frames[1].contentWindow.CSS.highlights.get('wb-mint').size!==1)throw Error('highlight crossed into the wrong chapter');
+        paintHighlights(state,[],[]);
+      }finally{frames.forEach(frame=>frame.remove());}
+    }""")
+    print('PASS duplicate quote isolation between mounted chapter documents')

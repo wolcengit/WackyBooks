@@ -31,12 +31,86 @@ export function textRange(root, quote, hint = 0) {
   range.setStart(a.node,index-a.start);range.setEnd(b.node,end-b.start);
   return range;
 }
-export function selectionOffset(doc) {
-  const selected=doc.getSelection();
-  if(!selected?.rangeCount || selected.isCollapsed)return 0;
-  const range=selected.getRangeAt(0).cloneRange();
-  range.setStart(doc.querySelector('.article,.config-reader,.markdown-reader,#viewer') || doc.body,0);
-  return Math.max(0,range.toString().length-selected.toString().length);
+export const highlightColors={gold:'淡黄',mint:'薄荷绿',rose:'浅红'};
+export const highlightPalette={gold:'#ead15f80',mint:'#61bf9680',rose:'#e894a080'};
+
+export function pdfTextLayers(doc){
+  return Array.from(doc?.querySelectorAll('#viewer > .page[data-page-number] .textLayer')||[],root=>({
+    root,position:Number(root.closest('.page').dataset.pageNumber)-1,
+  })).filter(({position})=>Number.isInteger(position)&&position>=0);
+}
+export function chapterTextLayers(frame,positions,format){
+  if(!frame)return [];
+  const indexes=format==='txt'?[0]:new Set(positions);
+  return Array.from(indexes,index=>{
+    const root=frame(index)?.body;
+    return root?{root,position:index,wholeDocument:format==='txt'}:null;
+  }).filter(Boolean);
+}
+export function annotationSelection(layers,fallback){
+  for(const {root,position,wholeDocument} of layers){
+    const selection=root.ownerDocument.getSelection();
+    if(!selection?.rangeCount||selection.isCollapsed)continue;
+    const range=selection.getRangeAt(0);
+    // Persist one page or chapter per annotation.
+    if(!root.contains(range.startContainer)||!root.contains(range.endContainer))continue;
+    const text=range.toString(),Quote=text.trim().slice(0,1000);
+    if(!Quote)continue;
+    const preceding=range.cloneRange();
+    preceding.selectNodeContents(root);
+    preceding.setEnd(range.startContainer,range.startOffset);
+    return {Quote,Offset:preceding.toString().length+text.length-text.trimStart().length,Position:wholeDocument?fallback:position};
+  }
+  return null;
+}
+export function paintHighlights(index,layers,marks,version){
+  const byDoc=new Map(), byPosition=new Map();
+  for(const mark of marks){
+    if(!mark.Quote||mark.ContentVersion!==version)continue;
+    if(!byPosition.has(mark.Position))byPosition.set(mark.Position,[]);
+    byPosition.get(mark.Position).push(mark);
+  }
+  for(const layer of layers){
+    const {root,position,wholeDocument}=layer,doc=root.ownerDocument,win=doc.defaultView;
+    if(!win?.CSS?.highlights||!win.Highlight)continue;
+    if(!byDoc.has(doc))byDoc.set(doc,Object.fromEntries(Object.keys(highlightColors).map(color=>[color,new win.Highlight()])));
+    for(const mark of (wholeDocument?Array.from(byPosition.values()).flat():byPosition.get(position)||[])){
+      const range=textRange(root,mark.Quote,mark.Offset);
+      if(range)byDoc.get(doc)[Object.hasOwn(highlightColors,mark.Color)?mark.Color:'gold'].add(range);
+    }
+  }
+  for(const [doc,highlights] of byDoc){
+    if(!index.has(doc)){
+      const style=doc.createElement('style');
+      style.textContent=Object.entries(highlightPalette).map(([key,color])=>'::highlight(wb-'+key+'){background:'+color+'}').join('');
+      doc.head.append(style);index.set(doc,style);
+    }
+    for(const [key,highlight] of Object.entries(highlights))doc.defaultView.CSS.highlights.set('wb-'+key,highlight);
+  }
+  for(const [doc,style] of index)if(!byDoc.has(doc)){
+    for(const key of Object.keys(highlightColors))doc.defaultView?.CSS?.highlights?.delete('wb-'+key);
+    style.remove();index.delete(doc);
+  }
+}
+export function watchPDFLayers(container,update,signal){
+  const connected=new WeakSet();
+  const attach=async frame=>{
+    const app=frame?.contentWindow?.PDFViewerApplication;
+    if(!app||connected.has(app))return;
+    connected.add(app);
+    try { await app.initializedPromise; } catch { return; }
+    if(signal.aborted||!container.contains(frame))return;
+    for(const name of ['textlayerrendered','pagesdestroy']){
+      app.eventBus.on(name,update);
+      signal.addEventListener('abort',()=>app.eventBus.off(name,update),{once:true});
+    }
+    update();
+  };
+  document.addEventListener('webviewerloaded',event=>{
+    const frame=Array.from(container.querySelectorAll('iframe')).find(f=>f.contentWindow===event.detail?.source);
+    if(frame)void attach(frame);
+  },{signal});
+  for(const frame of container.querySelectorAll('iframe'))void attach(frame);
 }
 export async function searchSections(query,count,read,signal,cursor={index:0,offset:0}) {
   const hits=[],needle=query.trim();

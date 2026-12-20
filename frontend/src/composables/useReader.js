@@ -611,6 +611,7 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
     if (activeReading) clearInterval(activeReading.timer);
   });
 
+  const annotationFrame=index=>readerView?.frame?.(index);
   function sections() {
     if(readerView?.sectionText)return readerView;
     if(chmTitles.value.length)return {titles:chmTitles.value,sectionText:async i=>{
@@ -627,5 +628,5 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
     if(compatibleVideo.value)readerView?.restart?.(true);
     else {retryPlayback=true;compatibleVideo.value=true;}
   }
-  return { jumpFromLibrary, chmScroll, sections, fallbackVideo, nativePosition, handoffVideo, mark, jump, markNavigation, pdfStart, pdfPage, zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, seekVideo, selectAudio, selectSubtitle, delaySubtitle, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
+  return { jumpFromLibrary, chmScroll, sections, annotationFrame, fallbackVideo, nativePosition, handoffVideo, mark, jump, markNavigation, pdfStart, pdfPage, zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, seekVideo, selectAudio, selectSubtitle, delaySubtitle, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
 }

@@ -88,6 +88,22 @@ def offline_pdf_handoff(browser, base, directory, book_id, reader, current, send
             raise AssertionError("missing offline PDF position upload")
         assert fetch()["Position"] == next_position
         page.wait_for_function("!Object.keys(localStorage).some(k => k.includes(':offline-book-'))")
+        page.evaluate("connected = false")
+        page.get_by_text("Offline PDF",exact=True).click()
+        frame=page.frames[1]
+        layer=f'.page[data-page-number="{next_position+1}"] .textLayer span'
+        frame.locator(layer).first.wait_for()
+        frame.locator(layer).first.evaluate("""el=>{
+            const range=document.createRange();range.selectNodeContents(el);
+            getSelection().removeAllRanges();getSelection().addRange(range);
+        }""")
+        page.get_by_role('button',name='记一笔').click()
+        page.get_by_label('高亮颜色').select_option('rose')
+        page.get_by_role('button',name='保存',exact=True).click()
+        frame.wait_for_function("() => CSS.highlights.get('wb-rose')?.size===1")
+        assert frame.evaluate("() => [...CSS.highlights.get('wb-rose')][0].startContainer.parentElement.closest('.page').dataset.pageNumber")==str(next_position+1)
+        print('PASS offline PDF annotation uses the rendered page text layer')
+
     finally:
         page.close()
 
@@ -324,7 +340,13 @@ def exercise(browser, base, directory):
     desktop = pdf(pc)
     desktop.evaluate("PDFViewerApplication.page = 5")
     wait_for(lambda: progress("pdf"), lambda p: p["Position"] == 4)
+    desktop.locator('.page[data-page-number="5"] .textLayer span').first.wait_for()
+    desktop.locator('.page[data-page-number="5"] .textLayer span').first.evaluate("""el=>{
+        const range=document.createRange();range.selectNodeContents(el);
+        getSelection().removeAllRanges();getSelection().addRange(range);
+    }""")
     pc.get_by_role('button', name='书签、笔记与阅读设置').click()
+    pc.get_by_label('高亮颜色').select_option('mint')
     pc.get_by_placeholder('写下想法，留空可保存为书签').fill('Cross-device bookmark')
     pc.get_by_role('button', name='保存笔记').click()
     pc.locator('.marks article').get_by_text('Cross-device bookmark').wait_for()
@@ -339,6 +361,8 @@ def exercise(browser, base, directory):
     pc.locator('.marks .results button').first.wait_for()
     pc.locator('.marks header button').click()
     phone = pdf(mobile)
+    phone.wait_for_function("() => CSS.highlights.get('wb-mint')?.size===1")
+    assert phone.evaluate("() => [...CSS.highlights.get('wb-mint')][0].startContainer.parentElement.closest('.page').dataset.pageNumber")=='5'
     mobile.get_by_role('button', name='书签、笔记与阅读设置').click()
     mobile.locator('.marks article').get_by_text('Updated bookmark').wait_for()
     mobile.locator('.marks article').get_by_text('编辑',exact=True).click()
@@ -378,7 +402,8 @@ def exercise(browser, base, directory):
         {**progress("pdf"), "Position": 4, "Revision": 1},
         lambda path, payload: pc.request.post(base + path, data=payload), lambda: progress("pdf"))
     mobile.goto(base + "/#home")
-    assert pdf(mobile).evaluate("PDFViewerApplication.page") == 9
+    assert progress("pdf")["Position"]==8
+    pdf(mobile).wait_for_function("() => PDFViewerApplication.page === 9")
     pc.goto(f"{base}/#read/{ids['txt']}")
     pc.get_by_text("下一页", exact=True).first.click()
     saved = wait_for(lambda: progress("txt"), lambda p: bool(p["Locator"]))
