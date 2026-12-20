@@ -1,5 +1,5 @@
 <script setup>
-import { fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange,selectionOffset,searchSections,notesText,saveText,readAloud } from '../lib/readingTools.js';
+import { fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange,selectionOffset,searchSections,searchPDF,notesText,saveText,readAloud } from '../lib/readingTools.js';
 import { clock } from '../composables/useAudio.js';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Bookmark, Share2 } from '@lucide/vue';
@@ -70,7 +70,7 @@ async function load() {
     marks.value = data.map(m => ({...m, ID:item.ID}));cache();decorate();
   } catch (e) { error.value = e.message; }
 }
-const conflictNote=ref(null), editing=ref(null), filter=ref(''), history=ref([]), hits=ref([]), busy=ref(false), speed=ref(1);
+const conflictNote=ref(null), editing=ref(null), filter=ref(''), history=ref([]), hits=ref([]), nextHit=ref(null), busy=ref(false), speed=ref(1);
 const visible=computed(()=>marks.value.filter(m=>[m.Note,m.Quote].join(' ').toLowerCase().includes(filter.value.toLowerCase())));
 const nativeSend=()=>client.capabilities>=3?send:null;
 let offset=0,search,scrollTimer;
@@ -126,7 +126,7 @@ function relocate(m) {
   change();
 }
 function show() {
-  editing.value=conflictNote.value=null;history.value=[];hits.value=[];filter.value='';
+  editing.value=conflictNote.value=null;history.value=[];hits.value=[];nextHit.value=null;filter.value='';
   const doc=documents().find(d=>d.getSelection()?.toString());offset=doc?selectionOffset(doc):0;
   quote.value = documents().map(doc => doc.getSelection()?.toString().trim()).find(Boolean)?.slice(0,1000) || '';
   note.value = error.value = '';dialog.value.showModal();load();
@@ -141,30 +141,41 @@ async function change(deleted, copy=false) {
   try { await session.api(api,'POST',data);conflictNote.value=null;note.value=quote.value='';editing.value=null;offset=0;await load(); }
   catch (e) { error.value = e.message;conflictNote.value=e.status===409 ? {remote:e.current,deleted} : null; }
 }
-async function find() {
-  if (!query.value.trim()) return;
+async function find(more=false) {
+  const term=query.value.trim();
+  if(!term)return;
+  if(item.Format==='pdf'){
+    dialog.value.close();
+    if(!searchPDF(document.querySelector('.reader iframe[title="PDF 阅读器"]'),term)){
+      error.value='请等待 PDF 加载完成';dialog.value.showModal();
+    }
+    return;
+  }
   const source=reader.sections();
   if(source){
     search?.abort();const token=search=new AbortController();busy.value=true;error.value='';
-    try { hits.value=await searchSections(query.value,source.titles.length,source.sectionText,token.signal);if(!hits.value.length)error.value='正文中没有匹配结果'; }
+    try {
+      const batch=await searchSections(term,source.titles.length,source.sectionText,token.signal,more?nextHit.value:undefined);
+      hits.value=batch.hits;nextHit.value=batch.next;
+      if(!hits.value.length)error.value='正文中没有匹配结果';
+    }
     catch(e){if(!token.signal.aborted)error.value=e.message;}
     finally {if(search===token)busy.value=false;}
     return;
   }
-  dialog.value.close();
-  if (!window.find?.(query.value,false,false,true,false,true)) { error.value = '已加载的内容中未找到匹配文字';dialog.value.showModal(); }
+  hits.value=[];nextHit.value=null;error.value='此文件没有可检索的正文';
 }
 async function locate(hit){
   const source=reader.sections();if(!source)return;
   dialog.value.close();reader.markNavigation();
-  if(item.Format!=='txt'||!source.frame)reader.setPage(hit.index);
+  if(source.open)source.open(hit.index);else if(item.Format!=='txt'||!source.frame)reader.setPage(hit.index);
   for(let attempt=0;attempt<40;attempt++){
     await new Promise(resolve=>setTimeout(resolve,75));
     if(search?.signal.aborted||!dialog.value)return;
-    const root=source.frame?source.frame(hit.index)?.body:reader.textReader.value||reader.chmReader.value;
+    const root=source.frame?source.frame(hit.index)?.body:source.root?.()||reader.textReader.value||reader.chmReader.value;
     if(!root || (!source.frame && reader.position.value!==hit.index))continue;
     const r=textRange(root,hit.quote,hit.offset);if(!r)continue;
-    if(source.locate)source.locate(hit.index,r);else root.scrollTop+=r.getBoundingClientRect().top-root.getBoundingClientRect().top-70;
+    if(source.locate)source.locate(hit.index,r);else if(source.root)r.startContainer.parentElement?.scrollIntoView({block:'center'});else root.scrollTop+=r.getBoundingClientRect().top-root.getBoundingClientRect().top-70;
     const sel=root.ownerDocument.getSelection();sel.removeAllRanges();sel.addRange(r);return;
   }
   session.notice.value='已打开对应章节，请在章节内查找';
@@ -207,10 +218,11 @@ listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.er
   <button v-if="reading && owner.readerExtras && session.sync.supported()" title="书签、笔记与阅读设置" aria-label="书签、笔记与阅读设置" @click="show"><Bookmark :size="17" /></button>
   <dialog ref="dialog" class="marks" @click.self="dialog.close()">
     <header><h2>书签与笔记</h2><button aria-label="关闭" @click="dialog.close()">关闭</button></header>
-    <form @submit.prevent="find"><input v-model="query" placeholder="查找正文" type="search"><button>查找</button></form>
+    <form @submit.prevent="find()"><input v-model="query" @input="search?.abort(); hits=[]; nextHit=null" placeholder="查找正文" type="search"><button>查找</button></form>
     <p v-if="busy">正在搜索正文… <button @click="search?.abort()">停止</button></p>
-    <div class="results" v-if="hits.length"><small>找到 {{ hits.length }} 处 · 最多显示 100 处</small>
+    <div class="results" v-if="hits.length"><small>本批 {{ hits.length }} 处</small>
       <button class="jump" v-for="h in hits" :key="h.index+'-'+h.offset" @click="locate(h)">{{ h.index+1 }} · {{ h.snippet }}</button>
+      <button v-if="nextHit" :disabled="busy" @click="find(true)">继续搜索</button>
     </div>
     <section class="wrap"><select v-model.number="speed" aria-label="朗读与滚屏速度"><option v-for="n in [0.5,1,1.5,2]" :key="n" :value="n">{{ n }}×</option></select>
       <button v-if="client.capabilities>=3 || canSpeak" @click="speak">朗读</button><button v-if="(client.narration || !client.capabilities && canSpeak) && reader.sections()" @click="continuous">从本章连续朗读</button><button v-if="client.capabilities>=3 || canSpeak" @click="stopNarration(nativeSend())">停止朗读</button>

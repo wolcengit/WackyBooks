@@ -387,6 +387,9 @@ def exercise(browser, base, directory):
     pc.get_by_placeholder('查找正文').fill('cross-screen')
     pc.get_by_role('button',name='查找',exact=True).click()
     pc.locator('.marks .results button').first.wait_for()
+    pc.get_by_text('本批 100 处', exact=True).wait_for()
+    pc.get_by_role('button',name='继续搜索').click()
+    pc.get_by_text('本批 100 处', exact=True).wait_for()
     pc.locator('.marks header button').click()
     mobile.goto(f"{base}/#read/{ids['txt']}")
     mobile.get_by_text("下一页", exact=True).first.wait_for()
@@ -424,6 +427,14 @@ def exercise(browser, base, directory):
     assert pc.locator(".sync-choice").count() == 0
     assert [v["Position"] for v in rejected if not v.get("Heartbeat")] == [2], rejected
     print("Rejected stale heartbeats", sum(bool(v.get("Heartbeat")) for v in rejected))
+    pc.goto(f"{base}/#read/{ids['pdf']}")
+    pdf(pc)
+    pc.get_by_role('button',name='书签、笔记与阅读设置').click()
+    pc.get_by_placeholder('查找正文').fill('WackyBooks Page 12')
+    pc.get_by_role('button',name='查找',exact=True).click()
+    pc.frame_locator('iframe[title="PDF 阅读器"]').locator('#findInput').wait_for()
+    assert pc.frame_locator('iframe[title="PDF 阅读器"]').locator('#findInput').input_value()=='WackyBooks Page 12'
+
     print("PASS desktop/mobile PDF conflict, Android offline PDF handoff, EPUB cross-chapter search and resume, TXT CFI, offline retry, audio progress and pending list, subscription deduplication")
 
 

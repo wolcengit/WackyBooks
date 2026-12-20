@@ -38,18 +38,31 @@ export function selectionOffset(doc) {
   range.setStart(doc.querySelector('.article,.config-reader,.markdown-reader,#viewer') || doc.body,0);
   return Math.max(0,range.toString().length-selected.toString().length);
 }
-export async function searchSections(query,count,read,signal) {
-  const hits=[],needle=query.trim().toLowerCase();
-  if (!needle) return hits;
-  for(let index=0;index<count && hits.length<100;index++) {
+export async function searchSections(query,count,read,signal,cursor={index:0,offset:0}) {
+  const hits=[],needle=query.trim();
+  if(!needle)return {hits,next:null};
+  const pattern=new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'giu');
+  for(let index=cursor.index;index<count;index++){
     signal?.throwIfAborted();
-    const text=await read(index),lower=text.toLowerCase();
-    for(let offset=lower.indexOf(needle); offset>=0 && hits.length<100; offset=lower.indexOf(needle,offset+needle.length)) {
-      hits.push({index,offset,quote:text.slice(offset,offset+needle.length),snippet:text.slice(Math.max(0,offset-28),offset+needle.length+40)});
+    const text=await read(index);
+    signal?.throwIfAborted();
+    pattern.lastIndex=index===cursor.index?cursor.offset:0;
+    for(let match;(match=pattern.exec(text));){
+      const offset=match.index,quote=match[0];
+      if(hits.length===100)return {hits,next:{index,offset}};
+      hits.push({index,offset,quote,snippet:text.slice(Math.max(0,offset-28),offset+quote.length+40)});
     }
     if(index%8===7)await new Promise(resolve=>setTimeout(resolve,0));
   }
-  return hits;
+  return {hits,next:null};
+}
+export function searchPDF(frame,query){
+  const bar=frame?.contentWindow?.PDFViewerApplication?.findBar;
+  if(!bar)return false;
+  bar.findField.value=query;
+  bar.open();
+  bar.dispatchEvent('');
+  return true;
 }
 export function notesText(title,marks,markdown=true) {
   return (markdown?'# ':'')+title+'\n\n'+marks.map(m=>[

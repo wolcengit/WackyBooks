@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ASSETS = ROOT / 'android/app/src/main/assets'
 BUNDLES = ROOT / 'internal/webui/dist'
 reader = 'a' * 32
-files = {'md': '# Demo heading\n\nSome text', 'csv': 'A,B\n1,2', 'txt': ['Part one', 'Part two'],
+files = {'md': '# Demo heading\n\nSome text\n\n'+'Literal [match]. '*101, 'csv': 'A,B\n1,2', 'txt': ['Part one', 'Part two'],
          'chm': [json.dumps('<p>chapter one</p>'), json.dumps('<p>chapter two</p>')], 'mp3': ''}
 document=io.BytesIO()
 with zipfile.ZipFile(document,'w') as archive:
@@ -78,6 +78,12 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     zoom.get_by_role('button',name='当前缩放 110%，恢复至 100%').click()
     assert zoom.get_by_role('button',name='当前缩放 100%，恢复至 100%').is_visible()
     assert page.evaluate("document.documentElement.scrollWidth===innerWidth")
+    page.once('dialog',lambda dialog: dialog.accept('[match].'))
+    page.get_by_role('button',name='查找',exact=True).click()
+    page.get_by_text('本批 100 处',exact=True).wait_for()
+    page.get_by_role('button',name='继续搜索').click()
+    page.get_by_text('本批 1 处',exact=True).wait_for()
+    page.get_by_role('button',name='关闭',exact=True).click()
     page.get_by_text('设置',exact=True).click()
     page.locator('dialog select').filter(has_text='自定义').select_option('custom')
     assert page.locator('dialog input[type=color]').first.is_visible()

@@ -618,6 +618,10 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
       return new DOMParser().parseFromString(html,'text/html').body.textContent;
     }};
     if(configPreview.value?.chunked)return {titles:{length:pageCount.value},sectionText:async i=>(await api(bookURL(book.value,'file')+'?preview=1&page='+i+'&encoding='+encodeURIComponent(detectedEncoding.value))).text()};
+    if(csvRows.value)return {titles:{length:csvPageCount.value},sectionText:i=>
+      [csvRows.value[0],...csvRows.value.slice(i*csvPageSize+1,(i+1)*csvPageSize+1)].flat().join(''),
+      root:()=>document.querySelector('.reader .file-table table'),open:changeCsvPage};
+    if(textReader.value)return {titles:{length:1},sectionText:()=>textReader.value.textContent,root:()=>textReader.value,open:()=>{}};
   }
   function fallbackVideo(){
     if(compatibleVideo.value)readerView?.restart?.(true);

@@ -1,4 +1,4 @@
-import { sectionProgress, fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange, selectionOffset, searchSections, notesText, saveText, readAloud } from './readingTools.js';
+import { sectionProgress, fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, paperStyle, touchPaging, textRange, selectionOffset, searchSections, searchPDF, notesText, saveText, readAloud } from './readingTools.js';
 const host = window.OfflineHost;
 const send = (action, data={}) => host.postMessage(JSON.stringify({action,...data}));
 const audio = (action, data={}) => send('audio',{command:{action,...data}});
@@ -651,24 +651,34 @@ async function show(e,override) {
     const root=()=>view?.frame?.(format==='txt'?0:here.Position)?.body||main.querySelector('.article')||main.querySelector('iframe')?.contentDocument?.body;
     async function search(){
       const q=prompt('查找正文');if(!q?.trim())return;
-      const source=sections();if(!source){if(!window.find(q,false,false,true,false,true))alert('未找到');return;}
+      if(format==='pdf'){
+        if(!searchPDF(main.querySelector('iframe'),q))alert('请等待 PDF 加载完成');
+        return;
+      }
+      const source=sections()||(root()?{titles:{length:1},sectionText:()=>root().textContent}:null);
+      if(!source){alert('此文件没有可检索的正文');return;}
       const controller=new AbortController();dialog.addEventListener('close',()=>controller.abort(),{once:true});
-      const list=node('div');list.append(node('p','正在搜索…'));panel('搜索正文',list);
-      try{
-        const matches=await searchSections(q,source.titles.length,source.sectionText,controller.signal);
-        if(controller.signal.aborted||generation!==session)return;
-        list.replaceChildren(node('p','找到 '+matches.length+' 处 · 最多显示 100 处'));
-        for(const h of matches)list.append(button((h.index+1)+' · '+h.snippet,async()=>{
-          dialog.close();if(format!=='txt'||!source.frame)await view.go(h.index);
-          for(let i=0;i<40;i++){
-            await new Promise(resolve=>setTimeout(resolve,75));if(generation!==session)return;
-            const el=source.frame?source.frame(h.index)?.body:root();if(!el)continue;
-            const r=textRange(el,h.quote,h.offset);if(!r)continue;
-            if(source.locate)source.locate(h.index,r);else main.scrollTop+=r.getBoundingClientRect().top-main.getBoundingClientRect().top-50;
-            const sel=el.ownerDocument.getSelection();sel.removeAllRanges();sel.addRange(r);return;
-          }
-        }));
-      }catch{if(!controller.signal.aborted)list.replaceChildren(node('p','无法读取章节'));}
+      const list=node('div');panel('搜索正文',list);
+      const load=async cursor=>{
+        list.replaceChildren(node('p','正在搜索…'));
+        try{
+          const {hits,next}=await searchSections(q,source.titles.length,source.sectionText,controller.signal,cursor);
+          if(controller.signal.aborted||generation!==session)return;
+          list.replaceChildren(node('p',hits.length?'本批 '+hits.length+' 处':'正文中没有匹配结果'));
+          for(const h of hits)list.append(button((h.index+1)+' · '+h.snippet,async()=>{
+            dialog.close();if(format!=='txt'||!source.frame)await view?.go?.(h.index);
+            for(let i=0;i<40;i++){
+              await new Promise(resolve=>setTimeout(resolve,75));if(generation!==session)return;
+              const el=source.frame?source.frame(h.index)?.body:root();if(!el)continue;
+              const r=textRange(el,h.quote,h.offset);if(!r)continue;
+              if(source.locate)source.locate(h.index,r);else main.scrollTop+=r.getBoundingClientRect().top-main.getBoundingClientRect().top-50;
+              const sel=el.ownerDocument.getSelection();sel.removeAllRanges();sel.addRange(r);return;
+            }
+          }));
+          if(next)list.append(button('继续搜索',()=>load(next)));
+        }catch{if(!controller.signal.aborted)list.replaceChildren(node('p','无法读取章节'));}
+      };
+      await load();
     }
     const options=()=>{
       const speed=select({'0.5':'0.5×',1:'1×',1.5:'1.5×',2:'2×'},read('wb-read-rate',1),v=>write('wb-read-rate',+v));
@@ -804,6 +814,7 @@ async function show(e,override) {
       };
       article.onclick=ev=>{const a=ev.target.closest('[data-chapter]');if(a){ev.preventDefault();go(+a.dataset.chapter);}};
       main.append(article);view={go,turn:f=>go(index+(f?1:-1))};
+      if(rows){view.titles={length:pages};view.sectionText=i=>[rows[0],...rows.slice(i*50+1,i*50+51)].flat().join('');}
       if(e.titles)tools.append(select(e.titles,p.Position,x=>go(+x)));
       await go(Math.min(pages-1,rows?Math.floor(p.Position/50):p.Position));if(session===generation){
         footer.hidden=false;
