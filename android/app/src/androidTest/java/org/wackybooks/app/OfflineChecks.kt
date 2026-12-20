@@ -27,7 +27,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"}), document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"}), document archive and local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -166,6 +166,8 @@ class OfflineChecks:Instrumentation() {
                         url=="/api/book/22/file"->video
                         url=="/api/book/22/subtitle?track=first&shiftMs=500"->"WEBVTT\n\n00:00:01.500 --> 00:00:04.500\nSelected text\n".toByteArray()
                         url=="/api/book/22/subtitle?track=second"->"WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nAlternate text\n".toByteArray()
+                        url=="/api/book/20/download" || url=="/api/book/20/file?preview=1&page=0"->"portable".toByteArray()
+                        url=="/api/book/21/download"->"badcopy!".toByteArray()
                         url=="/api/book/15/file?office=pdf"->"%PDF-1.7 fixture".toByteArray()
                         url=="/api/book/13/file?comic=cbz"->comic.copyOfRange(range,comic.size)
                         url=="/api/book/9/file"->video.copyOfRange(range,video.size)
@@ -404,6 +406,11 @@ class OfflineChecks:Instrumentation() {
             check(archive.read(backup.inputStream()){true}==2)
             check(archive.read(backup.inputStream()){true}==0)
             check(shelf.open("local-123").bufferedReader().use {it.readText()}=="portable")
+            check(runCatching {shelf.associate("local-123",21)}.isFailure && shelf.entry("book-21")==null)
+            check(shelf.associate("local-123",20).getString("key")=="book-20")
+            check(shelf.open("book-20").bufferedReader().use {it.readText()}=="portable")
+            check(shelf.open("local-123").bufferedReader().use {it.readText()}=="portable")
+            shelf.remove("book-20")
             check(shelf.entry("local-124")!!.getBoolean("media") && shelf.open("local-124").use{it.readBytes()}.contentEquals(video))
             checkAudioReconnect(shelf, audioSynced, snapshotStarted, snapshotAdvanced, snapshotReturned, temporaryTicketFailure, rejectedAudioTicket, recoveredAt)
             checkVideoCheckpoint(shelf)

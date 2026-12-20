@@ -737,3 +737,47 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     assert auto.get_by_role('button',name='自动翻阅',exact=True).is_visible()
     auto.close()
     print('PASS offline automatic scrolling stops at the end and retains its own speed across reload')
+
+    bound = browser.new_page(viewport={'width':360,'height':740})
+    bound.route('**/*',serve)
+    bound.route('**/local/local-301',lambda route:route.fulfill(body='Local standalone source',content_type='text/plain'))
+    bound.add_init_script('window.initial='+json.dumps(items[2])+"""
+      const original={...initial,id:301,key:'local-301',kind:'local',title:'Imported original',
+        record:{Position:0,ContentVersion:'local-301',Revision:0},offsets:undefined};
+      window.boundEntries=[original,initial];window.sent=[];
+      window.deliver=()=>OfflineHost.onmessage({data:JSON.stringify({items:boundEntries,free:100,used:10})});
+      window.OfflineHost={postMessage(raw){
+        const m=JSON.parse(raw);sent.push(m);
+        if(m.action==='list')queueMicrotask(deliver);
+        if(m.action==='associate')queueMicrotask(()=>this.onmessage({data:JSON.stringify({action:'associated',key:m.key,entry:boundEntries[1]})}));
+      }};
+    """)
+    bound.goto('https://offline.test/offline.html')
+    original=bound.locator('article').filter(has_text='Imported original')
+    bound.once('dialog',lambda d:d.accept('3'))
+    original.get_by_role('button',name='关联',exact=True).click()
+    bound.get_by_role('button',name='关联并保留在线进度').click()
+    original.get_by_text('已关联服务器副本',exact=True).wait_for()
+    bound.reload()
+    original.get_by_text('已关联服务器副本',exact=True).wait_for()
+    original.get_by_role('button',name='Imported original',exact=False).click()
+    bound.get_by_text('Part one',exact=True).wait_for()
+    bound.get_by_role('button',name='目录',exact=True).click()
+    bound.get_by_label('章节或页码').fill('2')
+    bound.get_by_role('button',name='前往',exact=True).click()
+    bound.get_by_text('Part two',exact=True).wait_for()
+    assert bound.evaluate("""()=>JSON.parse(localStorage.getItem('wackybooks:progress:'+initial.reader+':offline-book-3')).data.Position""")==1
+    assert bound.evaluate("""()=>localStorage.getItem('wackybooks:shelf:'+initial.reader+':local-301:position')""") is None
+    bound.locator('#back').click()
+    bound.evaluate("""()=>{
+      boundEntries[1].record={Position:0,ContentVersion:'v2',Revision:2};deliver();
+    }""")
+    original.get_by_text('关联副本不可用，将打开本机原件',exact=True).wait_for()
+    with bound.expect_request('**/local/local-301'):
+        original.get_by_role('button',name='Imported original',exact=False).click()
+    bound.locator('#back').click()
+    bound.once('dialog',lambda d:d.accept())
+    original.get_by_role('button',name='解除关联',exact=True).click()
+    assert bound.evaluate("""()=>JSON.parse(localStorage.getItem('wackybooks:shelf:'+initial.reader+':local-301')).association===null""")
+    bound.close()
+    print('PASS imported document binding survives reload, uses the server progress key, and preserves the original on version changes')

@@ -362,6 +362,14 @@ function cleanStorage(entries){
   cleaning=true;
   send('cleanStorage',{entries:entries.slice(0,500).map(({key,saved})=>({key,saved}))});
 }
+function linkedCopy(local) {
+  const binding=local.kind==='local' && prefs(local).association;
+  if(!binding)return null;
+  return entries.find(e=>e.kind==='book' && e.reader===local.reader && e.id===binding.id &&
+    e.record.ContentVersion===binding.version && !e.outdated && !e.integrity &&
+    !['damaged','missing','unavailable'].includes(integrityReports.get(integrityVersion(e))) &&
+    (!read(progressKey(e))?.data?.ContentVersion || read(progressKey(e)).data.ContentVersion===binding.version)) || null;
+}
 function render(result) {
   if(Number.isFinite(result.brightness))brightness=Math.max(0,Math.round(100*result.brightness));
   entries=result.items;title.textContent='离线书架';back.textContent='返回在线书库';main.replaceChildren();
@@ -394,7 +402,8 @@ function render(result) {
     if(id!=null){waiting.add((kind||'book')+'-'+id);if(!kind)waiting.add('track-'+id);}
   }
   const usage=e=>e.storageBytes??e.bytes??0;
-  const candidates=entries.filter(e=>!e.integrity&&!e.outdated&&e.kind!=='local'&&!read(migrationKey(e))&&!waiting.has(e.key)&&
+  const bindings=new Set(entries.map(linkedCopy).filter(Boolean).map(e=>e.key));
+  const candidates=entries.filter(e=>!bindings.has(e.key)&&!e.integrity&&!e.outdated&&e.kind!=='local'&&!read(migrationKey(e))&&!waiting.has(e.key)&&
     !prefs(e).favorite&&!Object.values(prefs(e).lists||{}).includes(true)&&!read(progressKey(e))&&!e.pending&&
     !read(collectionKey(e))&&!(e.kind==='track'&&playing?.item.ID===e.id)&&canClean(e,position(e)))
     .sort((a,b)=>(prefs(a).last||a.saved)-(prefs(b).last||b.saved));
@@ -471,7 +480,10 @@ function render(result) {
     items=data.filter(x=>x.e.kind==='track').map(x=>x.e.id);
     if(!data.length)grid.append(node('p',entries.length?'没有符合条件的内容':'联网后在书架、阅读器或播放器中选择“保存离线”。'));
     for(const {e,local,percent} of data){
-      const card=node('article'),open=button('',()=>show(e),'cover');
+      const card=node('article'),open=button('',()=>show(linkedCopy(e)||e),'cover');
+      if(e.kind==='local'&&local.association){
+        open.append(node('small',linkedCopy(e)?'已关联服务器副本':'关联副本不可用，将打开本机原件'));
+      }
       open.append(artwork(e),node('b',e.title),node('small',[e.artist,e.album,...(local.tags||[])].filter(Boolean).join(' · ')),node('small',`${e.format.toUpperCase()} · ${percent}% · ${size(e.bytes||0)}`));
       const actions=node('div','','actions');
       const changeKey=collectionKey(e),pendingCollection=read(changeKey);
@@ -523,10 +535,16 @@ function render(result) {
       actions.append(button(local.favorite?'★ 已收藏':'☆ 收藏',()=>{collection(e,{favorite:!local.favorite});draw();}),button('标签',()=>{
         const text=prompt('标签，用逗号分隔',(local.tags||[]).join('，'));if(text!==null){collection(e,{tags:[...new Set(text.split(/[,，]/).map(x=>x.trim()).filter(Boolean))]});draw();}
       }),button('移除',()=>{if(confirm('移除本机文件《'+e.title+'》？')){if(playing?.item.ID===e.id&&e.kind==='track')audio('close');if(e.kind==='local'){localStorage.removeItem(progressKey(e));localStorage.removeItem(storeKey(e)+':narration-offline');}localStorage.removeItem(storeKey(e));localStorage.removeItem(migrationKey(e));send('remove',{key:e.key});}}));
-      if(e.kind==='local'&&!e.image&&!e.media)actions.append(button('关联',()=>{
-        const id=Number(prompt('输入在线阅读链接 #read/ 后的图书编号。将联网校验文件，保留导入原件。'));
-        if(Number.isSafeInteger(id)&&id>0){title.textContent='正在核对文件…';send('associate',{key:e.key,id});}
-      }));
+      if(e.kind==='local'&&!e.image&&!e.media){
+        actions.append(button(local.association?'重新关联':'关联',()=>{
+          const id=Number(prompt('输入在线阅读链接 #read/ 后的图书编号。将联网校验文件，保留导入原件。',local.association?.id||''));
+          if(Number.isSafeInteger(id)&&id>0){title.textContent='正在核对文件…';send('associate',{key:e.key,id});}
+        }));
+        if(local.association)actions.append(button('解除关联',()=>{
+          if(!confirm('解除关联后重新打开本机原件。原件和服务器记录都会保留。'))return;
+          change(e,{association:null});drawShelf?.();
+        }));
+      }
       if(choosing||status)actions.append(button('校验',()=>maintainFiles([e])));
       if(e.kind!=='local'&&['damaged','missing','legacy'].includes(status))actions.append(button('修复',()=>repairFiles([e])));
       if(choosing){
@@ -619,14 +637,24 @@ host.onmessage=({data})=>{
   const result=JSON.parse(data);
   if(result.action==='speechDone'){window.dispatchEvent(new CustomEvent('wb:speechDone',{detail:result}));return;}
   if(result.action==='associated'){
-    const e=entries.find(x=>x.key===result.key),target=result.entry;if(!e||target.reader!==e.reader)return;
-    const record=target.record,local=position(e),marks=prefs(e).marks||[];
-    if(confirm('文件一致。将本机笔记复制到服务器，并用本机位置更新在线进度？取消可只保留下载副本。')){
-      const data={ID:target.id,ReaderKey:e.reader,BaseRevision:record.Revision,ContentVersion:record.ContentVersion,Device:'Android 导入',MutationID:uuid(),Position:local.Position,Progress:local.Progress,Locator:local.Locator};
-      if(!read(progressKey(target)))write(progressKey(target),{kind:'book',id:target.id,title:e.title,data});
-      for(const mark of marks)saveMark(target,{...mark,UID:uuid(),Revision:0,ContentVersion:record.ContentVersion});
-    }
-    send('list');return;
+    const e=entries.find(x=>x.key===result.key&&x.kind==='local'),target=result.entry;
+    const record=target?.record;
+    if(!e||opened||target?.kind!=='book'||target.reader!==e.reader||target.key!=='book-'+target.id||
+      !Number.isSafeInteger(target.id)||!record?.ContentVersion)return;
+    const local=position(e),marks=prefs(e).marks||[];
+    const bind=copy=>{
+      change(e,{association:{id:target.id,version:record.ContentVersion}});
+      if(copy){
+        const data={ID:target.id,ReaderKey:e.reader,BaseRevision:record.Revision,ContentVersion:record.ContentVersion,Device:'Android 导入',MutationID:uuid(),Position:local.Position,Progress:local.Progress,Locator:local.Locator};
+        if(!read(progressKey(target)))write(progressKey(target),{kind:'book',id:target.id,title:e.title,data});
+        for(const mark of marks)saveMark(target,{...mark,UID:uuid(),Revision:0,ContentVersion:record.ContentVersion});
+      }
+      dialog.close();send('list');
+    };
+    title.textContent='离线书架';
+    panel('绑定服务器副本',node('p','文件一致。关联后，从本机导入件入口打开时使用服务器副本的进度和笔记。原件会保留。'),
+      button('关联并保留在线进度',()=>bind(false),'primary'),button('关联并复制本机记录',()=>bind(true)));
+    return;
   }
   if(result.action==='maintained'){
     if(result.request!==integrityCheck?.request)return;
