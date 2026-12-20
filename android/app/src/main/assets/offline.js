@@ -18,6 +18,7 @@ const change=(e,patch)=>write(storeKey(e),{...prefs(e),...patch});
 const dialog=$('dialog');
 dialog.addEventListener('close',()=>queueMicrotask(syncNow));
 function panel(label,...children){
+  delete dialog.dataset.integrity;
   dialog.replaceChildren(node('h2',label),...children,button('关闭',()=>dialog.close()));
   if(!dialog.open)dialog.showModal();
 }
@@ -190,6 +191,34 @@ function finished(e,p) {
   if(e.offsets)return p.Position===e.offsets.length-2 && p.Locator?.Ratio===1;
   return p.Locator?.Ratio==null || p.Locator.Ratio===1;
 }
+const integrityLabels={ok:'校验通过',legacy:'旧副本缺少完整摘要',damaged:'文件或附件已损坏',missing:'主文件缺失',unavailable:'存储卷不可用',failed:'暂时无法校验'};
+let integrityCheck=null;
+const integrityReports=new Map();
+const integrityVersion=e=>e.key+'@'+e.saved;
+function checkFiles(items){
+  if(integrityCheck||!items.length)return;
+  const request=uuid();
+  integrityCheck={request,items:[...items]};
+  panel('完整性检查',node('p','正在读取 '+items.length+' 项文件及附件…'));
+  dialog.dataset.integrity=request;
+  send('maintain',{request,keys:items.map(e=>e.key)});
+}
+function repairFiles(items){
+  if(!items.length||!confirm('联网后重新下载 '+items.length+' 项服务器副本？'))return;
+  dialog.close();
+  send('batch',{keys:items.map(e=>e.key),remove:false});
+}
+function integrityPanel(items,results){
+  const repair=items.filter(e=>e.kind!=='local'&&['missing','damaged','legacy'].includes(results[e.key]));
+  const rows=node('ul');
+  for(const e of items){
+    const result=results[e.key]||'failed';
+    const help=result==='unavailable'?'，请重新连接存储卷':
+      e.kind==='local'&&['missing','damaged'].includes(result)?'，可从原文件或备份重新导入':'';
+    rows.append(node('li',e.title+' · '+integrityLabels[result]+help));
+  }
+  panel('完整性检查结果',rows,...(repair.length?[button('重新下载 '+repair.length+' 项',()=>repairFiles(repair),'primary')]:[]));
+}
 let cleaning=false, storageReport='';
 function cleanStorage(entries){
   if(!entries.length||cleaning)return;
@@ -227,7 +256,7 @@ function render(result) {
     if(id!=null){waiting.add((kind||'book')+'-'+id);if(!kind)waiting.add('track-'+id);}
   }
   const usage=e=>e.storageBytes??e.bytes??0;
-  const candidates=entries.filter(e=>!e.outdated&&e.kind!=='local'&&!read(migrationKey(e))&&!waiting.has(e.key)&&
+  const candidates=entries.filter(e=>!e.integrity&&!e.outdated&&e.kind!=='local'&&!read(migrationKey(e))&&!waiting.has(e.key)&&
     !prefs(e).favorite&&!Object.values(prefs(e).lists||{}).includes(true)&&!read(progressKey(e))&&!e.pending&&
     !read(collectionKey(e))&&!(e.kind==='track'&&playing?.item.ID===e.id)&&finished(e,position(e)))
     .sort((a,b)=>(prefs(a).last||a.saved)-(prefs(b).last||b.saved));
@@ -277,7 +306,12 @@ function render(result) {
     listFilter.replaceChildren(new Option('所有收藏清单',''),...names.map(name=>new Option(name,name)));
     listFilter.value=favoriteList;listFilter.hidden=!names.length;
     operations.hidden=!choosing;operations.replaceChildren();
-    if(choosing)operations.append(button('移除 '+selection.size,()=>batch([...selection],true)),button('重新下载',()=>batch([...selection],false)));
+    if(choosing){
+      const chosen=entries.filter(e=>selection.has(e.key));
+      const verify=button('校验 '+Math.min(chosen.length,500)+' 项',()=>checkFiles(chosen.slice(0,500)));
+      verify.disabled=!chosen.length||!!integrityCheck;
+      operations.append(button('移除 '+chosen.filter(e=>e.kind!=='local').length,()=>batch(chosen.filter(e=>e.kind!=='local').map(e=>e.key),true)),button('重新下载',()=>batch(chosen.filter(e=>e.kind!=='local').map(e=>e.key),false)),verify);
+    }
     grid.className=list?'grid list':'grid';grid.replaceChildren();
     const data=entries.map(e=>{
       const local=prefs(e), p=position(e), type=e.kind==='track'||e.audio?'track':e.media?'video':e.image?'image':'book';
@@ -332,6 +366,11 @@ function render(result) {
         panel(e.title+' · 收听冲突',node('p','本机 '+clock(local.Position)+' · 服务器 '+clock(remote.Position)),
           button('使用服务器位置',()=>resolve(false)),button('保留本机位置',()=>resolve(true),'primary'));
       }));
+      const status=e.integrity||integrityReports.get(integrityVersion(e));
+      if(status)open.append(node('small',integrityLabels[status]));
+      if(['damaged','missing','unavailable'].includes(status)){
+        open.onclick=()=>integrityPanel([e],{[e.key]:status});
+      }
       if(e.vault)open.append(node('small','已加密'));
       if(e.outdated){open.append(node('small','服务器已有新版'));actions.append(button('更新文件',()=>batch([e.key],false)));}
       actions.append(button(local.favorite?'★ 已收藏':'☆ 收藏',()=>{collection(e,{favorite:!local.favorite});draw();}),button('标签',()=>{
@@ -341,7 +380,9 @@ function render(result) {
         const id=Number(prompt('输入在线阅读链接 #read/ 后的图书编号。将联网校验文件，保留导入原件。'));
         if(Number.isSafeInteger(id)&&id>0){title.textContent='正在核对文件…';send('associate',{key:e.key,id});}
       }));
-      if(choosing && e.kind!=='local'){
+      if(choosing||status)actions.append(button('校验',()=>checkFiles([e])));
+      if(e.kind!=='local'&&['damaged','missing','legacy'].includes(status))actions.append(button('修复',()=>repairFiles([e])));
+      if(choosing){
         const pick=Object.assign(node('input'),{type:'checkbox',checked:selection.has(e.key)});
         pick.onchange=()=>{if(pick.checked)selection.add(e.key);else selection.delete(e.key);draw();};
         const label=node('label','选择 ');label.append(pick);card.append(label);
@@ -439,6 +480,13 @@ host.onmessage=({data})=>{
       for(const mark of marks)saveMark(target,{...mark,UID:uuid(),Revision:0,ContentVersion:record.ContentVersion});
     }
     send('list');return;
+  }
+  if(result.action==='maintained'){
+    if(result.request!==integrityCheck?.request)return;
+    const {items}=integrityCheck;integrityCheck=null;
+    for(const e of items)integrityReports.set(integrityVersion(e),result.results[e.key]||'failed');
+    if(!opened){drawShelf?.();if(dialog.open&&dialog.dataset.integrity===result.request)integrityPanel(items,result.results);}
+    return;
   }
   if(result.action==='storageCleaned'){
     cleaning=false;

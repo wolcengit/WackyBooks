@@ -392,3 +392,25 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     assert page.get_by_role('button',name='清理 0 个已完成副本').is_disabled()
     assert not errors,errors
     print('PASS storage breakdown, selective cleanup, and remaining overage')
+    page.get_by_role('button',name='关闭',exact=True).click()
+    page.evaluate("""()=>{
+      cleanFixture.items.push({...cleanFixture.items[0],key:'book-105',id:105,title:'Missing copy',integrity:'missing'});
+      OfflineHost.onmessage({data:JSON.stringify({...cleanFixture,afterClean:true})});
+    }""")
+    page.get_by_role('button',name='管理',exact=True).click()
+    page.locator('article').filter(has_text='Missing copy').get_by_role('checkbox').check()
+    page.get_by_role('button',name='校验 1 项',exact=True).click()
+    page.get_by_text('正在读取 1 项文件及附件…',exact=True).wait_for()
+    assert page.evaluate("sent.filter(x=>x.action==='maintain').at(-1).keys")==['book-105']
+    page.evaluate("""()=>{
+      const {request}=sent.filter(x=>x.action==='maintain').at(-1);
+      OfflineHost.onmessage({data:JSON.stringify({action:'maintained',request:'stale',results:{'book-105':'ok'}})});
+      OfflineHost.onmessage({data:JSON.stringify({action:'maintained',request,results:{'book-105':'missing'}})});
+    }""")
+    page.get_by_text('Missing copy · 主文件缺失',exact=True).wait_for()
+    page.once('dialog', lambda dialog: dialog.accept())
+    page.get_by_role('button',name='重新下载 1 项',exact=True).click()
+    repair=page.evaluate("sent.filter(x=>x.action==='batch').at(-1)")
+    assert repair==dict(action='batch',keys=['book-105'],remove=False),repair
+    assert not errors,errors
+    print('PASS integrity review, stale result rejection and targeted repair')

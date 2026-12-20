@@ -79,7 +79,9 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     fun file(key:String):File?=if(valid(key) && metadata(key).isFile && content(key).isFile) content(key) else null
     fun subtitle(key:String,index:Int?=null)=if(index==null)File(directory,"$key.vtt") else File(directory,"$key.subs/$index.vtt")
     fun cover(key:String)=File(directory,"$key.cover")
-    fun entry(key:String):JSONObject?=file(key)?.let { runCatching {JSONObject(metadata(key).readText())}.getOrNull() }
+    fun savedEntry(key:String):JSONObject?=if(valid(key))runCatching {JSONObject(metadata(key).readText())}.getOrNull() else null
+    fun entry(key:String):JSONObject?=if(file(key)!=null)savedEntry(key) else null
+    private fun mounted(key:String)=settings.getString(scope+key,"internal") in volumes
     var encrypted:Boolean
         get()=settings.getBoolean(scope+"encrypted",false)
         set(value){settings.edit().putBoolean(scope+"encrypted",value).apply()}
@@ -120,13 +122,46 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         }
         return hash.digest().joinToString(""){"%02x".format(it)}
     }
-    fun verify(key:String):String {
-        val meta=entry(key) ?:return "missing"
-        val file=requireNotNull(file(key))
+    private fun attachments(key:String,meta:JSONObject,staged:Boolean):Map<String,File> = buildMap {
+        if(meta.optBoolean("cover")) put("cover",if(staged)File(directory,"$key.arttmp") else cover(key))
+        if(meta.optBoolean("subtitle")) put("subtitle",if(staged)File(directory,"$key.subtmp") else subtitle(key))
+        val tracks=meta.optJSONArray("subtitles") ?:JSONArray()
+        for(i in 0 until tracks.length()){
+            val index=tracks.getJSONObject(i).getInt("index")
+            put("sub-$index",if(staged)File(directory,"$key.subparts/$index.vtt") else subtitle(key,index))
+        }
+        val images=File(directory,if(staged)"$key.imageparts" else "$key.images")
+        for(image in images.listFiles().orEmpty()){
+            if(image.name.matches(Regex("[0-9]+")))put("image-${image.name}",image)
+        }
+        meta.optJSONObject("attachmentHashes")?.keys()?.forEach { name ->
+            if(name.matches(Regex("image-[0-9]+"))) putIfAbsent(name,File(images,name.substringAfter('-')))
+        }
+    }
+    fun verify(key:String,active:()->Boolean={true}):String {
+        val meta=savedEntry(key) ?:return "missing"
+        if(!mounted(key))return "unavailable"
+        val file=file(key) ?:return "missing"
+        check(active())
+        val hashes=meta.optJSONObject("attachmentHashes")
+        val attached=attachments(key,meta,false)
         if(!meta.has("vault") && file.length()!=meta.getLong("bytes"))return "damaged"
-        if(!meta.has("sha256") && !meta.has("vault"))return "legacy"
-        val actual=digest(open(key))
-        return if(!meta.has("sha256") || actual==meta.getString("sha256"))"ok" else "damaged"
+        if(attached.values.any { !it.isFile || it.length()==0L })return "damaged"
+        fun checkpoint(){check(active())}
+        val actual=try {
+            if(meta.has("sha256") || meta.has("vault"))digest(open(key),::checkpoint) else null
+        } catch(e:IOException) {
+            return if(e.cause is javax.crypto.AEADBadTagException)"damaged" else throw e
+        } catch(_:IllegalArgumentException){return "damaged"}
+        if(meta.has("sha256") && actual!=meta.getString("sha256"))return "damaged"
+        if(hashes!=null){
+            for((name,asset) in attached){
+                checkpoint()
+                if(hashes.optString(name)!=digest(asset.inputStream(),::checkpoint))return "damaged"
+            }
+        }
+        checkpoint()
+        return if(actual==null || hashes==null && (attached.isNotEmpty() || meta.optString("format")=="chm"))"legacy" else "ok"
     }
     // Keep the active file and its metadata intact until the replacement is complete.
     fun encryptExisting(key:String,active:()->Boolean) {
@@ -164,10 +199,16 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         try {writeMetadata(key,meta.put("alternate",alternate))}catch(e:Exception){dest.delete();throw e}
         if(old!=dest)old.delete()
     }
-    fun list():JSONArray {
+    fun list(includeMissing:Boolean=false):JSONArray {
         val result=JSONArray()
         directory.listFiles()?.filter { it.extension=="json" && valid(it.nameWithoutExtension) }?.forEach {
-            runCatching { if (content(it.nameWithoutExtension).exists()) result.put(JSONObject(it.readText())) }
+            runCatching {
+                val key=it.nameWithoutExtension
+                val present=content(key).isFile
+                if(present || includeMissing)result.put(JSONObject(it.readText()).apply{
+                    if(!present)put("integrity",if(mounted(key))"missing" else "unavailable")
+                })
+            }
         }
         return result
     }
@@ -469,6 +510,13 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             }
         }
         check(tmp.length()>0 && cookie==site.cookie())
+        meta.put("cover",art).put("subtitle",subtitle)
+        if(tempSubs.isDirectory)meta.put("subtitles",tracks)
+        val hashes=JSONObject()
+        for((name,file) in attachments(key,meta,true)) {
+            hashes.put(name,digest(file.inputStream()){progress(tmp.length(),-1)})
+        }
+        meta.put("attachmentHashes",hashes)
         val prepared=prepare(key,tmp,meta,seal){progress(tmp.length(),-1)}
         try {
             progress(tmp.length(),tmp.length())
@@ -479,8 +527,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             }
             synchronized(DownloadService.lock) {
                 check(cookie==site.cookie() && volume==location(key) && seal==encrypted)
-                meta.put("record",latest).put("cover",art).put("subtitle",subtitle)
-                if(tempSubs.isDirectory)meta.put("subtitles",tracks)
+                meta.put("record",latest)
                 publish(key,prepared,meta);tmp.delete();stamp.delete();checkpoint.delete();validator.delete();extras.deleteRecursively()
                 val images=File(directory,"$key.images");images.deleteRecursively()
                 if(format=="chm")File(directory,"$key.imageparts").renameTo(images)

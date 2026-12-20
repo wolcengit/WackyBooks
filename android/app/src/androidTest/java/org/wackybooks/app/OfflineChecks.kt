@@ -170,6 +170,15 @@ class OfflineChecks:Instrumentation() {
             check(strongRanges==listOf("/api/book/10/file","/api/book/10/subtitle")) {strongRanges.toString()}
             check(shelf.subtitle("book-10").readText()=="WEBVTT\n")
             check(shelf.open("book-10").use {it.readBytes()}.contentEquals(convertedVideo))
+            check(shelf.verify("book-10")=="ok")
+            shelf.subtitle("book-10").writeText("WEBVXX\n")
+            check(shelf.verify("book-10")=="damaged")
+            check(shelf.file("book-10")!!.delete())
+            check(shelf.verify("book-10")=="missing")
+            val missing=shelf.list(includeMissing=true)
+            check((0 until missing.length()).any {missing.getJSONObject(it).optString("integrity")=="missing"})
+            shelf.download(requireNotNull(shelf.request(requireNotNull(shelf.savedEntry("book-10"))))){_,_->}
+            check(shelf.verify("book-10")=="ok")
             shelf.remove("book-10")
             fileVersion.set("v1")
             val saved=shelf.entry("book-1")!!.getLong("saved")
@@ -199,6 +208,7 @@ class OfflineChecks:Instrumentation() {
             }
             java.io.RandomAccessFile(encrypted,"rw").use {f->val b=f.read();f.seek(0);f.write(b xor 1)}
             check(runCatching {shelf.open("book-1").use {it.read()}}.isFailure)
+            check(shelf.verify("book-1")=="damaged")
             shelf.remove("book-1")
             val text=JSONObject("""{"kind":"book","id":2,"format":"txt","title":"parts"}""")
             check(runCatching {shelf.download(text){n,_->if(n>12)error("paused")}}.isFailure)

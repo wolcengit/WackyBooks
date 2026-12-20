@@ -759,6 +759,8 @@ class MainActivity : Activity() {
                 "maintain" -> {
                     val keys=d.optJSONArray("keys") ?:return@addWebMessageListener
                     val encrypt=d.optBoolean("encrypt")
+                    val request=d.optString("request")
+                    if(keys.length()>500)return@addWebMessageListener
                     fun active()=view===web && prefs.getString("reader",null)==key && prefs.getString("origin",null)==target.origin
                     shelfWorker.execute {
                         val results=JSONObject()
@@ -771,12 +773,12 @@ class MainActivity : Activity() {
                                     if(encrypt){
                                         shelf.encryptExisting(name,::active)
                                         "encrypted"
-                                    }else shelf.verify(name)
+                                    }else shelf.verify(name,::active)
                                 }
                             }.getOrDefault("failed")
                             results.put(name,status)
                         }
-                        runOnUiThread {if(active())post("maintained",JSONObject().put("results",results))}
+                        runOnUiThread {if(active())post("maintained",JSONObject().put("results",results).put("request",request))}
                     }
                 }
                 "cleanStorage" -> {
@@ -808,7 +810,7 @@ class MainActivity : Activity() {
                             if(d.optBoolean("remove")) {
                                 if(!PlaybackService.ownsPending(target,key,name.removePrefix("track-").toLongOrNull() ?: -1))shelf.remove(name)
                             }
-                            else shelf.entry(name)?.let(shelf::request)?.let { requests.put(it) }
+                            else shelf.savedEntry(name)?.let(shelf::request)?.let { requests.put(it) }
                         }
                         if(requests.length()>0)runCatching { DownloadService.control(this,target,key,JSONObject().put("action","enqueue").put("items",requests)) }
                         runOnUiThread { if(view===web) {if(requests.length()>0)toast("已加入下载队列");post("refresh")} }
@@ -816,7 +818,7 @@ class MainActivity : Activity() {
                 }
                 "remove","list" -> shelfWorker.execute {
                     if (d.optString("action")=="remove") shelf.remove(d.optString("key"))
-                    val items=shelf.list()
+                    val items=shelf.list(includeMissing=true)
                     for(i in 0 until items.length()) {
                         val e=items.getJSONObject(i)
                         if(e.optString("kind")=="track") pendingAudio.getString("${target.origin}|$key|"+e.optLong("id"),null)?.let {
