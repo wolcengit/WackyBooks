@@ -186,7 +186,8 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
                     }
                     exit()
                     if(shelf==null)report(JSONObject().put("type","videoState").put("id",id).put("fallback",true).put("error","正在切换网页兼容播放"))
-                    else toast("离线解码失败，请联网下载兼容版本")
+                    else report(JSONObject().put("type","videoState").put("id",id).put("closed",true)
+                        .put("offlineFailure",true).put("error","原生播放器无法打开当前离线副本"))
                 }
             }
         })

@@ -460,6 +460,30 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     page.wait_for_function("!document.querySelector('video').paused")
     page.locator('video').evaluate("el=>el.pause()")
     page.wait_for_function("key=>JSON.parse(localStorage.getItem(key))?.data.Progress<100",arg=key)
+    page.locator('video').evaluate("el=>el.currentTime=4")
+    settled(4)
+    checkpoint=saved_video()
+    page.get_by_text('原生播放',exact=True).click()
+    page.evaluate("""() => OfflineHost.onmessage({data:JSON.stringify({type:'videoState',id:7,closed:true,offlineFailure:true})})""")
+    page.evaluate("Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>window.connected});window.connected=false")
+    page.get_by_role('button',name='下载兼容副本').click()
+    page.get_by_text('恢复网络后可下载兼容副本，当前副本会保留。').wait_for()
+    assert not page.evaluate("sent.some(m=>m.action==='compatibleVideo')")
+    page.evaluate('window.connected=true')
+    page.get_by_role('button',name='下载兼容副本').click()
+    page.evaluate("""() => {
+      const sentRequest=sent.findLast(m=>m.action==='compatibleVideo');
+      window.compatibleReply=(status,item,request=sentRequest.request)=>OfflineHost.onmessage({data:JSON.stringify({action:'compatibleVideo',key:sentRequest.key,request,status,item})});
+      compatibleReply('ready',items[6],'outdated');
+      compatibleReply('queued');
+    }""")
+    assert page.get_by_role('button',name='打开兼容副本').count()==0
+    page.wait_for_function("() => sent.some(m=>m.action==='compatibleVideo'&&!m.enqueue)")
+    page.evaluate("compatibleReply('ready',{...items[6],saved:100,format:'mp4'})")
+    page.get_by_role('button',name='打开兼容副本').click()
+    settled(4)
+    assert saved_video()['Position']==checkpoint['Position']
+    print('PASS video decode fallback, connected-only compatibility download, stale reply isolation and position handoff')
     assert not errors, errors
     print('PASS paused video seek, page reload, immediate back, native handover and completed video replay')
     page.locator('#back').click()

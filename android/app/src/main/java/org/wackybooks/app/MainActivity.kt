@@ -42,7 +42,12 @@ class MainActivity : Activity() {
             if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) bridge?.postMessage(event.toString())
         },::closeVideo)
         video=panel;root.addView(panel,-1,-1)
-        runCatching {panel.play()}.onFailure {closeVideo();toast("无法加载视频")}
+        runCatching {panel.play()}.onFailure {
+            closeVideo()
+            if(shelf!=null)bridge?.postMessage(JSONObject().put("type","videoState").put("id",data.optLong("id"))
+                .put("closed",true).put("offlineFailure",true).toString())
+            else toast("无法加载视频")
+        }
     }
     private fun closeVideo() {
         val panel=video ?: return
@@ -747,6 +752,36 @@ class MainActivity : Activity() {
                     }
                 }
                 "video" -> startVideo(target,d,shelf)
+                "compatibleVideo" -> {
+                    val name=d.optString("key");val request=d.optString("request")
+                    if(!name.matches(Regex("book-[0-9]+")) || request.length !in 8..80)return@addWebMessageListener
+                    shelfWorker.execute {
+                        val result=JSONObject().put("action","compatibleVideo").put("key",name).put("request",request)
+                        val source=shelf.compatibleVideoRequest(name)
+                        val item=shelf.savedEntry(name)
+                        if(source==null||item==null)result.put("status","missing")
+                        else if(d.optBoolean("enqueue")) {
+                            val existing=DownloadService.task(this,shelf,name)
+                            if(existing!=null && !existing.optBoolean("convert")) {
+                                result.put("status","failed").put("error","请先在下载与同步中处理此书已有的原文件任务。")
+                            }else{
+                                val command=if(existing==null)JSONObject().put("action","enqueue")
+                                    .put("items",org.json.JSONArray().put(source))
+                                else JSONObject().put("action","retry").put("key",name)
+                                val added=runCatching{DownloadService.control(this,target,key,command)}.isSuccess
+                                result.put("status",if(added)"queued" else "failed")
+                            }
+                        } else {
+                            val task=DownloadService.task(this,shelf,name)
+                            val replacement=item.optLong("saved")!=d.optLong("saved") && item.optString("format")=="mp4" &&
+                                item.optJSONObject("source")?.optBoolean("convert")==true
+                            result.put("status",if(replacement)"ready" else task?.optString("state") ?: "missing")
+                            if(replacement)result.put("item",item)
+                            if(task!=null)result.put("error",task.optString("error"))
+                        }
+                        runOnUiThread {if(view===web && prefs.getString("reader",null)==key)reply.postMessage(result.toString())}
+                    }
+                }
                 "audio" -> d.optJSONObject("command")?.let { PlaybackService.dispatch(this,target,it.put("reader",key).put("local",true)) }
                 "associate" -> {
                     val local=d.optString("key");val id=d.optLong("id")

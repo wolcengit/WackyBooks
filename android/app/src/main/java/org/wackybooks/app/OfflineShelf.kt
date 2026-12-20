@@ -318,6 +318,13 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             put("convert",video || meta.optString("kind")=="track" && meta.optString("format")=="mp3")
         }
     }
+    fun compatibleVideoRequest(key:String):JSONObject? {
+        if(!key.matches(Regex("book-[0-9]+")))return null
+        val meta=savedEntry(key) ?: return null
+        if(meta.optString("kind")!="book" || !meta.optBoolean("media"))return null
+        return request(meta)?.put("video",true)?.put("convert",true)
+    }
+
     fun download(d:JSONObject, progress:(Long,Long)->Unit) {
         val kind=d.getString("kind")
         val id=d.getLong("id")

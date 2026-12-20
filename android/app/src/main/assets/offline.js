@@ -668,6 +668,7 @@ host.onmessage=({data})=>{
     syncNow();return;
   }
   if(result.type==='videoState'&&opened?.id===result.id){media?.native?.(result);return;}
+  if(result.action==='compatibleVideo'&&opened?.key===result.key){media?.compatibleResult?.(result);return;}
   if(result.type==='audioClosed'){playing=null;if(!opened)send('list');return;}
   if(result.type==='audioState'){playing=result;player?.(result);return;}
   if(result.action==='back')return dialog.open?dialog.close():leave();
@@ -921,18 +922,50 @@ async function show(e,override) {
           el.currentTime=resume;
         }
       };
-      if(e.kind!=='local'){tools.hidden=false;tools.append(button('原生播放',()=>{
+      let compatible, timer, failure;
+      function fallback(message){
+        if(!failure){failure=node('p');failure.setAttribute('role','status');tools.append(failure);tools.hidden=false;}
+        failure.textContent=message;
+        if(e.kind!=='local'&&!compatible){
+          const control=button('下载兼容副本',()=>{
+            if(!navigator.onLine){failure.textContent='恢复网络后可下载兼容副本，当前副本会保留。';return;}
+            compatible.request=uuid();control.disabled=true;failure.textContent='正在加入下载队列…';
+            send('compatibleVideo',{key,request:compatible.request,enqueue:true});
+          });
+          compatible={control};tools.append(control);
+        }
+      }
+      function prepareNative(){
         if(native)return;
         el.pause();
         el.flush();
         const at=el.ended || here.Progress===100 ? 0 : el.readyState>=1 ? el.currentTime : resume;
         native=true;
         send('video',{id,position:Math.floor(at)});
-      }));}
+      }
+      if(e.kind!=='local'){tools.hidden=false;tools.append(button('原生播放',prepareNative));}
+      const checkCompatible=()=>send('compatibleVideo',{key,request:compatible.request,saved:e.saved});
+      wake.signal.addEventListener('abort',()=>clearTimeout(timer),{once:true});
+      el.compatibleResult=result=>{
+        if(!compatible||result.request!==compatible.request)return;
+        clearTimeout(timer);
+        if(result.status==='ready'&&result.item?.key===key){
+          const item=result.item;
+          failure.textContent='兼容副本下载完成。';compatible.control.remove();
+          tools.append(button('打开兼容副本',()=>show(item,item.record.ContentVersion===here.ContentVersion?here:undefined),'primary'));
+        }else if(['queued','running','waiting','wifi'].includes(result.status)){
+          failure.textContent=result.status==='wifi'?'等待 Wi-Fi 下载兼容副本…':'正在下载兼容副本，原副本仍可用。';
+          timer=setTimeout(checkCompatible,2500);
+        }else{
+          failure.textContent='兼容副本未下载完成。'+(result.error||'可在联网后重试。');
+          compatible.control.disabled=false;
+        }
+      };
       el.native=s=>{
         native=!s.closed;
         if(Number.isFinite(s.position))save(s.position,s.progress);
         if(s.closed)restore(here.Progress===100?0:here.Position||0);
+        if(s.offlineFailure)fallback('原生播放器打不开当前副本。可以尝试页面播放或下载兼容副本。');
       };
       if(e.subtitle)el.append(Object.assign(node('track'),{kind:'subtitles',src:'/sub/'+key,default:true,label:'离线字幕'}));
       for(const t of e.subtitles||[])el.append(Object.assign(node('track'),{kind:'subtitles',src:'/sub/'+key+'?index='+t.index,label:t.label}));
@@ -951,7 +984,7 @@ async function show(e,override) {
       };
       el.onpause=el.onended=el.onseeking=el.onseeked=el.flush;
       el.ontimeupdate=()=>{if(Date.now()-stamp>5000)el.flush();};
-      el.onerror=()=>{if(opened===e)main.prepend(node('p',e.kind==='local'?'设备无法解码此文件，请转换为兼容格式后重新导入。':'解码失败，请联网使用兼容播放。'));};main.append(el);return;
+      el.onerror=()=>{if(opened===e)fallback(e.kind==='local'?'设备无法解码此文件，请转换为兼容格式后重新导入。':'页面播放器打不开当前副本。可尝试原生播放或下载兼容副本。');};main.append(el);return;
     }
     if(e.image){const img=Object.assign(node('img','','image'),{src:url});img.onload=()=>save(0,100);main.append(img);return;}
     if(format==='pdf'){

@@ -46,6 +46,8 @@ class DownloadService : Service() {
                 .setMinimumLatency(delay).setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build()
             scheduler.schedule(job)
         }
+        fun task(c:Context,shelf:OfflineShelf,name:String):JSONObject? =
+            records(c,shelf).firstOrNull{it.second.optString("key")==name}?.second
         fun state(c:Context,shelf:OfflineShelf):JSONObject {
             val tasks=JSONArray()
             for((_,job) in records(c,shelf)) tasks.put(job)

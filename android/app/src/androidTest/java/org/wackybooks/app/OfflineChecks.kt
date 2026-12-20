@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay and offline decode fallback, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     private fun exercise() {
@@ -313,6 +313,9 @@ class OfflineChecks:Instrumentation() {
     private fun checkVideoCheckpoint(shelf: OfflineShelf) {
         runOnMainSync { SiteProfiles.manager(shelf.site.origin).setCookie(shelf.site.origin,"wacky_session=fixture; Path=/") }
         shelf.download(JSONObject("""{"kind":"book","id":9,"format":"webm","title":"Resume"}""")) { _, _ -> }
+        val repair=requireNotNull(shelf.compatibleVideoRequest("book-9"))
+        check(repair.getBoolean("video") && repair.getBoolean("convert") && repair.getString("format")=="webm")
+        check(shelf.compatibleVideoRequest("local-124")==null)
         val activity=startActivitySync(Intent(targetContext,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         val reports=java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
         lateinit var panel:VideoPanel
@@ -343,6 +346,37 @@ class OfflineChecks:Instrumentation() {
                 panel.close()
             }
             check(reports.size>=2 && reports.all {it.optLong("position")==7L} && reports.last().optBoolean("closed")){"Unexpected seek checkpoint: $reports"}
+            val ended=CountDownLatch(1)
+            val restarted=CountDownLatch(1)
+            runOnMainSync {
+                panel=VideoPanel(activity,shelf.site,JSONObject().put("id",9).put("position",11),shelf,{event->
+                    if(event.optInt("progress")==100)ended.countDown()
+                    if(ended.count==0L && event.optInt("position",-1)==0 && event.optInt("progress",100)<100)restarted.countDown()
+                },{})
+                activity.setContentView(panel)
+                panel.play()
+            }
+            check(ended.await(15,TimeUnit.SECONDS)){"Native video did not reach its end"}
+            fun playbackButton(view:android.view.View):android.widget.Button? {
+                if(view is android.widget.Button && view.text.toString() in listOf("播放","暂停"))return view
+                if(view is android.view.ViewGroup)for(i in 0 until view.childCount)playbackButton(view.getChildAt(i))?.let{return it}
+                return null
+            }
+            runOnMainSync {check(requireNotNull(playbackButton(panel)).performClick())}
+            check(restarted.await(10,TimeUnit.SECONDS)){"Native replay did not restart from the beginning"}
+            runOnMainSync {panel.close()}
+            val failed=CountDownLatch(1)
+            val original=shelf.file("book-9") ?: error("Video fixture missing")
+            original.writeBytes(ByteArray(1024))
+            runOnMainSync {
+                panel=VideoPanel(activity,shelf.site,JSONObject().put("id",9).put("position",0),shelf,{event->
+                    if(event.optBoolean("offlineFailure"))failed.countDown()
+                },{panel.close()})
+                activity.setContentView(panel)
+                panel.play()
+            }
+            check(failed.await(15,TimeUnit.SECONDS)){"Offline Media3 decode error did not reach the reader"}
+
         } finally {
             runOnMainSync { panel.close();activity.finish() }
         }
