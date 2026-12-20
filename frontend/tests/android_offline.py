@@ -146,6 +146,23 @@ with sync_playwright() as p, p.chromium.launch() as browser:
         if name=='txt':
             page.get_by_text('Part one',exact=True).wait_for()
             page.get_by_text('设置',exact=True).click()
+            page.get_by_text('后台朗读或继续',exact=True).click()
+            page.wait_for_function("() => sent.some(m=>m.action==='narrationBookmark')")
+            page.evaluate("""()=>{
+              const request=sent.filter(m=>m.action==='narrationBookmark').at(-1).request;
+              let hash=2166136261;
+              for(const c of 'Part two')hash=Math.imul(hash^c.charCodeAt(0),16777619);
+              OfflineHost.onmessage({data:JSON.stringify({action:'narrationBookmark',request,
+                cursor:{index:1,offset:0,fingerprint:String(hash>>>0)}})});
+            }""")
+            page.wait_for_function("() => sent.some(m=>m.action==='narrationQueue')")
+            request=page.evaluate("sent.find(m=>m.action==='narrationQueue')")
+            assert request['version']=='v1' and [part['text'] for part in request['parts']]==['Part two'],request
+            assert page.get_by_text('Part one',exact=True).is_visible()
+            page.get_by_text('设置',exact=True).click()
+            page.get_by_text('停止后台朗读',exact=True).click()
+            assert page.evaluate("sent.some(m=>m.action==='narrationStop')")
+            print('PASS Android background narration prepares the saved section without moving the reader')
             page.get_by_text('从本章连续朗读',exact=True).click()
             spoken(page,'Part one')
             page.evaluate("OfflineHost.onmessage({data:JSON.stringify({action:'speechDone',token:sent.find(m=>m.text==='Part one').token,ok:true})})")

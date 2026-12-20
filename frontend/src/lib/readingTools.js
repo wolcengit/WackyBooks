@@ -294,6 +294,56 @@ export function narrationBookmark(key,version){
       Number.isInteger(saved.offset) && saved.offset>=0 && typeof saved.fingerprint==='string' ? saved : null;
   } catch {return null;}
 }
+function narrationPart(text,pos,limit){
+  let end=Math.min(pos+limit,text.length);
+  const newline=text.indexOf('\n',pos);
+  if(newline>=pos && newline<end)end=newline+1;
+  else if(end<text.length){
+    const split=text.slice(pos,end).search(/[。！？.!?\n][^。！？.!?\n]*$/);
+    if(split>=30)end=pos+split+1;
+    if(/[\uD800-\uDBFF]/.test(text[end-1]))end--;
+  }
+  return end;
+}
+
+function backgroundCursor(send,key,version){
+  return new Promise(resolve=>{
+    const request=crypto.getRandomValues(new Uint32Array(4)).join('-');
+    const finish=cursor=>{clearTimeout(timer);window.removeEventListener('wb:narrationBookmark',result);resolve(cursor);};
+    const result=e=>{if(e.detail.request===request)finish(e.detail.cursor);};
+    const timer=setTimeout(()=>finish(null),1500);
+    window.addEventListener('wb:narrationBookmark',result);
+    send('narrationBookmark',{request,key,version});
+  });
+}
+
+export async function backgroundNarrate(source,start,send,rate,{key,version,active=()=>true}){
+  if(!source || !key || !version)throw Error('找不到可朗读的正文或文件版本');
+  const saved=await backgroundCursor(send,key,version);
+  const first=Number.isInteger(saved?.index)&&saved.index<source.titles.length&&saved.index>=0?saved.index:start;
+  const parts=[];
+  let chars=0,tail=null;
+  outer:for(let index=first;index<source.titles.length;index++){
+    if(!active())return;
+    if(index-first>=16){tail={index,offset:0,fingerprint:'0'};break;}
+    const text=await source.sectionText(index);
+    if(!active())return;
+    const offset=index===saved?.index && Number.isInteger(saved.offset) && saved.offset>=0 && saved.offset<=text.length &&
+      saved.fingerprint===String(textFingerprint(text,saved.offset)) ? saved.offset : 0;
+    for(let pos=offset;pos<text.length;){
+      const end=narrationPart(text,pos,1400),part=text.slice(pos,end).trim();
+      if(part){
+        const cursor={index,offset:pos,fingerprint:String(textFingerprint(text,pos))};
+        if(parts.length>=350 || chars+part.length>80000){tail=cursor;break outer;}
+        parts.push({...cursor,text:part});chars+=part.length;
+      }
+      pos=end;
+    }
+  }
+  if(!parts.length)throw Error('当前位置没有可朗读的正文');
+  if(active())send('narrationQueue',{key,version,rate,parts,tail});
+}
+
 export async function narrate(source,start,move,send,rate,failed,{key,version,resume=false}={}){
   stopNarration(send);
   const controller=narration=new AbortController(),signal=controller.signal;
@@ -330,14 +380,7 @@ export async function narrate(source,start,move,send,rate,failed,{key,version,re
         restored.fingerprint===String(textFingerprint(text,restored.offset)) ? restored.offset : 0;
       for(let pos=offset;pos<text.length;){
         signal.throwIfAborted();
-        let end=Math.min(pos+(send?1400:220),text.length);
-        const paragraph=text.indexOf('\n',pos);
-        if(paragraph>=pos && paragraph<end)end=paragraph+1;
-        else if(end<text.length){
-          const split=text.slice(pos,end).search(/[。！？.!?\n][^。！？.!?\n]*$/);
-          if(split>=30)end=pos+split+1;
-          if(/[\uD800-\uDBFF]/.test(text[end-1]))end--;
-        }
+        const end=narrationPart(text,pos,send?1400:220);
         const part=text.slice(pos,end).trim();
         if(part){
           checkpoint(index,pos,text);

@@ -20,15 +20,16 @@ class OfflineChecks:Instrumentation() {
     @Volatile private var webRuntime:WebRuntime?=null
     private var movedVolumes=false
     private var testDirectory=false
+    private var testNarration=false
     override fun newActivity(cl:ClassLoader,className:String,intent:Intent):Activity =
         super.newActivity(cl,className,intent).also { activity ->
             if(activity is MainActivity)webRuntime?.let {runtime->activity.detectWebRuntime={runtime}}
         }
 
-    override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);testDirectory=arguments?.getString("directoryFixture")=="true";start()}
+    override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);testDirectory=arguments?.getString("directoryFixture")=="true";testNarration=arguments?.getString("narrationFixture")=="true";start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control, range relay and optional subtitle transfer, encrypted resumable staging, shelf records, range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"})${if(testDirectory)" and system directory grant/recovery" else ""}, document archive and local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control, range relay and optional subtitle transfer, encrypted resumable staging, shelf records, range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"})${if(testDirectory)" and system directory grant/recovery" else ""}, document archive and local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions${if(testNarration)", background TTS with media controls and resume" else ""}, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -461,6 +462,7 @@ class OfflineChecks:Instrumentation() {
             check(shelf.open("local-123").bufferedReader().use {it.readText()}=="portable")
             shelf.remove("book-20")
             check(shelf.entry("local-124")!!.getBoolean("media") && shelf.open("local-124").use{it.readBytes()}.contentEquals(video))
+            if(testNarration)checkNarration(shelf)
             checkAudioReconnect(shelf, audioSynced, snapshotStarted, snapshotAdvanced, snapshotReturned, temporaryTicketFailure, rejectedAudioTicket, recoveredAt)
             checkVideoCheckpoint(shelf)
             checkLegacySiteSwitch()
@@ -471,6 +473,69 @@ class OfflineChecks:Instrumentation() {
         } finally {
             server.close();responder.join(1000);shelf.clear()
             runOnMainSync { CookieManager.getInstance().setCookie(site.origin,"wacky_session=; Max-Age=0; Path=/") }
+        }
+    }
+
+    private fun checkNarration(shelf:OfflineShelf) {
+        val site=shelf.site
+        val reader=shelf.reader
+        val key="instrument-narration"
+        val sites=targetContext.getSharedPreferences("sites",0)
+        val origin=sites.getString("origin",null)
+        val previous=sites.getString("reader",null)
+        val activity=startActivitySync(Intent(targetContext,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val media=targetContext.getSystemService(android.media.session.MediaSessionManager::class.java)
+        val automation=uiAutomation
+        fun state(index:Int,offset:Int,text:String)=JSONObject().put("index",index).put("offset",offset)
+            .put("fingerprint","1234").put("text",text)
+        fun until(message:String,test:()->Boolean) {
+            val end=android.os.SystemClock.elapsedRealtime()+16000
+            var passed=test()
+            while(!passed && android.os.SystemClock.elapsedRealtime()<end){Thread.sleep(100);passed=test()}
+            check(passed){message}
+        }
+        fun controller()=media.getActiveSessions(null).firstOrNull {
+            it.metadata?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE)=="WackyBooks · 后台朗读"
+        }
+        try {
+            automation.adoptShellPermissionIdentity("android.permission.MEDIA_CONTENT_CONTROL")
+            runOnMainSync {
+                sites.edit().putString("origin",site.origin).putString("reader",reader).commit()
+                NarrationService.submit(activity,site,reader,JSONObject().put("key",key).put("version","v1").put("rate",1)
+                    .put("parts",JSONArray().put(state(0,0,"Once upon a time.")).put(state(1,0,"The reader continues speaking. ".repeat(40)))))
+                activity.moveTaskToBack(true);activity.finish()
+            }
+            until("TTS did not read the first paragraph with the activity closed"){
+                NarrationService.bookmark(targetContext,site,reader,key,"v1")?.optInt("index")==1 &&
+                    controller()?.playbackState?.state==android.media.session.PlaybackState.STATE_PLAYING
+            }
+            val session=requireNotNull(controller())
+            val notice=targetContext.getSystemService(android.app.NotificationManager::class.java).activeNotifications
+                .first {it.id==189}.notification
+            check(notice.actions.size==2 && notice.extras.getParcelable<android.media.session.MediaSession.Token>(
+                android.app.Notification.EXTRA_MEDIA_SESSION)!=null)
+            val screen=targetContext.getSystemService(android.os.PowerManager::class.java)
+            automation.executeShellCommand("input keyevent KEYCODE_SLEEP").close()
+            until("Emulator screen stayed interactive"){!screen.isInteractive}
+            session.transportControls.pause()
+            until("Pause did not reach the foreground service"){
+                session.playbackState?.state==android.media.session.PlaybackState.STATE_PAUSED
+            }
+            session.transportControls.play()
+            until("Resume did not reach the foreground service"){
+                session.playbackState?.state==android.media.session.PlaybackState.STATE_PLAYING
+            }
+            session.transportControls.stop()
+            until("Stop did not remove the system media session"){controller()==null}
+            check(NarrationService.bookmark(targetContext,site,reader,key,"v1")?.getInt("index")==1)
+            check(NarrationService.bookmark(targetContext,site,reader,key,"v2")==null)
+            check(NarrationService.bookmark(targetContext,site,"b".repeat(32),key,"v1")==null)
+        } finally {
+            targetContext.stopService(Intent(targetContext,NarrationService::class.java))
+            automation.executeShellCommand("input keyevent KEYCODE_WAKEUP").close()
+            automation.dropShellPermissionIdentity()
+            NarrationService.forget(targetContext,site,reader)
+            runOnMainSync {activity.finish();sites.edit().putString("origin",origin).putString("reader",previous).commit()}
         }
     }
 

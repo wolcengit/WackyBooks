@@ -113,7 +113,7 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
     private fun client() {
-        val data=JSONObject().put("type","client").put("version",updater.version).put("code",updater.code).put("capabilities",3).put("periodicAlbums",true).put("offlineComic",true).put("offlineOffice",true).put("audioSnapshot",true).put("audioQueueSnapshot",true).put("audioPendingList",true).put("narration",true).put("fontPicker",true).put("annotationExport",true)
+        val data=JSONObject().put("type","client").put("version",updater.version).put("code",updater.code).put("capabilities",3).put("periodicAlbums",true).put("offlineComic",true).put("offlineOffice",true).put("audioSnapshot",true).put("audioQueueSnapshot",true).put("audioPendingList",true).put("narration",true).put("backgroundNarration",true).put("fontPicker",true).put("annotationExport",true)
             .put("webview",WebView.getCurrentWebViewPackage()?.versionName).put("android",Build.VERSION.RELEASE)
             .put("brightness",prefs.getFloat("brightness",-1f).toDouble()).put("secure",getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure)
         for(name in listOf("awake","volume","lock")) data.put(name,prefs.getBoolean(name,false))
@@ -355,7 +355,7 @@ class MainActivity : Activity() {
                     }
                     if(changingSite){
                         clearMobileLogin(requireNotNull(old))
-                        stopDownloads();stopService(Intent(this,PlaybackService::class.java))
+                        stopDownloads();stopService(Intent(this,PlaybackService::class.java));stopService(Intent(this,NarrationService::class.java))
                         closeVideo();disposeWeb()
                     }
                     if(changingSite && !runtime.isolatedProfiles) {
@@ -422,7 +422,8 @@ class MainActivity : Activity() {
                     "ready" -> { bridge=reply;client();post("foreground");handleLogin() }
                     "checkUpdate" -> updater.check(target,true)
                     "checkRelease" -> updater.checkRelease(target)
-                    "speak" -> actions.speak(data)
+                    "speak" -> foregroundNarration(data)
+                    "narrationQueue","narrationBookmark","narrationStop" -> prefs.getString("reader",null)?.let {backgroundNarration(target,it,data)}
                     "exportText" -> actions.export(data)
                     "documents" -> {
                         val reader=prefs.getString("reader",null) ?:return@addWebMessageListener
@@ -479,7 +480,7 @@ class MainActivity : Activity() {
                     "identity" -> {
                         val key=data.optString("reader")
                         if (key.matches(Regex("[a-f0-9]{32}"))) {
-                            if (prefs.getString("reader",null) != key) {prefs.edit().remove("widget").apply();LibraryWidget.refresh(this);stopDownloads();stopService(Intent(this,PlaybackService::class.java))}
+                            if (prefs.getString("reader",null) != key) {prefs.edit().remove("widget").apply();LibraryWidget.refresh(this);stopDownloads();stopService(Intent(this,PlaybackService::class.java));stopService(Intent(this,NarrationService::class.java))}
                             prefs.edit().putString("reader",key).apply()
                             post("subscriptionReady")
                             PlaybackService.online=true
@@ -569,7 +570,7 @@ class MainActivity : Activity() {
                         if (JSONObject(raw).getJSONObject("data").getString("MutationID")==data.optString("mutation"))
                             pendingAudio.remove(name)
                     }
-                    "expired" -> { LegacySiteSessions.forget(this,target.origin);PlaybackService.online=false;stopDownloads();stopService(Intent(this,PlaybackService::class.java)) }
+                    "expired" -> { LegacySiteSessions.forget(this,target.origin);PlaybackService.online=false;stopDownloads();stopService(Intent(this,PlaybackService::class.java));stopService(Intent(this,NarrationService::class.java)) }
                     "confirmed" -> {
                         val reader = prefs.getString("reader",null) ?: return@addWebMessageListener
                         if (reader != data.optString("reader")) return@addWebMessageListener
@@ -587,13 +588,14 @@ class MainActivity : Activity() {
                         LegacySiteSessions.forget(this,target.origin)
                         PlaybackService.online=false
                         stopDownloads(true)
-                        stopService(Intent(this,PlaybackService::class.java))
+                        stopService(Intent(this,PlaybackService::class.java));stopService(Intent(this,NarrationService::class.java))
                         val key=prefs.getString("reader",null)
                         prefs.edit().remove("reader").remove("route").remove("last-read").remove("widget").apply();LibraryWidget.refresh(this)
                         if (key!=null) {
                             AlbumSubscriptions.forget(this,OfflineShelf(this,target,key))
                             pendingAudio.keys().filter { it.startsWith("${target.origin}|$key|") }
                                 .forEach { pendingAudio.remove(it) }
+                            NarrationService.forget(this,target,key)
                             shelfWorker.execute { OfflineShelf(this,target,key).clear(data.optBoolean("keepLocal")) }
                         }
                     }
@@ -771,7 +773,8 @@ class MainActivity : Activity() {
                     val picker=Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                     runCatching { startActivityForResult(picker,55) }.onFailure {importTarget=null;toast("无法打开文件选择器")}
                 }
-                "speak" -> actions.speak(d)
+                "speak" -> foregroundNarration(d)
+                "narrationQueue","narrationBookmark","narrationStop" -> backgroundNarration(target,key,d)
                 "exportText" -> actions.export(d)
                 "reading" -> readerMode(d.optBoolean("value"))
                 "readingBrightness" -> {
@@ -1192,6 +1195,26 @@ class MainActivity : Activity() {
         fullCallback?.onCustomViewHidden()
         fullCallback=null
         WindowCompat.getInsetsController(window,root).show(WindowInsetsCompat.Type.systemBars())
+    }
+    private fun foregroundNarration(data:JSONObject) {
+        if(data.optString("text").isNotBlank())stopService(Intent(this,NarrationService::class.java))
+        actions.speak(data)
+    }
+    private fun backgroundNarration(target:Site,reader:String,data:JSONObject) {
+        if(!DownloadService.active(this,target,reader))return
+        when(data.optString("action",data.optString("type"))){
+            "narrationStop" -> stopService(Intent(this,NarrationService::class.java))
+            "narrationBookmark" -> {
+                val request=data.optString("request")
+                if(request.length !in 8..80)return
+                val bookmark=NarrationService.bookmark(this,target,reader,data.optString("key"),data.optString("version"))
+                post("narrationBookmark",JSONObject().put("request",request).put("cursor",bookmark ?: JSONObject.NULL))
+            }
+            "narrationQueue" -> runCatching {
+                actions.stop()
+                NarrationService.submit(this,target,reader,data)
+            }.onFailure {toast("无法开始后台朗读，请保持应用在前台并重试")}
+        }
     }
     private fun post(type: String,data:JSONObject=JSONObject()) {
         if (!runtime.offlineAvailable) return

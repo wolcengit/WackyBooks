@@ -80,6 +80,7 @@
                 <data android:scheme="https" android:host="${linksHost}" android:pathPrefix="/open/book/" />
             </intent-filter>
         </activity-alias>
+        <service android:name=".NarrationService" android:foregroundServiceType="mediaPlayback" android:exported="false"/>
         <service android:name=".PlaybackService" android:foregroundServiceType="mediaPlayback" android:exported="false">
             <intent-filter><action android:name="androidx.media3.session.MediaSessionService"/></intent-filter>
         </service>

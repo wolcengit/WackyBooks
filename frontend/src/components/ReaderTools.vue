@@ -1,5 +1,5 @@
 <script setup>
-import { fontStyle, importFont, forgetFont, narrate, stopNarration, narrationBookmark, paperThemes, touchModes, touchEdgeSizes, touchEdgeActions, touchEdgeSetting, saveTouchEdge, paperStyle, touchPaging, textRange,annotationSelection,chapterTextLayers,highlightColors,highlightPalette,paintHighlights,pdfTextLayers,watchPDFLayers,readerBrightness,readerBrightnessKey,pdfDisplayMode,pdfDisplayModes,setPDFDisplay,searchSections,searchPDF,notesText,saveText,readAloud } from '../lib/readingTools.js';
+import { fontStyle, importFont, forgetFont, narrate, stopNarration, backgroundNarrate, narrationBookmark, paperThemes, touchModes, touchEdgeSizes, touchEdgeActions, touchEdgeSetting, saveTouchEdge, paperStyle, touchPaging, textRange,annotationSelection,chapterTextLayers,highlightColors,highlightPalette,paintHighlights,pdfTextLayers,watchPDFLayers,readerBrightness,readerBrightnessKey,pdfDisplayMode,pdfDisplayModes,setPDFDisplay,searchSections,searchPDF,notesText,saveText,readAloud } from '../lib/readingTools.js';
 import { clock } from '../composables/useAudio.js';
 import { autoScrollRate, autoScrollRateKey, autoScrollRates, startAutoScroll } from '../lib/autoScroll.js';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
@@ -145,6 +145,19 @@ function continuous(resume=false){
   narrate(source,start,reader.setPage,nativeSend(),speed.value,message=>session.notice.value=message,
     {key:speechKey,version:reader.mark()?.ContentVersion,resume});
 }
+const preparingSpeech=ref(false);
+let readingHere=true;
+async function backgroundSpeech(){
+  const source=reader.sections();if(!source || preparingSpeech.value)return;
+  const start=item.Format==='txt' && source.frame ? 0 : reader.position.value;
+  audio.pause();stopNarration(nativeSend());preparingSpeech.value=true;
+  try{
+    await backgroundNarrate(source,start,send,speed.value,
+      {key:speechKey,version:reader.mark()?.ContentVersion,active:()=>readingHere});
+    if(readingHere)dialog.value?.close();
+  }catch(e){if(readingHere)error.value=e.message;}
+  finally{preparingSpeech.value=false;}
+}
 function speak(){
   stopNarration(nativeSend());
   const docs=documents();
@@ -244,7 +257,7 @@ onMounted(()=>{
   if(item.Format==='pdf'&&host)watchPDFLayers(host,schedule,gestures.signal);
 });
 window.addEventListener('wb:locatorFallback',()=>{session.notice.value='原定位已失效，已按章节或页码恢复';},{signal:gestures.signal});
-onUnmounted(()=>{stopAuto?.();search?.abort();if(reading)stopNarration(nativeSend());gestures.abort();paintHighlights(highlights,[],[]);send('reading',{value:false});clearTimeout(timer);document.removeEventListener('load',schedule,true);document.getElementById('wb-reading-style')?.remove();document.querySelector('.reader')?.style.removeProperty('--reader-content-filter');});
+onUnmounted(()=>{readingHere=false;stopAuto?.();search?.abort();if(reading)stopNarration(nativeSend());gestures.abort();paintHighlights(highlights,[],[]);send('reading',{value:false});clearTimeout(timer);document.removeEventListener('load',schedule,true);document.getElementById('wb-reading-style')?.remove();document.querySelector('.reader')?.style.removeProperty('--reader-content-filter');});
 function nativeVideo() {
   reader.handoffVideo();audio.pause();
   const state=reader.videoState.value;
@@ -275,6 +288,8 @@ listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.er
     </div>
     <section class="wrap"><select v-model.number="speed" aria-label="朗读速度"><option v-for="n in [0.5,1,1.5,2]" :key="n" :value="n">{{ n }}×</option></select>
       <button v-if="client.capabilities>=3 || canSpeak" @click="speak">朗读</button><button v-if="(client.narration || !client.capabilities && canSpeak) && reader.sections()" @click="continuous()">从本章连续朗读</button>
+      <button v-if="client.backgroundNarration && reader.sections()" :disabled="preparingSpeech" @click="backgroundSpeech">{{ preparingSpeech ? '正在准备朗读…' : '后台朗读或继续' }}</button>
+      <button v-if="client.backgroundNarration" @click="send('narrationStop')">停止后台朗读</button>
       <button v-if="canResumeSpeech && (client.narration || !client.capabilities && canSpeak) && reader.sections()" @click="continuous(true)">继续上次朗读</button><button v-if="client.capabilities>=3 || canSpeak" @click="stopNarration(nativeSend())">停止朗读</button>
       <select v-model.number="scrollSpeed" aria-label="自动翻阅速度"><option v-for="(label,value) in autoScrollRates" :key="value" :value="Number(value)">{{ label }}</option></select>
       <button @click="scroll">{{ auto?'停止自动翻阅':'自动翻阅' }}</button>

@@ -1,4 +1,4 @@
-import { restoreTextPosition, scrollLocator, sectionProgress, visibleTextPosition, fontStyle, importFont, forgetFont, narrate, stopNarration, narrationBookmark, paperThemes, touchModes, touchEdgeSizes, touchEdgeActions, touchEdgeSetting, saveTouchEdge, paperStyle, touchPaging, textRange, annotationSelection, chapterTextLayers, highlightColors, paintHighlights, pdfTextLayers, watchPDFLayers, pdfDisplayMode, pdfDisplayModes, restorePDFDisplay, setPDFDisplay, searchSections, searchPDF, notesText, saveText, readAloud } from './readingTools.js';
+import { restoreTextPosition, scrollLocator, sectionProgress, visibleTextPosition, fontStyle, importFont, forgetFont, narrate, stopNarration, backgroundNarrate, narrationBookmark, paperThemes, touchModes, touchEdgeSizes, touchEdgeActions, touchEdgeSetting, saveTouchEdge, paperStyle, touchPaging, textRange, annotationSelection, chapterTextLayers, highlightColors, paintHighlights, pdfTextLayers, watchPDFLayers, pdfDisplayMode, pdfDisplayModes, restorePDFDisplay, setPDFDisplay, searchSections, searchPDF, notesText, saveText, readAloud } from './readingTools.js';
 import { zoomText } from './readerZoom.js';
 import { autoScrollRate, autoScrollRateKey, autoScrollRates, startAutoScroll } from './autoScroll.js';
 const host = window.OfflineHost;
@@ -635,7 +635,9 @@ setInterval(()=>{syncNow();flushTracks();},30000);
 window.addEventListener('online',()=>{syncNow();pull();flushTracks();});
 host.onmessage=({data})=>{
   const result=JSON.parse(data);
-  if(result.action==='speechDone'){window.dispatchEvent(new CustomEvent('wb:speechDone',{detail:result}));return;}
+  if(['speechDone','narrationBookmark'].includes(result.action)){
+    window.dispatchEvent(new CustomEvent('wb:'+result.action,{detail:result}));return;
+  }
   if(result.action==='associated'){
     const e=entries.find(x=>x.key===result.key&&x.kind==='local'),target=result.entry;
     const record=target?.record;
@@ -908,6 +910,20 @@ async function show(e,override) {
       narrate(source,start,i=>view.go(i),send,Number(read('wb-read-rate',1)),message=>alert(message),
         {key:speechKey,version:p.ContentVersion,resume});
     }
+    let preparingSpeech=false;
+    async function backgroundSpeech(){
+      const source=sections();if(!source || preparingSpeech)return;
+      const generation=session;
+      const start=format==='txt'&&source.frame?0:here.Position;
+      audio('pause');stopNarration(send);preparingSpeech=true;
+      try{
+        await backgroundNarrate(source,start,send,Number(read('wb-read-rate',1)),{
+          key:speechKey,version:p.ContentVersion,active:()=>generation===session
+        });
+        if(generation===session)dialog.close();
+      }catch(e){if(generation===session)alert(e.message);}
+      finally{preparingSpeech=false;}
+    }
     const options=()=>{
       const brightnessLabel=node('label','屏幕亮度');
       const slider=Object.assign(node('input'),{type:'range',min:0,max:100,value:brightness});
@@ -954,7 +970,8 @@ async function show(e,override) {
       drawTouch(gesture.value);
       panel('阅读设置',brightnessLabel,system,...(format==='pdf'?[pdfLayout]:[font,picker,button('导入字体',()=>picker.click()),...(custom?[button('移除字体',async()=>{await forgetFont();options();decorate();})]:[]),line,paper,colors,margin]),gesture,touchOptions,node('p','朗读速度'),speed,button('朗读',()=>{
         const text=root()?.innerText;if(!text)return alert('当前内容没有可朗读的文字');audio('pause');stopNarration(send);readAloud(text,send,+speed.value);dialog.close();
-      }),...(sections()?[button('从本章连续朗读',()=>continuous()),
+      }),...(sections()?[button('从本章连续朗读',()=>continuous()),button('后台朗读或继续',backgroundSpeech),
+        button('停止后台朗读',()=>send('narrationStop')),
         ...(narrationBookmark(speechKey,p.ContentVersion)?[button('继续上次朗读',()=>continuous(true))]:[])]:[]),button('停止朗读',()=>stopNarration(send)),autoRate,button(stopAuto?'停止自动翻阅':'自动翻阅',()=>{
         dialog.close();
         if(stopAuto){stopAuto();return;}
