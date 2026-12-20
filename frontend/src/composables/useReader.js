@@ -1,4 +1,4 @@
-import { sectionProgress } from '../lib/readingTools.js';
+import { restoreTextPosition, scrollLocator, sectionProgress, visibleTextPosition } from '../lib/readingTools.js';
 import { videoFormats, imageFormats, downloadFormats } from '../lib/media.js';
 import { playbackMode, preferredSubtitle } from '../lib/video.js';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
@@ -23,7 +23,16 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
   const canZoom = computed(() => paginatedBook.value || ['md', 'chm'].includes(book.value?.Format));
   const zoom = useStorage('wackybooks-reader-zoom', 100);
   const applyZoom = doc => zoomText(doc, zoom.value);
-  watch(zoom, () => readerView?.relayout?.());
+  watch(zoom, async () => {
+    if (readerView?.relayout) return readerView.relayout();
+    const host = chmReader.value || textReader.value;
+    if (!host || !activeReading) return;
+    const root = chmReader.value === host ? host.firstElementChild || host : host;
+    const reading = activeReading;
+    const Text = visibleTextPosition(host, root);
+    await nextTick();
+    if (Text && activeReading === reading) restoreTextPosition(host, root, { ...locator, Text });
+  }, { flush: 'sync' });
   const emptyVideo = () => ({ audio: [], subtitles: [], audioID: '', subtitleID: '', duration: 0, mode: '', delay: 0, delayDraft: 0, streaming: false, hdr: '', tone: false, bitmap: false });
   const videoState = ref(emptyVideo()), videoReload = ref(0);
   let nativeVideoActive = false;
@@ -150,7 +159,9 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
   }
   function restoreScroll(fallback) {
     const el = textReader.value;
-    if (el) el.scrollTop = locator ? (locator.Ratio || 0) * Math.max(0, el.scrollHeight - el.clientHeight) : fallback;
+    if (el && !restoreTextPosition(el, el, locator, fallback) && locator?.Text) {
+      notice.value = '原正文位置已失效，已按滚动比例恢复';
+    }
   }
   function textProgress() {
     const element = textReader.value;
@@ -162,15 +173,15 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
     const el=chmReader.value, reading=activeReading;
     if(!el||!reading?.navigated||previewBusy.value)return;
     const {Ratio,percent}=sectionProgress(el,position.value,pageCount.value);
-    locator={V:1,Ratio};
+    locator=scrollLocator(el,el.firstElementChild || el,Ratio);
     progress.value=percent;
     clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>savePosition(reading),250);
   }
   function textScroll() {
-    if (!activeReading || !textReader.value) return;
+    if (!activeReading?.navigated || !textReader.value || previewBusy.value) return;
     const el = textReader.value;
-    locator = { V: 1, Ratio: el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight), Encoding: detectedEncoding.value };
-    locator.Ratio = Math.max(0, Math.min(1, locator.Ratio));
+    const {Ratio} = sectionProgress(el,0,1);
+    locator = scrollLocator(el,el,Ratio,detectedEncoding.value);
     if (configPreview.value?.chunked) {
       const {Ratio,percent}=sectionProgress(el,position.value,pageCount.value);
       locator.Ratio=Ratio;
@@ -257,7 +268,6 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
       const previous = jumping ? target : visit?.record || catalog.value.reading[id];
       position.value = previous?.Position || 0;
       locator = previous?.Locator ?? null;
-      if (encoding && encoding !== locator?.Encoding) locator = null;
       let initialCFI = locator?.CFI;
       if (downloadFormats.includes(item.Format)) {
         previewError.value = '此格式暂不支持在线预览，请下载原文件查看。';
@@ -274,7 +284,7 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
         chmTitles.value = titles;
         pageCount.value = titles.length;
         position.value = Math.max(0, Math.min(position.value, titles.length - 1));
-        const go = async (index, fragment, ratio=0) => {
+        const go = async (index, fragment, resume) => {
           if (index < 0 || index >= titles.length || controller.signal.aborted) return;
           previewBusy.value = true;
           previewError.value = '';
@@ -286,7 +296,7 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
               position.value = index;
               progress.value = Math.round(100 * (index + 1) / titles.length);
             }
-            locator = fragment ? { V: 1, Anchor: fragment.slice(0, 256) } : ratio ? {V:1,Ratio:ratio} : null;
+            locator = resume ?? (fragment ? { V: 1, Anchor: fragment.slice(0, 256) } : null);
           } catch (error) {
             if (!controller.signal.aborted) previewError.value = error.message;
             return;
@@ -296,17 +306,19 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
           await nextTick();
           const host = chmReader.value;
           if (controller.signal.aborted || !host) return;
-          host.scrollTop = ratio*Math.max(0,host.scrollHeight-host.clientHeight);
-          if (fragment) {
-            host.querySelector('[data-anchor="' + CSS.escape(fragment) + '"]')?.scrollIntoView({ block: 'start' });
+          const root = host.firstElementChild || host;
+          if (!restoreTextPosition(host, root, locator) && (locator?.Text || locator?.Anchor)) {
+            notice.value = '原正文位置已失效，已按章节和滚动比例恢复';
           }
-          const measurement=sectionProgress(host,index,titles.length);
-          progress.value=measurement.percent;
-          locator={...locator,V:1,Ratio:measurement.Ratio};
-          if (activeReading) savePosition(activeReading);
+          const {Ratio,percent}=sectionProgress(host,index,titles.length);
+          progress.value=percent;
+          if (activeReading) {
+            locator={...scrollLocator(host,root,Ratio),Anchor:locator?.Anchor};
+            savePosition(activeReading);
+          }
         };
         readerView = { go, turn: forward => go(position.value + (forward ? 1 : -1)), destroy() {} };
-        await go(position.value, locator?.Anchor,locator?.Ratio);
+        await go(position.value, undefined, locator);
         if (generation !== readerGeneration) return;
       } else {
         previewBusy.value = true;
@@ -316,11 +328,12 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
         if (generation !== readerGeneration) return;
         detectedEncoding.value = response?.headers.get('X-Text-Encoding') || '';
         if (locator?.Encoding && locator.Encoding !== detectedEncoding.value) {
+          if (initialCFI) notice.value = '文本编码已变化，已按页码恢复';
           initialCFI = undefined;
-          locator = null;
+          if (!locator.Text && locator.Ratio == null) locator = null;
         }
         if (response?.headers.has('X-Text-Pages')) {
-          const show = async part => {
+          const show = async (part, resume) => {
             const text = await part.text();
             if (generation !== readerGeneration) return;
             position.value = Number(part.headers.get('X-Text-Page'));
@@ -329,16 +342,17 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
             configPreview.value = { text, chunked: true };
             await nextTick();
             if (generation !== readerGeneration) return;
-            if (activeReading) locator = null;
+            locator = resume ?? null;
             restoreScroll(0);
-            if (textReader.value) {
-              const {Ratio,percent}=sectionProgress(textReader.value,position.value,pageCount.value);
-              locator={V:1,Ratio,Encoding:detectedEncoding.value};
+            const el = textReader.value;
+            if (el) {
+              const {Ratio,percent}=sectionProgress(el,position.value,pageCount.value);
+              if (activeReading) locator=scrollLocator(el,el,Ratio,detectedEncoding.value);
               progress.value=percent;
             }
             if (activeReading) savePosition(activeReading);
           };
-          await show(response);
+          await show(response, locator);
           if (generation !== readerGeneration) return;
           const go = async index => {
             if (previewBusy.value || index < 0 || index >= pageCount.value) return;
@@ -573,7 +587,7 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
         if (generation !== readerGeneration) return;
         previewBusy.value = false;
       }
-      const reading = { id, visit, last: jumping || imageFormats.includes(item.Format) ? '' : JSON.stringify(snapshot()), identity: identity.value, since: readingActive() ? performance.now() : null, pending: Promise.resolve() };
+      const reading = { id, visit, last: jumping || imageFormats.includes(item.Format) ? '' : JSON.stringify(snapshot()), identity: identity.value, navigated: false, since: readingActive() ? performance.now() : null, pending: Promise.resolve() };
       activeReading = reading;
       savePosition(reading);
       reading.timer = setInterval(() => {

@@ -6,6 +6,79 @@ export function sectionProgress(element, index, count) {
   const complete = index === count - 1 && Ratio === 1;
   return { Ratio, percent: complete ? 100 : Math.min(99, Math.floor(100 * (index + Ratio) / count)) };
 }
+// Verify the text around a UTF-16 offset without putting an excerpt in progress records.
+function textFingerprint(content, offset) {
+  let hash = 2166136261;
+  for (let i = Math.max(0, offset - 24); i < Math.min(content.length, offset + 24); i++) {
+    hash = Math.imul(hash ^ content.charCodeAt(i), 16777619);
+  }
+  return hash >>> 0;
+}
+
+export function visibleTextPosition(scroller, root = scroller) {
+  const doc = root.ownerDocument;
+  const box = scroller.getBoundingClientRect(), body = root.getBoundingClientRect();
+  const left = Math.max(0, box.left, body.left), right = Math.min(doc.documentElement.clientWidth, box.right, body.right);
+  const top = Math.max(0, box.top + scroller.clientTop), bottom = Math.min(box.bottom, doc.documentElement.clientHeight);
+  if (right <= left || bottom <= top) return;
+  for (let y = top + 4; y < Math.min(bottom, top + 120); y += 8) {
+    for (const pct of [.05, .2, .5, .8]) {
+      const x = left + (right - left) * pct;
+      const point = doc.caretPositionFromPoint?.(x, y);
+      const legacy = point ? null : doc.caretRangeFromPoint?.(x, y);
+      const node = point?.offsetNode ?? legacy?.startContainer, offset = point?.offset ?? legacy?.startOffset;
+      if (node?.nodeType !== 3 || !root.contains(node) || !node.length || !node.data.trim()) continue;
+      const range = doc.createRange();
+      const start = Math.min(offset, node.length - 1);
+      range.setStart(node, start);
+      range.setEnd(node, start + 1);
+      const rect = range.getBoundingClientRect();
+      if (!rect.height || rect.top >= bottom || rect.bottom <= top || y < rect.top - 4 || y > rect.bottom + 4) continue;
+      range.selectNodeContents(root);
+      range.setEnd(node, start);
+      const Offset = range.toString().length;
+      return { Offset, Fingerprint: textFingerprint(root.textContent, Offset) };
+    }
+  }
+}
+
+export function scrollLocator(scroller, root, Ratio, Encoding) {
+  return { V: 1, Ratio, Encoding, Text: Ratio > 0 && Ratio < 1 ? visibleTextPosition(scroller, root) : undefined };
+}
+
+export function restoreTextPosition(scroller, root, locator, fallback = 0) {
+  const location = locator?.Text;
+  if (location && Number.isSafeInteger(location.Offset) && location.Offset >= 0) {
+    const content = root.textContent;
+    if (location.Offset < content.length && location.Fingerprint === textFingerprint(content, location.Offset)) {
+      const doc = root.ownerDocument, walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let offset = location.Offset;
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (offset < node.length) {
+          const range = doc.createRange();
+          range.setStart(node, offset);
+          range.setEnd(node, offset + 1);
+          const rect = range.getBoundingClientRect();
+          if (rect.height) {
+            scroller.scrollTop += rect.top - scroller.getBoundingClientRect().top - scroller.clientTop;
+            return true;
+          }
+          break;
+        }
+        offset -= node.length;
+      }
+    }
+  }
+  const anchor = locator?.Anchor && root.querySelector('[data-anchor="' + CSS.escape(locator.Anchor) + '"]');
+  if (anchor) {
+    scroller.scrollTop += anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop;
+    return true;
+  }
+  scroller.scrollTop = locator ? (locator.Ratio ?? 0) * Math.max(0, scroller.scrollHeight - scroller.clientHeight) : fallback;
+  return false;
+}
+
 export function textRange(root, quote, hint = 0) {
   if (!quote) return;
   const doc = root.ownerDocument, walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);

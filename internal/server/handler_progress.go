@@ -43,13 +43,26 @@ func upgradeProgress(tx *sql.Tx) error {
 func digestKey(value string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))[:32] }
 func progressKey(s Session) string  { return digestKey("reader:" + s.readerID) }
 
+type textPosition struct {
+	Offset      int64
+	Fingerprint uint32
+}
+
 type location struct {
 	V        int
-	CFI      string  `json:",omitempty"`
-	Ratio    float64 `json:",omitempty"`
-	Encoding string  `json:",omitempty"`
-	Anchor   string  `json:",omitempty"`
+	CFI      string        `json:",omitempty"`
+	Ratio    float64       `json:",omitempty"`
+	Encoding string        `json:",omitempty"`
+	Anchor   string        `json:",omitempty"`
+	Text     *textPosition `json:",omitempty"`
 }
+
+func (l *location) valid() bool {
+	return l == nil || (l.V == 1 && l.Ratio >= 0 && l.Ratio <= 1 && len(l.CFI) <= 2048 &&
+		len(l.Anchor) <= 256 && len(l.Encoding) <= 64 &&
+		(l.Text == nil || (l.Text.Offset >= 0 && l.Text.Offset <= 1<<40)))
+}
+
 type progressRecord struct {
 	Device                     string `json:",omitempty"`
 	Revision                   int64
@@ -181,7 +194,7 @@ func (s *Server) writeProgress(w http.ResponseWriter, r *http.Request, session S
 	}
 	locator := ""
 	if l := in.Locator; l != nil {
-		if l.V != 1 || l.Ratio < 0 || l.Ratio > 1 || len(l.CFI) > 2048 || len(l.Encoding) > 64 || len(l.Anchor) > 256 {
+		if !l.valid() {
 			fail(w, 400, "定位信息无效")
 			return
 		}

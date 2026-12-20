@@ -11,7 +11,7 @@ ASSETS = ROOT / 'android/app/src/main/assets'
 BUNDLES = ROOT / 'internal/webui/dist'
 reader = 'a' * 32
 files = {'md': '# Demo heading\n\nSome **text** and some **text**.\n\n'+'Literal [match]. '*101, 'csv': 'A,B\n1,2', 'txt': ['Part one', 'Part two'],
-         'chm': [json.dumps('<p>chapter one</p>'), json.dumps('<p>chapter two</p>')], 'mp3': ''}
+         'chm': [json.dumps('<p>chapter one</p>'), json.dumps('<p>chapter two</p>'+''.join(f'<p>Offline paragraph {n:03d} '+('wrap the same words '*7)+'</p>' for n in range(90)))], 'mp3': ''}
 document=io.BytesIO()
 with zipfile.ZipFile(document,'w') as archive:
     archive.writestr('word/document.xml','<w:document xmlns:w="urn:w"><w:p><w:r><w:t>Offline document</w:t></w:r></w:p></w:document>')
@@ -130,6 +130,23 @@ with sync_playwright() as p, p.chromium.launch() as browser:
             assert chapter.get_by_text('chapter one',exact=True).is_visible()
             page.evaluate("tapChapter(.17)")
             print('PASS custom touch zones, disabled edge, center and vertical drag')
+            target=chapter.get_by_text('Offline paragraph 040',exact=False)
+            target.evaluate("""el=>{const main=el.closest('main');
+              main.scrollTop+=el.getBoundingClientRect().top-main.getBoundingClientRect().top+3;}""")
+            key='wackybooks:progress:'+reader+':offline-book-4'
+            page.wait_for_function("key=>JSON.parse(localStorage.getItem(key))?.data.Locator.Text?.Offset>0",arg=key)
+            saved=page.evaluate("key=>JSON.parse(localStorage.getItem(key)).data",key)
+            page.locator('#back').click()
+            page.evaluate("localStorage.setItem('wackybooks-reader-zoom','150')")
+            page.set_viewport_size({'width':550,'height':740})
+            page.get_by_text('chm example',exact=True).click()
+            target.wait_for()
+            assert abs(target.evaluate("""el=>el.getBoundingClientRect().top-
+              el.closest('main').getBoundingClientRect().top""")) < 90
+            assert page.evaluate("key=>JSON.parse(localStorage.getItem(key)).data",key)==saved
+            page.set_viewport_size({'width':360,'height':740})
+            page.evaluate("localStorage.setItem('wackybooks-reader-zoom','100')")
+            print('PASS offline CHM resumes at the same paragraph after reflow')
         page.get_by_text(content,exact=True).first.wait_for()
     assert page.evaluate("JSON.parse(localStorage.getItem('wackybooks:progress:'+'a'.repeat(32)+':offline-book-3')).data.Position") == 1
     page.locator('#back').click()

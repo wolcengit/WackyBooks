@@ -89,38 +89,56 @@ export async function openProse(container, response, format, position, signal, o
     }
     signal.throwIfAborted();
     ensureRandomUUID();
-    reader = createReader({
-      manifest,
-      theme: theme(),
-      target: cfi ? { type: 'cfi', value: cfi } : isEpub ? { type: 'spineItem', value: Math.max(0, Math.min(position, manifest.spineItems.length - 1)) } : undefined,
-      getResource: item => defer(async () => {
-        const resourcePath = item.containerUri ?? decodeURIComponent(item.href.replace(/^file:\/\//, '').split(/[?#]/, 1)[0]);
-        const { body, params } = await generateResourceFromArchive(archive, resourcePath);
-        if (body === undefined) throw new Error('书籍资源缺失');
-        const kind = (params.contentType || item.mediaType || '').split(';')[0].trim().toLowerCase();
-        if (['text/plain', 'text/html', 'application/xhtml+xml'].includes(kind)) {
-          return new Response(await chapterHTML(body, kind), { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
-        }
-        if (manifest.spineItems.some(chapter => chapter.href === item.href) && !/^image\/(png|jpeg|gif|bmp|webp|svg\+xml)$/.test(kind)) {
-          throw new Error('章节格式不受支持');
-        }
-        return new Response(body, { headers: { 'Content-Type': kind || 'application/octet-stream' } });
-      }),
-    });
-    const ready = firstValueFrom(reader.navigation.readingPosition$.pipe(
-      filter(value => value.status !== 'pending'), timeout(15000),
-    ));
+    const fallback = isEpub ? { type: 'spineItem', value: Math.max(0, Math.min(position, manifest.spineItems.length - 1)) } : undefined;
     const fixed = manifest.spineItems.every(item => (item.renditionLayout ?? manifest.renditionLayout) === 'pre-paginated');
     container.classList.toggle('fixed-pages', fixed);
-    reader.hookManager.register('item.onBeforeLayout', ({ item }) => {
-      const spineItem = reader.spineItemsManager.get(item.id);
-      if (spineItem?.renditionLayout === 'reflowable') {
-        applyZoom(spineItem.renderer.getDocumentFrame()?.contentDocument);
+    async function mount(target) {
+      reader = createReader({
+        manifest,
+        theme: theme(),
+        target,
+        getResource: item => defer(async () => {
+          const resourcePath = item.containerUri ?? decodeURIComponent(item.href.replace(/^file:\/\//, '').split(/[?#]/, 1)[0]);
+          const { body, params } = await generateResourceFromArchive(archive, resourcePath);
+          if (body === undefined) throw new Error('书籍资源缺失');
+          const kind = (params.contentType || item.mediaType || '').split(';')[0].trim().toLowerCase();
+          if (['text/plain', 'text/html', 'application/xhtml+xml'].includes(kind)) {
+            return new Response(await chapterHTML(body, kind), { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+          }
+          if (manifest.spineItems.some(chapter => chapter.href === item.href) && !/^image\/(png|jpeg|gif|bmp|webp|svg\+xml)$/.test(kind)) {
+            throw new Error('章节格式不受支持');
+          }
+          return new Response(body, { headers: { 'Content-Type': kind || 'application/octet-stream' } });
+        }),
+      });
+      const ready = firstValueFrom(reader.navigation.readingPosition$.pipe(
+        filter(value => value.status !== 'pending'), timeout(15000),
+      ));
+      reader.hookManager.register('item.onBeforeLayout', ({ item }) => {
+        const spineItem = reader.spineItemsManager.get(item.id);
+        if (spineItem?.renditionLayout === 'reflowable') {
+          applyZoom(spineItem.renderer.getDocumentFrame()?.contentDocument);
+        }
+      });
+      reader.mount(container);
+      if ((await ready).status === 'error') throw new Error(isEpub ? 'EPUB 章节无法加载。' : 'TXT 内容无法加载。');
+    }
+    try {
+      if (cfi && !/^epubcfi\(\/.+\)$/.test(cfi)) throw new Error('Invalid CFI');
+      await mount(cfi ? { type: 'cfi', value: cfi } : fallback);
+      if (cfi && (!reader.cfi.getSpineItemFromCfi(cfi) ||
+          (!reader.cfi.isRootCfi(cfi) && !reader.cfi.resolveCfi({ cfi }).node))) {
+        throw new Error('CFI target unavailable');
       }
-    });
-    reader.mount(container);
+    } catch (error) {
+      if (!cfi || signal.aborted) throw error;
+      reader?.destroy();
+      reader = undefined;
+      cfi = undefined;
+      container.dispatchEvent(new CustomEvent('wb:locatorFallback', { bubbles: true }));
+      await mount(fallback);
+    }
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-    if ((await ready).status === 'error') throw new Error(isEpub ? 'EPUB 章节无法加载。' : 'TXT 内容无法加载。');
     signal.throwIfAborted();
     if (!cfi && !isEpub && position > 0) {
       // The document can be ready while pagination still reports a single page.

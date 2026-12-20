@@ -1,4 +1,4 @@
-import { sectionProgress, fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, touchEdgeSizes, touchEdgeActions, touchEdgeSetting, saveTouchEdge, paperStyle, touchPaging, textRange, annotationSelection, chapterTextLayers, highlightColors, paintHighlights, pdfTextLayers, watchPDFLayers, pdfDisplayMode, pdfDisplayModes, restorePDFDisplay, setPDFDisplay, searchSections, searchPDF, notesText, saveText, readAloud } from './readingTools.js';
+import { restoreTextPosition, scrollLocator, sectionProgress, visibleTextPosition, fontStyle, importFont, forgetFont, narrate, stopNarration, paperThemes, touchModes, touchEdgeSizes, touchEdgeActions, touchEdgeSetting, saveTouchEdge, paperStyle, touchPaging, textRange, annotationSelection, chapterTextLayers, highlightColors, paintHighlights, pdfTextLayers, watchPDFLayers, pdfDisplayMode, pdfDisplayModes, restorePDFDisplay, setPDFDisplay, searchSections, searchPDF, notesText, saveText, readAloud } from './readingTools.js';
 import { zoomText } from './readerZoom.js';
 const host = window.OfflineHost;
 const send = (action, data={}) => host.postMessage(JSON.stringify({action,...data}));
@@ -630,6 +630,13 @@ async function show(e,override) {
   if(e.kind==='track')return play(e);
   const {id,reader,key}=e,url='/local/'+key,p=override||position(e);
   let format=e.format;
+  let fallbackStatus;
+  function reportLocatorFallback() {
+    if(fallbackStatus)return;
+    fallbackStatus=node('small','原定位已失效，已按已有位置恢复');
+    fallbackStatus.setAttribute('role','status');tools.append(fallbackStatus);
+  }
+  main.addEventListener('wb:locatorFallback',reportLocatorFallback,{signal:wake.signal});
   let here=p,zoom=read('wackybooks-reader-zoom',100);
   function save(Position,Progress,Locator){
     if(session!==generation)return;
@@ -646,9 +653,12 @@ async function show(e,override) {
   const timer=setInterval(flush,5000);wake.signal.onabort=()=>clearInterval(timer);
   const scale=doc=>{if(doc?.documentElement)zoomText(doc,zoom);};
   const setZoom=value=>{
+    const article=main.querySelector(':scope > .article');
+    const Text=article && visibleTextPosition(main,article);
     zoom=Math.max(50,Math.min(200,value));write('wackybooks-reader-zoom',zoom);main.style.fontSize=zoom+'%';
     for(const frame of main.querySelectorAll('iframe'))if(frame.contentDocument)scale(frame.contentDocument);
     view?.relayout?.();
+    if(Text)restoreTextPosition(main,article,{...here.Locator,Text});
   };
   const resize=d=>setZoom(zoom+d);
   main.style.fontSize=zoom+'%';
@@ -864,34 +874,38 @@ async function show(e,override) {
       let rows,index=-1,pages=e.offsets?.length-1,load=0;
       if(!e.offsets){const {default:Papa}=await import('/vendor/readers/csv.js');rows=Papa.parse(await (await fetch(url)).text(),{delimiter:',',skipEmptyLines:'greedy'}).data;pages=Math.max(1,Math.ceil((rows.length-1)/50));}
       if(session!==generation)return;
-      const go=async i=>{
+      let lastTop=0;
+      const go=async (i, fragment, resume)=>{
         if(i<0||i>=pages)return;const step=++load;
         if(rows){const table=node('table');for(const row of [rows[0],...rows.slice(i*50+1,i*50+51)]){const tr=node('tr');for(const text of row)tr.append(node('td',text));table.append(tr);}article.replaceChildren(table);}
         else {const part=await fetch(url+'?part='+i);const text=await part.text();if(session!==generation||step!==load)return;
-          if(format==='chm'){const {purify}=await import('/vendor/readers/prose.js');article.innerHTML=purify.sanitize(JSON.parse(text),{FORBID_TAGS:['style','iframe','form','object','embed']});}
+          if(format==='chm'){const {purify}=await import('/vendor/readers/prose.js');if(session!==generation||step!==load)return;article.innerHTML=purify.sanitize(JSON.parse(text),{FORBID_TAGS:['style','iframe','form','object','embed']});}
           else article.replaceChildren(node('pre',text));}
-        main.scrollTop=0;
+        const Anchor=fragment?.slice(0,256);
+        if(!restoreTextPosition(main,article,resume??(Anchor?{Anchor}:null))&&(resume?.Text||resume?.Anchor||Anchor))reportLocatorFallback();
+        lastTop=main.scrollTop;
         if(index>=0){
           const {Ratio,percent}=sectionProgress(main,i,pages);
-          save(rows?i*50:i,percent,{V:1,Ratio,Encoding:e.encoding});
+          save(rows?i*50:i,percent,{...scrollLocator(main,article,Ratio,e.encoding),Anchor});
         }
         index=i;footer.querySelector('span').textContent=(i+1)+' / '+pages;
       };
-      article.onclick=ev=>{const a=ev.target.closest('[data-chapter]');if(a){ev.preventDefault();go(+a.dataset.chapter);}};
+      article.onclick=ev=>{const a=ev.target.closest('[data-chapter]');if(a){ev.preventDefault();go(+a.dataset.chapter,a.dataset.fragment);}};
       main.append(article);view={go,turn:f=>go(index+(f?1:-1))};
       if(rows){view.titles={length:pages};view.sectionText=i=>[rows[0],...rows.slice(i*50+1,i*50+51)].flat().join('');}
       if(e.titles)tools.append(select(e.titles,p.Position,x=>go(+x)));
-      await go(Math.min(pages-1,rows?Math.floor(p.Position/50):p.Position));if(session===generation){
+      const start=Math.max(0,Math.min(pages-1,rows?Math.floor(p.Position/50):p.Position));
+      await go(start,undefined,p.Locator);
+      if(session===generation){
         footer.hidden=false;
-        {
-          main.scrollTop=(p.Locator?.Ratio||0)*Math.max(0,main.scrollHeight-main.clientHeight);
-          if(format==='chm'&&p.Locator?.Anchor)main.querySelector('[data-anchor="'+CSS.escape(p.Locator.Anchor)+'"]')?.scrollIntoView({block:'start'});
-          main.addEventListener('scroll',()=>{
-            const {Ratio,percent}=sectionProgress(main,index,pages);
-            save(rows?index*50:index,percent,{V:1,Ratio,Encoding:e.encoding});
-          },{signal:wake.signal});
-        }
-      }return;
+        main.addEventListener('scroll',()=>{
+          if(main.scrollTop===lastTop)return;
+          lastTop=main.scrollTop;
+          const {Ratio,percent}=sectionProgress(main,index,pages);
+          save(rows?index*50:index,percent,scrollLocator(main,article,Ratio,e.encoding));
+        },{signal:wake.signal});
+      }
+      return;
     }
     let response=await fetch(url,{signal:wake.signal});if(!response.ok||session!==generation)throw Error();
     if(['docx','pptx','xlsx','odt','odp','ods','cbt'].includes(format)){
@@ -902,7 +916,17 @@ async function show(e,override) {
     }
     if(!['epub','txt','cbz','mobi','fb2','azw','azw3'].includes(format)){
       const text=await response.text();if(format==='md'){const {renderMarkdown}=await import('/vendor/readers/markdown.js');article.innerHTML=renderMarkdown(text);}else article.append(node('pre',text));
-      if(session!==generation)return;main.append(article);main.scrollTop=p.Locator?.Ratio!=null?p.Locator.Ratio*(main.scrollHeight-main.clientHeight):p.Position;main.addEventListener('scroll',()=>save(Math.round(main.scrollTop),Math.min(100,Math.round(100*(main.scrollTop+main.clientHeight)/main.scrollHeight)),{V:1,Ratio:Math.min(1,Math.max(0,main.scrollTop/Math.max(1,main.scrollHeight-main.clientHeight))),Encoding:e.encoding}),{signal:wake.signal});return;
+      if(session!==generation)return;
+      main.append(article);
+      if(!restoreTextPosition(main,article,p.Locator,p.Position)&&p.Locator?.Text)reportLocatorFallback();
+      let lastTop=main.scrollTop;
+      main.addEventListener('scroll',()=>{
+        if(main.scrollTop===lastTop)return;
+        lastTop=main.scrollTop;
+        const {Ratio,percent}=sectionProgress(main,0,1);
+        save(Math.round(main.scrollTop),percent,scrollLocator(main,article,Ratio,e.encoding));
+      },{signal:wake.signal});
+      return;
     }
     let moved=false;
     for(const type of ['pointerdown','touchstart','keydown'])main.addEventListener(type,()=>{moved=true;},{signal:wake.signal,passive:true});

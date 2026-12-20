@@ -60,7 +60,7 @@ func (s *Server) annotations(w http.ResponseWriter, r *http.Request, session Ses
 		if !decode(w, r, &a) {
 			return
 		}
-		if a.Offset < 0 || a.Offset > 1<<40 || (a.ReaderKey != "" && a.ReaderKey != progressKey(session)) || len(a.MutationID) > 80 || len(a.UID) < 8 || len(a.UID) > 80 || len(a.Note) > 12000 || len(a.Quote) > 6000 || len(a.Color) > 20 || a.Position < 0 || a.Position > 1<<40 || (a.Locator != nil && (len(a.Locator.CFI) > 2048 || len(a.Locator.Anchor) > 256 || len(a.Locator.Encoding) > 64 || a.Locator.Ratio < 0 || a.Locator.Ratio > 1)) {
+		if a.Offset < 0 || a.Offset > 1<<40 || (a.ReaderKey != "" && a.ReaderKey != progressKey(session)) || len(a.MutationID) > 80 || len(a.UID) < 8 || len(a.UID) > 80 || len(a.Note) > 12000 || len(a.Quote) > 6000 || len(a.Color) > 20 || a.Position < 0 || a.Position > 1<<40 || !a.Locator.valid() {
 			fail(w, 400, "标注无效")
 			return
 		}

@@ -94,14 +94,14 @@ func TestProgressHandoff(t *testing.T) {
 	}
 	call("b", "/api/progress?kind=book&id=1", nil, 404)
 	const path = "/api/reading?sync=1"
-	in := progressWrite{ID: 1, Position: 36, BaseRevision: &p.Revision, ContentVersion: p.ContentVersion, ReaderKey: progressKey(admin), MutationID: "phone-001", Device: "Android", Locator: &location{V: 1, Ratio: 0.4}}
+	in := progressWrite{ID: 1, Position: 36, BaseRevision: &p.Revision, ContentVersion: p.ContentVersion, ReaderKey: progressKey(admin), MutationID: "phone-001", Device: "Android", Locator: &location{V: 1, Ratio: 0.4, Text: &textPosition{Offset: 502, Fingerprint: 2390415068}}}
 	call("a", path, in, 200)
 	call("a", path, in, 200)
 	in.MutationID = "desktop-01"
 	in.Position = 12
 	call("a", path, in, 409)
 	p = read("book")
-	if p.Device != "Android" || p.Revision != 2 || p.Position != 36 || p.Locator.Ratio != 0.4 {
+	if p.Device != "Android" || p.Revision != 2 || p.Position != 36 || p.Locator.Ratio != 0.4 || p.Locator.Text == nil || *p.Locator.Text != *in.Locator.Text {
 		t.Fatal(p)
 	}
 	const notePath = "/api/annotations?id=1"
@@ -110,9 +110,17 @@ func TestProgressHandoff(t *testing.T) {
 	call("a", notePath, note, 200)
 	call("b", notePath, nil, 404)
 	var marks []annotation
-	if err := json.Unmarshal(call("a", notePath, nil, 200).Body.Bytes(), &marks); err != nil || len(marks) != 1 || marks[0].Note != "note" || marks[0].Locator.Ratio != 0.4 {
+	if err := json.Unmarshal(call("a", notePath, nil, 200).Body.Bytes(), &marks); err != nil || len(marks) != 1 || marks[0].Note != "note" || marks[0].Locator.Ratio != 0.4 || marks[0].Locator.Text == nil || *marks[0].Locator.Text != *in.Locator.Text {
 		t.Fatal(err, marks)
 	}
+	badProgress := in
+	badLocator := *in.Locator
+	badLocator.Text = &textPosition{Offset: -1}
+	badProgress.Locator = &badLocator
+	call("a", path, badProgress, 400)
+	invalid := note
+	invalid.Locator = &badLocator
+	call("a", notePath, invalid, 400)
 	note.Revision = marks[0].Revision
 	note.MutationID = "edit-bookmark-1"
 	note.Note = "changed"

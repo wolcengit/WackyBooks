@@ -123,6 +123,11 @@ def exercise(browser, base, directory):
         f'<div style="break-after:page">WackyBooks Page {i}</div>' for i in range(1, 13)))
     setup.pdf(path=directory / "demo.pdf")
     (directory / "story.txt").write_text("A paragraph for cross-screen reading.\n" * 1500)
+    (directory / "water.md").write_text("\n\n".join(
+        f"Paragraph {n:03d} " + "The same passage wraps across more lines on a phone. " * (1 if n < 40 else 7)
+        for n in range(90)))
+    (directory / "zz-chunk.txt").write_text("".join(
+        f"Line {n:05d} " + "A long chunked passage. " * 7 + "\n" for n in range(14000)))
     video = Path(__file__).resolve().parents[2] / "android/app/src/androidTest/assets/resume.webm"
     (directory / "resume.webm").write_bytes(video.read_bytes())
     with zipfile.ZipFile(directory / 'journey.epub', 'w') as epub:
@@ -145,7 +150,8 @@ def exercise(browser, base, directory):
         "Name": "Progress test", "Directory": str(directory), "Kind": "mixed"}).ok
     wait_for(lambda: setup.request.get(base + "/api/scan/status").json(), lambda busy: not busy)
     books = setup.request.get(base + "/api/catalog?view=library&library=1").json()["books"]
-    ids = {book["Format"]: book["ID"] for book in books}
+    ids = {book["Format"]: book["ID"] for book in books if 'zz-chunk' not in book["Title"]}
+    ids['chunk'] = next(book["ID"] for book in books if 'zz-chunk' in book["Title"])
     setup.close()
 
     def client(width):
@@ -443,6 +449,53 @@ def exercise(browser, base, directory):
     mobile.wait_for_function("document.querySelector('.reader-pagination input')?.value==='2'")
     mobile.wait_for_timeout(700)
     assert progress('epub')['Revision']==chapter['Revision']
+    mobile.goto(base+'/#home')
+    pc.goto(base+'/#home')
+    result=pc.request.post(base+'/api/reading?sync=1',data={'ID':ids['epub'],'Position':1,
+        'Progress':chapter['Progress'],'BaseRevision':chapter['Revision'],'ContentVersion':chapter['ContentVersion'],
+        'ReaderKey':reader_key,'Locator':{'V':1,'CFI':'epubcfi(/6/4000!/4/2/1:3)'},'MutationID':'invalid-cfi-test'})
+    assert result.ok,result.text()
+    mobile.goto(f"{base}/#read/{ids['epub']}")
+    mobile.wait_for_function("() => document.querySelector('.reader-pagination input')?.value==='2'")
+    mobile.get_by_role('status').filter(has_text='原定位已失效，已按章节或页码恢复').wait_for()
+    print('PASS invalid EPUB CFI falls back to the saved chapter')
+    pc.goto(f"{base}/#read/{ids['md']}")
+    article=pc.locator('article.markdown-reader')
+    target=article.get_by_text('Paragraph 040',exact=False)
+    target.click()
+    target.evaluate("""el=>{const host=el.closest('article');
+        host.scrollTop+=el.getBoundingClientRect().top-host.getBoundingClientRect().top+3;}""")
+    passage=wait_for(lambda: progress('md'),lambda p: (p.get('Locator') or {}).get('Text'))
+    mobile.evaluate("localStorage.setItem('wackybooks-reader-zoom','160')")
+    mobile.goto(f"{base}/#read/{ids['md']}")
+    mobile_target=mobile.locator('article.markdown-reader').get_by_text('Paragraph 040',exact=False)
+    mobile_target.wait_for()
+    assert abs(mobile_target.evaluate("""el=>el.getBoundingClientRect().top-
+      el.closest('article').getBoundingClientRect().top"""))<90
+    assert progress('md')['Revision']==passage['Revision']
+    mobile.goto(base+'/#home')
+    pc.goto(base+'/#home')
+    bad={**passage['Locator'],'Ratio':0.23,'Text':{**passage['Locator']['Text'],'Fingerprint':0}}
+    result=pc.request.post(base+'/api/reading?sync=1',data={'ID':ids['md'],'Position':passage['Position'],
+        'Progress':passage['Progress'],'BaseRevision':passage['Revision'],'ContentVersion':passage['ContentVersion'],
+        'ReaderKey':reader_key,'Locator':bad,'MutationID':'invalid-fingerprint-test'})
+    assert result.ok,result.text()
+    mobile.goto(f"{base}/#read/{ids['md']}")
+    mobile.locator('article.markdown-reader p').first.wait_for()
+    mobile.wait_for_function("""() => {const el=document.querySelector('article.markdown-reader');
+       return Math.abs(el.scrollTop/(el.scrollHeight-el.clientHeight)-0.23)<0.005;}""")
+    print('PASS desktop to phone Markdown paragraph resume and invalid locator ratio fallback')
+    pc.goto(f"{base}/#read/{ids['chunk']}")
+    pc.get_by_text('下一页',exact=True).first.click()
+    pc.locator('.config-reader pre').evaluate("el=>el.parentElement.scrollTop=1800")
+    chunk=wait_for(lambda: progress('chunk'),lambda p: p['Position']==1 and (p.get('Locator') or {}).get('Text'))
+    pc.get_by_label('文本编码').select_option('GB18030')
+    pc.wait_for_function("() => document.querySelector('.config-reader')?.scrollTop > 1650")
+    mobile.goto(f"{base}/#read/{ids['chunk']}")
+    mobile.locator('.config-reader pre').wait_for()
+    mobile.wait_for_function("() => document.querySelector('.config-reader')?.scrollTop > 1650")
+    assert progress('chunk')['Revision']==chunk['Revision']
+    print('PASS chunked TXT restores a saved text location after encoding switch and on mobile')
     mobile.close()
     pc.goto(base + "/#music")
     pc.get_by_text("music", exact=True).first.click()
