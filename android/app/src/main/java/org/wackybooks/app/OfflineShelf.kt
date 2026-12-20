@@ -47,6 +47,33 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         return volumes[volume] ?: File(directory,"unavailable")
     }
     fun bytes()=volumes.values.sumOf {dir->dir.walkTopDown().filter {it.isFile}.sumOf {it.length()}}
+    fun storageUsage(items:JSONArray):JSONObject=synchronized(DownloadService.lock) {
+        val byKey=mutableMapOf<String,Long>()
+        val mounted=destinations()
+        var total=0L
+        for(i in 0 until mounted.length()) {
+            val volume=mounted.getJSONObject(i)
+            val root=volumes.getValue(volume.getString("id"))
+            var used=0L
+            for(entry in root.listFiles().orEmpty()) {
+                val length=if(entry.isFile)entry.length() else entry.walkTopDown().filter {it.isFile}.sumOf {it.length()}
+                used+=length
+                val key=entry.name.substringBefore('.')
+                if(valid(key))byKey[key]=(byKey[key] ?:0L)+length
+            }
+            volume.put("used",used)
+            total+=used
+        }
+        var identified=0L
+        for(i in 0 until items.length()) {
+            val item=items.getJSONObject(i)
+            val bytes=byKey[item.getString("key")] ?:0L
+            item.put("storageBytes",bytes)
+            identified+=bytes
+        }
+        return JSONObject().put("used",total).put("free",remaining()).put("volumes",mounted)
+            .put("otherBytes",(total-identified).coerceAtLeast(0))
+    }
     fun remaining()=volumes[destination]?.let(::available) ?:0L
     fun importSpace()=context.filesDir.usableSpace
     fun file(key:String):File?=if(valid(key) && metadata(key).isFile && content(key).isFile) content(key) else null

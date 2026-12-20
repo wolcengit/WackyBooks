@@ -190,6 +190,12 @@ function finished(e,p) {
   if(e.offsets)return p.Position===e.offsets.length-2 && p.Locator?.Ratio===1;
   return p.Locator?.Ratio==null || p.Locator.Ratio===1;
 }
+let cleaning=false, storageReport='';
+function cleanStorage(entries){
+  if(!entries.length||cleaning)return;
+  cleaning=true;
+  send('cleanStorage',{entries:entries.slice(0,500).map(({key,saved})=>({key,saved}))});
+}
 function render(result) {
   entries=result.items;title.textContent='离线书架';back.textContent='返回在线书库';main.replaceChildren();
   for(const e of entries)if(e.kind==='book' && Array.isArray(e.marks) && !read(storeKey(e))){
@@ -209,21 +215,49 @@ function render(result) {
     if(!keys.length || !confirm((remove?'移除':'重新下载')+'所选 '+keys.length+' 个服务器文件？'))return;
     send('batch',{keys,remove});selection.clear();choosing=false;manage.textContent='管理';draw();
   };
-  const policyKey='wackybooks:shelf:'+entries[0]?.reader+':cleanup';
+  const reader=result.reader||entries[0]?.reader;
+  const policyKey='wackybooks:shelf:'+reader+':cleanup';
   const policy=read(policyKey,{cap:0,days:0});
-  const unsyncedBooks=new Set(Object.keys(localStorage).filter(k=>k.startsWith('wackybooks:offline:'+entries[0]?.reader+':')||k.startsWith('wackybooks:progress:'+entries[0]?.reader+':')).map(k=>{const v=read(k);return v?.id??v?.ID;}));
-  const candidates=entries.filter(e=>!e.outdated&&e.kind!=='local'&&!read(migrationKey(e))&&!unsyncedBooks.has(e.id)&&!prefs(e).favorite&&!Object.values(prefs(e).lists||{}).includes(true)&&!read(progressKey(e))&&!e.pending&&!read(collectionKey(e))&&!(e.kind==='track'&&playing?.item.ID===e.id)).sort((a,b)=>(prefs(a).last||a.saved)-(prefs(b).last||b.saved));
+  const waiting=new Set();
+  for(const key of Object.keys(localStorage)){
+    if(!key.startsWith('wackybooks:offline:'+reader+':')&&!key.startsWith('wackybooks:progress:'+reader+':'))continue;
+    const value=read(key);
+    const kind=value?.Kind||value?.kind||value?.data?.Kind;
+    const id=value?.ID??value?.id??value?.data?.ID;
+    if(id!=null){waiting.add((kind||'book')+'-'+id);if(!kind)waiting.add('track-'+id);}
+  }
+  const usage=e=>e.storageBytes??e.bytes??0;
+  const candidates=entries.filter(e=>!e.outdated&&e.kind!=='local'&&!read(migrationKey(e))&&!waiting.has(e.key)&&
+    !prefs(e).favorite&&!Object.values(prefs(e).lists||{}).includes(true)&&!read(progressKey(e))&&!e.pending&&
+    !read(collectionKey(e))&&!(e.kind==='track'&&playing?.item.ID===e.id)&&finished(e,position(e)))
+    .sort((a,b)=>(prefs(a).last||a.saved)-(prefs(b).last||b.saved));
+  const available=candidates.reduce((n,e)=>n+usage(e),0);
+  const limit=Number(policy.cap)*1048576;
   let used=result.used;
-  const outdated=candidates.filter(e=>{
-    if(!finished(e,position(e)))return false;
-    if((policy.cap && used>policy.cap*1048576) || (policy.days && Date.now()-(prefs(e).last||e.saved)>policy.days*86400000)){used-=e.bytes;return true;}
+  const expired=candidates.filter(e=>{
+    if((limit && used>limit) || (policy.days && Date.now()-(prefs(e).last||e.saved)>policy.days*86400000)){used-=usage(e);return true;}
     return false;
   });
-  if(outdated.length && !result.afterClean)send('batch',{keys:outdated.map(e=>e.key),remove:true});
-  const cleanup=button('清理设置',()=>{
-    const cap=select({0:'不限容量',512:'512 MB',1024:'1 GB',4096:'4 GB',8192:'8 GB'},policy.cap,x=>policy.cap=+x);
+  if(expired.length && !result.afterClean)cleanStorage(expired);
+  const cleanup=button('存储管理',()=>{
+    const cap=Object.assign(node('input'),{type:'number',min:0,max:1048576,step:1,value:policy.cap});
+    const capLabel=node('label','容量目标（MB，0 为不限）');capLabel.append(cap);
     const days=select({0:'不限时间',1:'1 天',7:'7 天',30:'30 天'},policy.days,x=>policy.days=+x);
-    panel('已读自动清理',node('p','打开离线书架时，按时间或容量清理已完成的服务器副本。保留收藏、本机导入和有待同步进度的文件。'),node('p','容量目标'),cap,node('p','完成后按最近打开时间保留'),days,button('保存',()=>{write(policyKey,policy);dialog.close();send('list');},'primary'));
+    const volumes=node('ul');
+    for(const v of result.volumes||[])volumes.append(node('li',`${v.label} · 已用 ${size(v.used)} · 可用 ${size(v.free)}`));
+    const clear=button(`清理 ${Math.min(candidates.length,500)} 个已完成副本`,()=>{
+      if(!confirm('清理可重新下载的已完成副本？'))return;
+      dialog.close();cleanStorage(candidates);
+    });
+    clear.disabled=!candidates.length||cleaning;
+    panel('存储管理',volumes,node('p',`已用 ${size(result.used)}，可清理 ${size(available)}。`),
+      ...(result.otherBytes?[node('p','未归入书架项目的占用 '+size(result.otherBytes)+'，包括未完成下载和其他文件。')]:[]),
+      ...(limit>0 && result.used>limit?[node('p',`超过容量目标 ${size(result.used-limit)}。${result.used-available>limit?'其余内容保留，可手动移除不再需要的项目或调高目标。':''}`)]:[]),
+      node('p','自动清理只处理可重新下载的已完成副本。收藏、待同步、未读完和本机导入件会保留。'),
+      capLabel,node('p','完成后按最近打开时间保留'),days,clear,button('保存',()=>{
+        if(!cap.reportValidity()||!reader)return;
+        policy.cap=Number(cap.value);write(policyKey,policy);dialog.close();send('list');
+      },'primary'));
   });
   nav.append(button('同步',()=>{blocked.clear();retryAfter.clear();syncNow();pull();flushTracks();send('list');}));
   filters.append(select({all:'所有内容',book:'图书',track:'音频',video:'视频',image:'图片',star:'我的收藏',unfinished:'未读完',finished:'已读完'},category,x=>{category=x;draw();}),
@@ -234,14 +268,16 @@ function render(result) {
   const grid=node('div');
   const listFilter=Object.assign(node('select'),{onchange:()=>{favoriteList=listFilter.value;draw();}});
   listFilter.setAttribute('aria-label','收藏清单筛选');filters.append(listFilter);
-  main.append(nav,filters,operations,node('p',`共 ${entries.length} 项 · 已用 ${size(result.used)} · 可用 ${size(result.free)}`),grid);
+  nav.append(cleanup);
+  main.append(nav,filters,operations,node('p',`共 ${entries.length} 项 · 已用 ${size(result.used)} · 可用 ${size(result.free)}`),
+    ...(storageReport?[node('p',storageReport)]:[]),grid);
   function draw(){
     const names=[...new Set(entries.flatMap(e=>Object.keys(prefs(e).lists||{})))].sort((a,b)=>a.localeCompare(b));
     if(!names.includes(favoriteList))favoriteList='';
     listFilter.replaceChildren(new Option('所有收藏清单',''),...names.map(name=>new Option(name,name)));
     listFilter.value=favoriteList;listFilter.hidden=!names.length;
     operations.hidden=!choosing;operations.replaceChildren();
-    if(choosing)operations.append(button('移除 '+selection.size,()=>batch([...selection],true)),button('重新下载',()=>batch([...selection],false)),cleanup);
+    if(choosing)operations.append(button('移除 '+selection.size,()=>batch([...selection],true)),button('重新下载',()=>batch([...selection],false)));
     grid.className=list?'grid list':'grid';grid.replaceChildren();
     const data=entries.map(e=>{
       const local=prefs(e), p=position(e), type=e.kind==='track'||e.audio?'track':e.media?'video':e.image?'image':'book';
@@ -403,6 +439,12 @@ host.onmessage=({data})=>{
       for(const mark of marks)saveMark(target,{...mark,UID:uuid(),Revision:0,ContentVersion:record.ContentVersion});
     }
     send('list');return;
+  }
+  if(result.action==='storageCleaned'){
+    cleaning=false;
+    storageReport=`已清理 ${result.removed} 项`+(result.removed<result.requested?'，其余项目仍受保护或状态已变化。':'。');
+    if(!opened)send('list',{afterClean:true});
+    return;
   }
   if(result.action==='refresh'&&!opened){send('list');return;}
   if(result.items && !opened){render(result);syncNow();pull();flushTracks();return;}

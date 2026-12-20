@@ -779,6 +779,25 @@ class MainActivity : Activity() {
                         runOnUiThread {if(active())post("maintained",JSONObject().put("results",results))}
                     }
                 }
+                "cleanStorage" -> {
+                    val entries=d.optJSONArray("entries") ?:return@addWebMessageListener
+                    if(entries.length()>500)return@addWebMessageListener
+                    shelfWorker.execute {
+                        var removed=0
+                        for(i in 0 until entries.length()){
+                            if(view!==web || prefs.getString("reader",null)!=key)break
+                            val row=entries.optJSONObject(i) ?:continue
+                            val name=row.optString("key")
+                            if(!name.matches(Regex("(book|track)-[0-9]+")))continue
+                            val track=name.removePrefix("track-").toLongOrNull()
+                            if(DownloadService.cleanCopy(this,shelf,name,row.optLong("saved")){
+                                    track!=null && (PlaybackService.ownsPending(target,key,track) ||
+                                        pendingAudio.contains("${target.origin}|$key|$track"))
+                                })removed++
+                        }
+                        runOnUiThread {if(view===web)post("storageCleaned",JSONObject().put("removed",removed).put("requested",entries.length()))}
+                    }
+                }
                 "batch" -> {
                     val ids=d.optJSONArray("keys") ?: return@addWebMessageListener
                     shelfWorker.execute {
@@ -806,7 +825,7 @@ class MainActivity : Activity() {
                             if(!PlaybackService.ownsPending(target,key,e.optLong("id")))e.put("conflict",pending.optJSONObject("conflict"))
                         }
                     }
-                    val result=JSONObject().put("items",items).put("used",shelf.bytes()).put("free",shelf.remaining()).toString()
+                    val result=shelf.storageUsage(items).put("items",items).put("reader",key).put("afterClean",d.optBoolean("afterClean")).toString()
                     runOnUiThread { if (view===web) reply.postMessage(result) }
                 }
             }

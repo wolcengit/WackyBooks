@@ -172,7 +172,16 @@ class OfflineChecks:Instrumentation() {
             check(shelf.open("book-10").use {it.readBytes()}.contentEquals(convertedVideo))
             shelf.remove("book-10")
             fileVersion.set("v1")
-            shelf.remove("book-1");check(shelf.list().length()==0)
+            val saved=shelf.entry("book-1")!!.getLong("saved")
+            val scan=shelf.list();val usage=shelf.storageUsage(scan)
+            check(usage.getLong("used")==shelf.bytes() && scan.getJSONObject(0).getLong("storageBytes")>=bytes.size)
+            check(!DownloadService.cleanCopy(targetContext,shelf,"book-1",saved-1){false})
+            check(!DownloadService.cleanCopy(targetContext,shelf,"book-1",saved){true})
+            DownloadService.exclusive(shelf,"book-1"){
+                check(!DownloadService.cleanCopy(targetContext,shelf,"book-1",saved){false})
+            }
+            check(DownloadService.cleanCopy(targetContext,shelf,"book-1",saved){false})
+            check(shelf.list().length()==0 && shelf.bytes()<usage.getLong("used"))
             val roots=shelf.destinations()
             if(roots.length()>1)shelf.selectVolume(roots.getJSONObject(1).getString("id"))
             shelf.encrypted=true

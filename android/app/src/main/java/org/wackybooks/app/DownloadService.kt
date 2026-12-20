@@ -23,6 +23,13 @@ class DownloadService : Service() {
             synchronized(lock){check(running.add(name))}
             return try{work()}finally{synchronized(lock){running.remove(name)}}
         }
+        fun cleanCopy(context:Context,shelf:OfflineShelf,key:String,saved:Long,protected:()->Boolean):Boolean=synchronized(lock){
+            val entry=shelf.entry(key) ?:return false
+            if(key.startsWith("local-") || entry.optLong("saved")!=saved || entry.optBoolean("outdated") ||
+                running.contains(shelf.scope+key) || jobs(context).contains(shelf.scope+key) || protected())return false
+            shelf.remove(key)
+            shelf.entry(key)==null
+        }
         private val ready=setOf("queued","wifi","waiting","running")
         private fun jobs(c:Context)=c.getSharedPreferences("downloads",0)
         private fun active(c:Context,site:Site,reader:String):Boolean {

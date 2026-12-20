@@ -355,3 +355,40 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     settled(4)
     assert page.evaluate("()=>!sent.some(x=>x.action==='sync'&&x.data.ContentVersion==='local-7')")
     print('PASS local file picker request, WebM resume and local-only progress')
+
+    page.locator('#back').click()
+    page.evaluate("""()=>{
+      const mb=1048576, base={reader:items[0].reader,format:'pdf',kind:'book',bytes:1,saved:1,tags:[]};
+      const record={Position:2,Progress:100,ContentVersion:'v1',Revision:1};
+      const copies=[
+        {...base,key:'book-100',id:100,title:'Reclaimable',record,storageBytes:2*mb},
+        {...base,key:'book-101',id:101,title:'Favorite',record,favorite:true,storageBytes:4*mb},
+        {...base,key:'book-102',id:102,title:'Unfinished',record:{...record,Progress:50},storageBytes:mb},
+        {...base,kind:'local',key:'local-103',id:103,title:'Import',record,storageBytes:mb}
+      ];
+      const storage={items:copies,reader:base.reader,used:9*mb,free:10*mb,otherBytes:mb,
+        volumes:[{label:'内部存储',used:9*mb,free:10*mb}]};
+      window.cleanFixture=storage;
+      localStorage.setItem('wackybooks:shelf:'+base.reader+':cleanup',JSON.stringify({cap:3,days:0}));
+      const original=OfflineHost.postMessage;
+      OfflineHost.postMessage=function(raw){
+        const m=JSON.parse(raw);
+        if(m.action!=='list')return original.call(this,raw);
+        sent.push(m);
+        queueMicrotask(()=>this.onmessage({data:JSON.stringify({...storage,afterClean:m.afterClean})}));
+      };
+      OfflineHost.onmessage({data:JSON.stringify(storage)});
+    }""")
+    cleanup=page.evaluate("sent.filter(x=>x.action==='cleanStorage').at(-1)")
+    assert cleanup['entries']==[{'key':'book-100','saved':1}],cleanup
+    page.evaluate("""()=>{
+      cleanFixture.items.shift();cleanFixture.used-=2*1048576;
+      OfflineHost.onmessage({data:JSON.stringify({action:'storageCleaned',removed:1,requested:1})});
+    }""")
+    page.get_by_text('已清理 1 项。',exact=True).wait_for()
+    page.get_by_role('button',name='存储管理',exact=True).click()
+    page.get_by_text('内部存储 · 已用 9.0 MB · 可用 10.0 MB',exact=True).wait_for()
+    assert page.get_by_text('超过容量目标 4.0 MB。其余内容保留',exact=False).is_visible()
+    assert page.get_by_role('button',name='清理 0 个已完成副本').is_disabled()
+    assert not errors,errors
+    print('PASS storage breakdown, selective cleanup, and remaining overage')
