@@ -54,8 +54,9 @@ class ReaderActions(private val host:Activity, private val worker:Executor,priva
     fun destroy(){stop();speech?.shutdown();speech=null;exporting=null}
     fun export(data:JSONObject){
         val text=data.optString("text")
-        if(text.length>5000000 || text.isEmpty())return message("内容为空或超过导出上限")
         val name=data.optString("name").replace('/','_').replace('\\','_').takeLast(150)
+        val limit=if(name=="WackyBooks-records.encrypted.json")6700000 else 5000000
+        if(text.isEmpty() || text.length>limit)return message("内容为空或超过导出上限")
         val type=when(name.substringAfterLast('.')){"md"->"text/markdown";"json"->"application/json";"txt"->"text/plain";else->return}
         exporting=text
         @Suppress("DEPRECATION")

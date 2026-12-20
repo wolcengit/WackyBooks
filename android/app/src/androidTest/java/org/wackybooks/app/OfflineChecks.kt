@@ -29,7 +29,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);testDirectory=arguments?.getString("directoryFixture")=="true";testNarration=arguments?.getString("narrationFixture")=="true";start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control, range relay and optional subtitle transfer, encrypted resumable staging, shelf records, range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"})${if(testDirectory)" and system directory grant/recovery" else ""}, document archive and local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions${if(testNarration)", background TTS with media controls and resume" else ""}, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control, range relay and optional subtitle transfer, encrypted resumable staging, shelf records, range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"})${if(testDirectory)" and system directory grant/recovery" else ""}, authenticated document backup and legacy restore, local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions${if(testNarration)", background TTS with media controls and resume" else ""}, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -455,6 +455,29 @@ class OfflineChecks:Instrumentation() {
             check(shelf.entry("local-123")!!.has("vault"))
             shelf.encrypted=priorEncryption
             check(archive.read(backup.inputStream()){true}==0)
+            val secret="fixture backup password".toCharArray()
+            val encryptedBackup=java.io.ByteArrayOutputStream().let {out->
+                check(BackupFiles.encrypt(out,secret).use(archive::write)==2)
+                out.toByteArray()
+            }
+            val cache=targetContext.cacheDir
+            check(BackupFiles.isEncrypted(encryptedBackup.inputStream().buffered()))
+            check(!encryptedBackup.decodeToString().contains("test.txt"))
+            shelf.remove("local-123");shelf.remove("local-124")
+            fun invalid(content:ByteArray,password:CharArray=secret){
+                check(runCatching {BackupFiles.restore(content.inputStream(),password,cache,archive){true}}.isFailure)
+                check(shelf.entry("local-123")==null && shelf.entry("local-124")==null)
+            }
+            invalid(encryptedBackup,"incorrect password".toCharArray())
+            invalid(encryptedBackup.copyOf(encryptedBackup.size-1))
+            invalid(encryptedBackup+byteArrayOf(1))
+            invalid(encryptedBackup.clone().also {it[it.lastIndex]=(it.last().toInt() xor 1).toByte()})
+            check(runCatching {
+                BackupFiles.restore(encryptedBackup.inputStream(),secret,cache,DocumentArchive(other)){true}
+            }.isFailure)
+            check(BackupFiles.restore(encryptedBackup.inputStream(),secret,cache,archive){true}==2)
+            check(BackupFiles.restore(encryptedBackup.inputStream(),secret,cache,archive){true}==0)
+            secret.fill('\u0000')
             check(shelf.open("local-123").bufferedReader().use {it.readText()}=="portable")
             check(runCatching {shelf.associate("local-123",21)}.isFailure && shelf.entry("book-21")==null)
             check(shelf.associate("local-123",20).getString("key")=="book-20")

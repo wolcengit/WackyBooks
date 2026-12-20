@@ -59,7 +59,8 @@ class MainActivity : Activity() {
     private var fullCallback: WebChromeClient.CustomViewCallback? = null
     private var fileCallback:ValueCallback<Array<Uri>>?=null
     private var download: Triple<Site, Uri, String?>? = null
-    private var archive:OfflineShelf?=null
+    private data class ArchiveRequest(val shelf:OfflineShelf,val password:CharArray?)
+    private var archive:ArchiveRequest?=null
     private var directoryTarget:Pair<Site,String>?=null
     private var request = 0
     private var oidcPending:MobileLoginState.Pending?=null
@@ -113,7 +114,7 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
     private fun client() {
-        val data=JSONObject().put("type","client").put("version",updater.version).put("code",updater.code).put("capabilities",3).put("periodicAlbums",true).put("offlineComic",true).put("offlineOffice",true).put("audioSnapshot",true).put("audioQueueSnapshot",true).put("audioPendingList",true).put("narration",true).put("backgroundNarration",true).put("fontPicker",true).put("annotationExport",true)
+        val data=JSONObject().put("type","client").put("version",updater.version).put("code",updater.code).put("capabilities",3).put("periodicAlbums",true).put("offlineComic",true).put("offlineOffice",true).put("audioSnapshot",true).put("audioQueueSnapshot",true).put("audioPendingList",true).put("narration",true).put("backgroundNarration",true).put("fontPicker",true).put("annotationExport",true).put("encryptedBackups",true)
             .put("webview",WebView.getCurrentWebViewPackage()?.versionName).put("android",Build.VERSION.RELEASE)
             .put("brightness",prefs.getFloat("brightness",-1f).toDouble()).put("secure",getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure)
         for(name in listOf("awake","volume","lock")) data.put(name,prefs.getBoolean(name,false))
@@ -427,17 +428,7 @@ class MainActivity : Activity() {
                     "exportText" -> actions.export(data)
                     "documents" -> {
                         val reader=prefs.getString("reader",null) ?:return@addWebMessageListener
-                        val shelf=OfflineShelf(this,target,reader)
-                        val restore=data.optBoolean("restore")
-                        val text=if(restore)"仅恢复同一站点与账号的缺失文档。请只选择自己的备份，已有文件不会被覆盖。" else "将导出的文档原件保存在未加密的 ZIP 文件中。阅读位置和笔记请另行备份。"
-                        AlertDialog.Builder(this).setTitle(if(restore)"恢复导入文档" else "备份导入文档").setMessage(text)
-                            .setNegativeButton("取消",null).setPositiveButton("选择文件"){_,_->
-                                archive=shelf
-                                val pick=Intent(if(restore)Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT)
-                                    .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
-                                if(!restore)pick.putExtra(Intent.EXTRA_TITLE,"WackyBooks-documents.zip")
-                                runCatching {startActivityForResult(pick,if(restore)54 else 53)}.onFailure {archive=null;toast("无法打开文件选择器")}
-                            }.show()
+                        chooseArchive(OfflineShelf(this,target,reader),data.optBoolean("restore"),data.optBoolean("encrypted"))
                     }
                     "reading" -> readerMode(data.optBoolean("value"))
                     "preferences" -> {
@@ -1113,6 +1104,83 @@ class MainActivity : Activity() {
         runCatching {startActivityForResult(intent,56)}
             .onFailure {directoryTarget=null;toast("系统文件管理器不可用")}
     }
+    private fun backupPassword(creating:Boolean,accepted:(CharArray)->Unit) {
+        fun input(title:String)=EditText(this).apply {
+            hint=title;contentDescription=title
+            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            filters=arrayOf(android.text.InputFilter.LengthFilter(128))
+        }
+        val password=input("备份密码")
+        val repeat=if(creating)input("重复密码") else null
+        val form=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            val inset=resources.displayMetrics.density.times(24).toInt()
+            setPadding(inset,0,inset,0)
+            addView(password);repeat?.let {addView(it)}
+        }
+        val dialog=AlertDialog.Builder(this).setTitle(if(creating)"设置备份密码" else "输入备份密码").setView(form)
+            .setMessage(if(creating)"密码至少 10 个字符。忘记密码后无法恢复备份。" else "仅用于解密本次选择的备份。")
+            .setNegativeButton("取消",null).setPositiveButton("确定",null).create()
+        dialog.setOnDismissListener {password.text.clear();repeat?.text?.clear()}
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if(password.length()==0 || creating && (password.length()<10 || !android.text.TextUtils.equals(password.text,repeat?.text))) {
+                password.error=if(creating)"请输入两次相同的密码，至少 10 个字符" else "请输入密码"
+                return@setOnClickListener
+            }
+            val secret=CharArray(password.length()){password.text[it]}
+            dialog.dismiss();accepted(secret)
+        }
+    }
+    @Suppress("DEPRECATION")
+    private fun chooseArchive(shelf:OfflineShelf,restore:Boolean,encrypted:Boolean) {
+        fun pick(secret:CharArray?){
+            if(!DownloadService.active(this,shelf.site,shelf.reader)){secret?.fill('\u0000');return}
+            archive?.password?.fill('\u0000')
+            archive=ArchiveRequest(shelf,secret)
+            val intent=Intent(if(restore)Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(if(restore)"*/*" else if(secret==null)"application/zip" else "application/octet-stream")
+            if(!restore)intent.putExtra(Intent.EXTRA_TITLE,if(secret==null)"WackyBooks-documents.zip" else "WackyBooks-documents.wbd")
+            runCatching {startActivityForResult(intent,if(restore)54 else 53)}.onFailure {
+                archive=null;secret?.fill('\u0000');toast("无法打开文件选择器")
+            }
+        }
+        when {
+            restore -> AlertDialog.Builder(this).setTitle("恢复导入文档").setMessage("可选择加密备份或原有 ZIP，仅补回同一站点和账号的缺失文档。")
+                .setNegativeButton("取消",null).setPositiveButton("选择文件"){_,_->pick(null)}.show()
+            encrypted -> backupPassword(true,::pick)
+            else -> AlertDialog.Builder(this).setTitle("备份导入文档").setMessage("原件将保存为明文 ZIP。阅读位置和笔记请另行备份。")
+                .setNegativeButton("取消",null).setPositiveButton("选择文件"){_,_->pick(null)}.show()
+        }
+    }
+    private fun restoreArchive(shelf:OfflineShelf,uri:Uri,password:CharArray?=null) {
+        fun active()=!isDestroyed && DownloadService.active(this,shelf.site,shelf.reader)
+        shelfWorker.execute {
+            val result=runCatching {
+                check(active())
+                val archive=DocumentArchive(shelf)
+                requireNotNull(contentResolver.openInputStream(uri)).buffered().use {stream->
+                    val sealed=BackupFiles.isEncrypted(stream)
+                    when {
+                        sealed && password==null -> null
+                        sealed -> BackupFiles.restore(stream,requireNotNull(password),cacheDir,archive,::active)
+                        password==null -> archive.read(stream,::active)
+                        else -> throw java.io.IOException("不是加密备份")
+                    }
+                }
+            }
+            password?.fill('\u0000')
+            runOnUiThread {if(active()){
+                result.fold({ count->
+                    if(count==null)backupPassword(false){restoreArchive(shelf,uri,it)}
+                    else toast("已恢复 $count 份文档，已有文件已跳过")
+                },{
+                    toast(if(password==null)"恢复失败，请检查文件格式、账号和可用空间" else "恢复失败，请检查备份密码、文件、账号和可用空间")
+                })
+            }}
+        }
+    }
     @Deprecated("Android document picker")
     override fun onActivityResult(code: Int,result: Int,data: Intent?) {
         super.onActivityResult(code,result,data)
@@ -1142,24 +1210,25 @@ class MainActivity : Activity() {
             return
         }
         if(code==53 || code==54){
-            val shelf=archive ?:return
+            val request=archive ?:return
             archive=null
-            val uri=data?.data?.takeIf {result==RESULT_OK && it.scheme=="content" && it.authority!=packageName+".updates"} ?:return
-            fun active()=prefs.getString("reader",null)==shelf.reader && prefs.getString("origin",null)==shelf.site.origin
-            if(!active())return
-            toast("正在处理文档，请保持应用打开")
+            val (shelf,secret)=request
+            val uri=data?.data?.takeIf {result==RESULT_OK && it.scheme=="content" && it.authority!=packageName+".updates"}
+            fun active()=!isDestroyed && DownloadService.active(this,shelf.site,shelf.reader)
+            if(uri==null || !active()){secret?.fill('\u0000');return}
+            if(code==54){restoreArchive(shelf,uri);return}
+            toast("正在备份文档，请保持应用打开")
             shelfWorker.execute {
-                val records=DocumentArchive(shelf)
                 val count=runCatching {
                     check(active())
-                    if(code==53)requireNotNull(contentResolver.openOutputStream(uri,"wt")).use(records::write)
-                    else requireNotNull(contentResolver.openInputStream(uri)).use {records.read(it,::active)}
+                    val records=DocumentArchive(shelf)
+                    requireNotNull(contentResolver.openOutputStream(uri,"wt")).use {stream->
+                        if(secret==null)records.write(stream)
+                        else BackupFiles.encrypt(stream,secret).use(records::write)
+                    }
                 }.getOrNull()
-                runOnUiThread {if(!isDestroyed && active())toast(when {
-                    count==null -> "处理失败，请检查导入文档、备份账号和可用空间"
-                    code==53 -> "已备份 $count 份文档"
-                    else -> "已恢复 $count 份文档，已有文件已跳过"
-                })}
+                secret?.fill('\u0000')
+                runOnUiThread {if(active())toast(if(count==null)"备份失败，请检查导入文档和可用空间" else "已备份 $count 份文档")}
             }
             return
         }
@@ -1293,6 +1362,7 @@ class MainActivity : Activity() {
         disposeWeb()
         getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(network)
         actions.destroy()
+        archive?.password?.fill('\u0000');archive=null
         worker.shutdownNow()
         shelfWorker.shutdown()
         albumWorker.shutdown()

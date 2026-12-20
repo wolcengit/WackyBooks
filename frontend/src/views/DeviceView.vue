@@ -2,6 +2,7 @@
 import { clock } from '../composables/useAudio.js';
 import AnnotationLibrary from '../components/AnnotationLibrary.vue';
 import { exportRecord, recordKey, validRecord } from '../lib/readerBackup.js';
+import { canEncryptRecords, decryptRecords, encryptRecords, encryptedRecordLimit, encryptedRecords, recordLimit } from '../lib/backupEncryption.js';
 import { saveText } from '../lib/readingTools.js';
 import { onUnmounted, ref, shallowRef } from 'vue';
 import { client, listen, send } from '../platform/index.js';
@@ -13,9 +14,35 @@ async function listDevices(id){
   try {devices.value=await (await api('/api/devices',id?'POST':'GET',id?{ID:id}:undefined)).json();}
   catch(e){notice.value=e.message;}
 }
-async function backup(){
-  if(!confirm('备份包含阅读位置、笔记、标签和待同步记录，不包含文档原件。请保存在安全位置。'))return;
-  const data={version:1,origin:location.origin,reader:identity.value.readerKey,entries:[]};
+const passwordDialog=ref(null),password=ref(''),repeatPassword=ref(''),passwordMode=ref(''),passwordError=ref('');
+let passwordResult;
+function requestBackupPassword(mode){
+  passwordMode.value=mode;password.value='';repeatPassword.value='';passwordError.value='';
+  return new Promise(resolve=>{
+    passwordResult=resolve;
+    passwordDialog.value.showModal();
+  });
+}
+function acceptBackupPassword(){
+  if(password.value.length<1 || password.value.length>128 ||
+      passwordMode.value==='export' && (password.value.length<10 || password.value!==repeatPassword.value)){
+    passwordError.value=passwordMode.value==='export'?'请输入两次相同的密码，至少 10 个字符。':'请输入密码。';
+    return;
+  }
+  passwordDialog.value.close('accepted');
+}
+function closeBackupPassword(){
+  const result=passwordDialog.value.returnValue==='accepted'?password.value:null;
+  passwordDialog.value.returnValue='';
+  password.value='';repeatPassword.value='';passwordError.value='';
+  passwordResult?.(result);passwordResult=undefined;
+}
+onUnmounted(()=>passwordResult?.(null));
+
+async function backup(encrypted=false){
+  const owner=identity.value;
+  if(!encrypted&&!confirm('备份包含阅读位置、笔记、标签和待同步记录，不包含文档原件。请保存在安全位置。'))return;
+  const data={version:1,origin:location.origin,reader:owner.readerKey,entries:[]};
   try {
     for(const k of Object.keys(localStorage))if(recordKey(k,data.reader))
       data.entries.push([k,exportRecord(k,localStorage.getItem(k),data.reader)]);
@@ -27,18 +54,31 @@ async function backup(){
       if(!validRecord(key,entry,data.reader))throw Error('无法备份收听记录，请先同步');
       if(!seen.has(key)){seen.add(key);data.entries.push([key,JSON.stringify(entry)]);}
     }
-  }catch(e){notice.value=e.message;return;}
-  if(identity.value?.readerKey!==data.reader)return;
-  const json=JSON.stringify(data);
-  if(new Blob([json]).size>5000000){notice.value='记录超过 5 MB，请先同步并按书导出笔记';return;}
-  saveText('WackyBooks-records.json',json,client.capabilities>=3?send:null);
+    if(owner!==identity.value)return;
+    let json=JSON.stringify(data);
+    if(new Blob([json]).size>recordLimit)throw Error('记录超过 5 MB，请先同步并按书导出笔记');
+    if(encrypted){
+      const secret=await requestBackupPassword('export');
+      if(!secret || owner!==identity.value)return;
+      json=JSON.stringify(await encryptRecords(json,secret));
+    }
+    if(owner!==identity.value)return;
+    saveText(encrypted?'WackyBooks-records.encrypted.json':'WackyBooks-records.json',json,client.capabilities>=3?send:null);
+  }catch(e){notice.value=e.message;}
 }
+
 async function restore(event){
   const file=event.target.files[0];event.target.value='';if(!file)return;
   const owner=identity.value;
   try{
-    if(file.size>5000000)throw Error('备份超过 5 MB');
-    const data=JSON.parse(await file.text());
+    if(file.size>encryptedRecordLimit)throw Error('备份文件过大');
+    let data=JSON.parse(await file.text());
+    if(encryptedRecords(data)){
+      if(!canEncryptRecords())throw Error('请在 HTTPS 或本机浏览器中解密');
+      const secret=await requestBackupPassword('import');
+      if(!secret || owner!==identity.value)return;
+      data=JSON.parse(await decryptRecords(data,secret));
+    } else if(file.size>recordLimit)throw Error('明文备份超过 5 MB');
     if(owner!==identity.value||data.version!==1||data.origin!==location.origin||data.reader!==owner.readerKey||!Array.isArray(data.entries))throw Error('仅能恢复同一站点、同一账号的记录');
     const incoming=new Map();
     for(const [k,v] of data.entries){
@@ -119,14 +159,27 @@ onUnmounted(() => clearInterval(timer));
     <section v-if="identity.annotationLibrary"><AnnotationLibrary /></section>
     <section v-if="identity.offlineSync"><h2>账号与备份</h2>
       <button @click="listDevices()">查看登录设备</button>
-      <button v-if="!client.capabilities || client.capabilities>=3" @click="backup">备份阅读记录</button>
+      <button v-if="!client.capabilities || client.capabilities>=3" @click="backup()">备份阅读记录</button>
+      <button v-if="canEncryptRecords() && (!client.capabilities || client.encryptedBackups)" @click="backup(true)">加密备份阅读记录</button>
       <button @click="restoreFile.click()">恢复记录</button><input hidden type="file" ref="restoreFile" accept="application/json,.json" @change="restore">
       <p>备份包含本机缓存的笔记、位置及待同步记录。仅补回缺失项，不覆盖已有数据。</p>
       <template v-if="client.capabilities>=3">
         <button @click="send('documents',{restore:false})">备份导入文档</button>
+        <button v-if="client.encryptedBackups" @click="send('documents',{restore:false,encrypted:true})">加密备份导入文档</button>
         <button @click="send('documents',{restore:true})">恢复导入文档</button>
-        <p>文档原件单独保存为 ZIP。换机时请同时恢复文档和阅读记录。</p>
+        <p>文档原件和阅读记录分开保存。换机时请同时恢复两份备份，密码需要自行保管。</p>
       </template>
+      <dialog ref="passwordDialog" @close="closeBackupPassword">
+        <form @submit.prevent="acceptBackupPassword">
+          <h3>{{ passwordMode==='export' ? '设置备份密码' : '输入备份密码' }}</h3>
+          <p v-if="passwordMode==='export'">请保管密码。应用无法找回备份密码。</p>
+          <label>备份密码 <input v-model="password" type="password" maxlength="128" autocomplete="off" required></label>
+          <label v-if="passwordMode==='export'">重复密码 <input v-model="repeatPassword" type="password" maxlength="128" autocomplete="off" required></label>
+          <p v-if="passwordError" role="alert">{{ passwordError }}</p>
+          <button type="button" @click="passwordDialog.close()">取消</button>
+          <button type="submit">确定</button>
+        </form>
+      </dialog>
       <article v-for="device in devices" :key="device.ID"><strong>{{ device.Name || '其他设备' }} {{ device.Current?' · 本机':'' }}</strong>
         <p>最近活动 {{ device.Last.startsWith('0001')?'暂无记录':new Date(device.Last).toLocaleString() }}</p>
         <button v-if="!device.Current" @click="listDevices(device.ID)">注销此设备</button>

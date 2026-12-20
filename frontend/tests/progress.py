@@ -262,25 +262,50 @@ def exercise(browser, base, directory):
     native_key,native_payload=backup['entries'][1]
     assert native_key.endswith(':native-track-two')
     assert json.loads(native_payload)['data']['Position']==26
+    app.evaluate("""()=>WackyBooksHost.onmessage({data:JSON.stringify({type:'client',encryptedBackups:true})})""")
+    app.get_by_role('button',name='加密备份阅读记录',exact=True).click()
+    app.get_by_label('备份密码',exact=True).fill('a portable backup password')
+    app.get_by_label('重复密码',exact=True).fill('wrong confirmation')
+    app.get_by_role('button',name='确定',exact=True).click()
+    app.get_by_role('alert').get_by_text('请输入两次相同的密码',exact=False).wait_for()
+    app.get_by_label('重复密码',exact=True).fill('a portable backup password')
+    app.get_by_role('button',name='确定',exact=True).click()
+    app.wait_for_function("sent.some(m=>m.name==='WackyBooks-records.encrypted.json')")
+    sealed=app.evaluate("JSON.parse(sent.find(m=>m.name==='WackyBooks-records.encrypted.json').text)")
+    assert sealed['format']=='wackybooks-records' and sealed['version']==2
+    assert backup['reader'] not in json.dumps(sealed) and 'Pending track two' not in json.dumps(sealed)
     fake=dict(backup,entries=[['wackybooks:shelf:'+backup['reader']+':cleanup','{"days":1}']])
     def restore(data):
         app.locator('input[type=file]').set_input_files(dict(name='records.json',mimeType='application/json',buffer=json.dumps(data).encode()))
     restore(fake)
     app.get_by_text('恢复失败',exact=False).first.wait_for()
     app.evaluate('(k)=>localStorage.removeItem(k)',backup['entries'][0][0])
+    restore(sealed)
+    app.get_by_label('备份密码',exact=True).fill('incorrect password')
+    app.get_by_role('button',name='确定',exact=True).click()
+    app.get_by_text('密码错误或备份文件已损坏',exact=False).first.wait_for()
+    assert app.evaluate('(k)=>localStorage.getItem(k)===null',backup['entries'][0][0])
+    bad=dict(sealed,data=('A' if sealed['data'][0]!='A' else 'B')+sealed['data'][1:])
+    restore(bad)
+    app.get_by_label('备份密码',exact=True).fill('a portable backup password')
+    app.get_by_role('button',name='确定',exact=True).click()
+    app.get_by_text('密码错误或备份文件已损坏',exact=False).first.wait_for()
     original_progress='**/api/progress?kind=track&id=12'
     upload_progress='**/api/audio/progress?sync=1&id=12'
     app.route(original_progress,lambda r:r.fulfill(json={'Revision':1,'ContentVersion':'track-fixture','Position':8}))
     app.route(upload_progress,lambda r:r.fulfill(json={'Revision':2,'ContentVersion':'track-fixture','Position':26,'MutationID':'track-two'}))
     app.once('dialog',lambda d:d.accept())
     with app.expect_request(lambda r:r.method=='POST' and r.url.endswith('/api/audio/progress?sync=1&id=12')) as upload:
-        with app.expect_navigation():restore(backup)
+        with app.expect_navigation():
+            restore(sealed)
+            app.get_by_label('备份密码',exact=True).fill('a portable backup password')
+            app.get_by_role('button',name='确定',exact=True).click()
     assert app.evaluate('(k)=>JSON.parse(localStorage.getItem(k)).favorite',backup['entries'][0][0])
     assert upload.value.post_data_json['Position']==26 and upload.value.post_data_json['MutationID']=='track-two'
     app.wait_for_function('k=>localStorage.getItem(k)===null',arg=native_key)
     app.unroute(original_progress)
     app.unroute(upload_progress)
-    print('PASS backup captures pending native audio without a network flush and restores its position')
+    print('PASS password-protected record backup, corruption and wrong password rejection, and restore of pending native audio')
     # A subscription schedules each new track once, even when refreshed twice.
     app.evaluate("""reader=>localStorage.setItem('wackybooks:subscriptions:'+reader, JSON.stringify({albums:[{name:'Test',library:'1',initialized:true,seen:[1]}]}))""",backup['reader'])
     app.route('**/api/audio?*album=Test*',lambda r:r.fulfill(json={'total':2,'items':[dict(ID=i,Kind='music',Format='mp3',Title='Part '+str(i)) for i in (1,2)]}))
