@@ -14,7 +14,8 @@ class AudioSource(
     private val site: Site,
     private val path: String,
     private val authorize: () -> String,
-    private val useCookie: Boolean = false
+    private val useCookie: Boolean = false,
+    private val renew: (() -> String)? = null
 ) : BaseDataSource(true) {
     private var connection: HttpURLConnection? = null
     private var stream: InputStream? = null
@@ -23,14 +24,19 @@ class AudioSource(
     override fun open(spec: DataSpec): Long {
         transferInitializing(spec)
         try {
-            val c = if (useCookie) site.connect(path, cookie = authorize()) else site.connect(path, ticket = authorize())
-            connection = c
-            c.setRequestProperty("Accept-Encoding", "identity")
-            if (spec.position > 0 || spec.length != C.LENGTH_UNSET.toLong()) {
-                val end = if (spec.length < 0) "" else (spec.position + spec.length - 1).toString()
-                c.setRequestProperty("Range", "bytes=${spec.position}-$end")
+            fun request(grant: String): HttpURLConnection {
+                val c = if (useCookie) site.connect(path, cookie=grant) else site.connect(path, ticket=grant)
+                connection=c
+                c.setRequestProperty("Accept-Encoding", "identity")
+                if (spec.position > 0 || spec.length != C.LENGTH_UNSET.toLong()) {
+                    val end = if (spec.length < 0) "" else (spec.position + spec.length - 1).toString()
+                    c.setRequestProperty("Range", "bytes=${spec.position}-$end")
+                }
+                return c
             }
-            if (c.responseCode !in listOf(200, 206)) throw IOException("HTTP ${c.responseCode}")
+            var c=request(authorize())
+            if(c.responseCode==401 && renew!=null){c.disconnect();c=request(renew.invoke())}
+            if (c.responseCode !in listOf(200, 206)) throw ResponseError(c.responseCode)
             if (spec.position > 0 && c.responseCode != 206) throw IOException("Range unavailable")
             stream = c.inputStream
             transferStarted(spec)

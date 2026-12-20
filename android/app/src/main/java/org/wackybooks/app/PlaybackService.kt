@@ -2,6 +2,8 @@ package org.wackybooks.app
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -11,6 +13,10 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import org.json.JSONObject
+import java.io.EOFException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -37,8 +43,9 @@ class PlaybackService : MediaSessionService() {
         fun reconnect(site:Site,reader:String){
             val owner=service ?: return
             val t=owner.track ?: return
-            if(t.reader==reader && t.site.origin==site.origin && t.queue!=null) {
-                owner.save()
+            if(t.reader==reader && t.site.origin==site.origin) {
+                if(t.pending!=null)owner.save()
+                owner.retryConnection(automatic=true)
             }
         }
         // Wait behind the last persisted playback snapshot before reporting logout losses.
@@ -70,18 +77,12 @@ class PlaybackService : MediaSessionService() {
         @Volatile var conflict: JSONObject?=null
         @Volatile var pending: JSONObject?=null
         var lastPosition = -1.0
-        @Synchronized fun authorize(): String {
-            if (queue != null) {
-                val currentCookie = checkNotNull(site.cookie())
-                if (currentCookie != cookie) {
-                    cookie = currentCookie
-                    expires = 0L
-                }
-            }
-            if (SystemClock.elapsedRealtime()>=expires) {
-                check(cookie==site.cookie())
+        @Synchronized fun authorize(force: Boolean=false): String {
+            val currentCookie=site.cookie() ?: throw ResponseError(401)
+            if(currentCookie!=cookie || force){cookie=currentCookie;expires=0L}
+            if(SystemClock.elapsedRealtime()>=expires) {
                 val grant=site.json("/api/audio/ticket",JSONObject(),cookie=cookie)
-                check(grant.getString("readerKey")==reader)
+                if(grant.getString("readerKey")!=reader || site.cookie()!=cookie) throw ResponseError(403)
                 ticket=grant.getString("token")
                 expires=SystemClock.elapsedRealtime()+15*60*1000
             }
@@ -103,6 +104,64 @@ class PlaybackService : MediaSessionService() {
     private var error=""
     private var changing=false
     private var reconnectAttempts=0
+
+    private class Interrupted(val track:Track,val seconds:Double,val output:String,var resume:Boolean,val auth:Boolean)
+    private var interrupted:Interrupted?=null
+    private var wantedPlay=false
+    private var callbackRegistered=false
+    private val connectivity by lazy {getSystemService(ConnectivityManager::class.java)}
+    private val network=object:ConnectivityManager.NetworkCallback(){
+        override fun onAvailable(network:Network) {handler.post{
+            if(service===this@PlaybackService){
+                if(track?.pending!=null)save()
+                retryConnection(automatic=true)
+            }
+        }}
+    }
+    private fun causeStatus(error:Throwable):Int? = generateSequence(error){ it.cause }.take(12)
+        .filterIsInstance<ResponseError>().firstOrNull()?.status
+    private fun connectionFailure(error:Throwable):Boolean {
+        val status=causeStatus(error)
+        if(status!=null)return status in listOf(401,408,429) || status>=500
+        return generateSequence(error){it.cause}.take(12).any{
+            it is SocketException || it is SocketTimeoutException || it is UnknownHostException || it is EOFException
+        }
+    }
+    private fun rememberInterruption(t:Track,at:Double,resume:Boolean,auth:Boolean){
+        if(track!==t||t.local)return
+        ready=false;changing=false
+        val saved=Interrupted(t,at,t.output,resume,auth)
+        interrupted=saved
+        val version=generation
+        if(auth){error="播放凭据已失效，重新登录后可继续当前曲目"}
+        else if(resume && reconnectAttempts<5){
+            val attempt=++reconnectAttempts
+            error="连接中断，正在重试 $attempt/5"
+            handler.postDelayed({
+                if(generation==version && interrupted===saved && saved.resume)retryConnection(automatic=true,reset=false)
+            },1000L shl attempt)
+        }else error="连接中断，可以重试继续当前曲目"
+        publish()
+    }
+    private fun retryConnection(automatic:Boolean,reset:Boolean=true):Boolean {
+        val saved=interrupted ?: return false
+        if(saved.track!==track || saved.track.conflict!=null || stalePending(saved.track))return false
+        if(automatic && (!saved.resume || saved.auth && saved.track.site.cookie().isNullOrEmpty()))return false
+        if(reset)reconnectAttempts=0
+        load(saved.track,saved.seconds,saved.resume||!automatic,saved.output,retrying=true)
+        return true
+    }
+    private fun pausePlayback(){
+        wantedPlay=false;interrupted?.resume=false;player.pause()
+    }
+    private fun playPlayback(){
+        val t=track ?: return
+        if(t.conflict!=null || stalePending(t))return
+        if(retryConnection(automatic=false))return
+        if(player.playerError!=null)load(t,position(t),true)
+        else if(player.playbackState==Player.STATE_ENDED)load(t,0.0,true)
+        else {wantedPlay=true;player.play()}
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -133,13 +192,16 @@ class PlaybackService : MediaSessionService() {
                 }
                 override fun onPlayerError(e: PlaybackException) {
                     val t=track ?: return
-                    if(!t.local && e.errorCode in 2000..2002 && reconnectAttempts<5){
-                        val attempt=++reconnectAttempts
-                        val version=generation;val at=position(t);val resume=player.playWhenReady
-                        error="连接中断，正在重试 $attempt/5";publish()
-                        handler.postDelayed({if(version==generation && track===t && player.playerError!=null && resume && player.playWhenReady)load(t,at,true,t.output)},1000L shl attempt)
-                    } else if (t.queue==null && quality=="auto" && t.output!="mp3") load(t,position(t),true,"mp3")
-                    else { error="音频无法播放，请检查网络或切换输出格式"; publish() }
+                    val status=causeStatus(e)
+                    if(!t.local && (connectionFailure(e) || e.errorCode in 2000..2002 && status==null)){
+                        if(ready)save()
+                        rememberInterruption(t,position(t),wantedPlay,status==401)
+                    } else if(t.queue==null && quality=="auto" && t.output!="mp3" && status==null) {
+                        load(t,position(t),wantedPlay,"mp3")
+                    } else {
+                        error=if(status in listOf(403,404))"曲目已移除或无权访问" else "音频无法播放，请检查文件或切换输出格式"
+                        publish()
+                    }
                 }
             })
         }
@@ -149,12 +211,16 @@ class PlaybackService : MediaSessionService() {
                 .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                 .build()
             override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
+            override fun play() = playPlayback()
+            override fun pause() = pausePlayback()
+            override fun setPlayWhenReady(playWhenReady:Boolean) {if(playWhenReady)playPlayback() else pausePlayback()}
             override fun seekToNext() = step(1)
             override fun seekToNextMediaItem() = step(1)
             override fun seekToPrevious() = step(-1)
             override fun seekToPreviousMediaItem() = step(-1)
         }
         session=MediaSession.Builder(this,controls).build()
+        callbackRegistered=runCatching {connectivity.registerDefaultNetworkCallback(network)}.isSuccess
         handler.post(tick)
     }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
@@ -226,7 +292,10 @@ class PlaybackService : MediaSessionService() {
     private fun position(t:Track) = (t.offset+player.currentPosition.coerceAtLeast(0)/1000.0)
         .coerceAtMost(if (t.duration>0) t.duration else Double.MAX_VALUE)
 
-    private fun load(t:Track, seconds:Double, autoplay:Boolean, forced:String?=null) {
+    private fun load(t:Track, seconds:Double, autoplay:Boolean, forced:String?=null, retrying:Boolean=false) {
+        interrupted=null
+        wantedPlay=autoplay
+        if(!retrying)reconnectAttempts=0
         val version=++generation
         changing=true
         ready=false
@@ -277,17 +346,23 @@ class PlaybackService : MediaSessionService() {
                     val metadata=MediaMetadata.Builder().setTitle(t.item.optString("Title")).setArtist(t.item.optString("Artist"))
                         .setAlbumTitle(t.item.optString("Album")).build()
                     val media=MediaItem.Builder().setMediaId(t.id.toString()).setUri(t.site.origin+path+query).setMediaMetadata(metadata).build()
-                    val source=ProgressiveMediaSource.Factory { AudioSource(t.site,path+query,t::authorize) }
+                    val source=ProgressiveMediaSource.Factory { AudioSource(t.site,path+query,{t.authorize()},renew={t.authorize(force=true)}) }
                         .createMediaSource(media)
                     player.setMediaSource(source,((seconds-t.offset)*1000).toLong())
                     if(t.item.optBoolean("Cover"))artwork(t,version)
                     player.prepare()
-                    player.playWhenReady=autoplay && t.conflict==null && !stalePending(t)
+                    player.playWhenReady=wantedPlay && t.conflict==null && !stalePending(t)
                     nextSave=SystemClock.elapsedRealtime()+5000
                     changing=false
                     publish()
                 }
-            } catch (e:Exception) { failed(t,e) }
+            } catch (e:Exception) {
+                handler.post {
+                    if(generation!=version || track!==t)return@post
+                    if(connectionFailure(e))rememberInterruption(t,seconds,wantedPlay,causeStatus(e)==401)
+                    else {changing=false;failed(t,e)}
+                }
+            }
         }
     }
 
@@ -367,7 +442,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun failed(t:Track,e:Exception) {
         handler.post {
-            if (t!==track) return@post
+            if (t!==track || interrupted?.track===t) return@post
             if (!t.local && (e is IllegalStateException || e is ResponseError && e.status in listOf(401,403,404))) {
                 ready=false
                 player.stop()
@@ -445,7 +520,7 @@ class PlaybackService : MediaSessionService() {
         if (t.reader!=d.optString("reader")) return
         when(d.optString("action")) {
             "close" -> {
-                save(); ready=false; track=null; generation++; player.stop()
+                save(); ready=false; track=null; interrupted=null; generation++; player.stop()
                 finishWrites {
                     if(!ownsPending(t.site,t.reader,t.id)) {
                         val pending=pendingStore.getString(t.storageKey,null)
@@ -456,13 +531,8 @@ class PlaybackService : MediaSessionService() {
                 }
             }
             "flush" -> save()
-            "pause" -> player.pause()
-            "play" -> {
-                if (t.conflict != null || stalePending(t)) return
-                if (player.playerError != null) load(t, position(t), true)
-                else if (player.playbackState == Player.STATE_ENDED) load(t, 0.0, true)
-                else player.play()
-            }
+            "pause" -> pausePlayback()
+            "play", "retry" -> playPlayback()
             "queue" -> {
                 val ids=t.queue ?: return
                 val start=d.optInt("offset").coerceIn(0,ids.size)
@@ -490,12 +560,17 @@ class PlaybackService : MediaSessionService() {
             "step" -> step(d.optInt("delta",1))
             "seek" -> {
                 val sec=d.optDouble("value",0.0).coerceIn(0.0,t.duration)
-                if (t.output=="direct") { player.seekTo((sec*1000).toLong()); save() }
+                val saved=interrupted
+                if(saved!=null)load(t,sec,saved.resume,saved.output)
+                else if (t.output=="direct") { player.seekTo((sec*1000).toLong()); save() }
                 else load(t,sec,player.playWhenReady)
             }
             "mode" -> mode=d.optString("value")
             "rate" -> player.setPlaybackSpeed(d.optDouble("value",1.0).toFloat().coerceIn(0.5f,3f))
-            "quality" -> if(t.queue==null) {quality=d.getString("value");load(t,position(t),player.playWhenReady)}
+            "quality" -> if(t.queue==null) {
+                quality=d.getString("value")
+                load(t,interrupted?.seconds?:position(t),interrupted?.resume?:wantedPlay)
+            }
             "sleep" -> sleepUntil=if (d.optInt("value")==0) 0 else SystemClock.elapsedRealtime()+60000L*d.getInt("value")
             "resolve" -> {
                 val remote=t.conflict ?: return
@@ -516,17 +591,17 @@ class PlaybackService : MediaSessionService() {
         val t=track ?: return
         val listener=observer ?: return
         listener(t.site.origin,JSONObject().put("type","audioState").put("item",t.item).put("reader",t.reader)
-            .put("index",t.index).put("total",t.total).put("filter",t.filter).put("snapshot",t.snapshot).put("position",position(t))
+            .put("index",t.index).put("total",t.total).put("filter",t.filter).put("snapshot",t.snapshot).put("position",interrupted?.takeIf{it.track===t}?.seconds?:position(t))
             .put("duration",t.duration).put("playing",player.isPlaying).put("output",t.output)
             .put("local",t.local).put("offlineQueue",t.queue!=null).put("rate",player.playbackParameters.speed.toDouble()).put("mode",mode)
-            .put("pending",t.pending!=null).put("error",error).put("conflict",t.conflict)
+            .put("pending",t.pending!=null).put("retryAvailable",interrupted!=null).put("error",error).put("conflict",t.conflict)
             .put("conflictVersionChanged",versionConflict(t))
             .put("sleeping",sleepUntil>0).toString())
     }
     private val tick=object:Runnable {
         override fun run() {
             val now=SystemClock.elapsedRealtime()
-            if (sleepUntil in 1..now) {sleepUntil=0;player.pause()}
+            if (sleepUntil in 1..now) {sleepUntil=0;pausePlayback()}
             if (now>=nextSave) {
                 if (player.isPlaying || track?.pending!=null) save()
                 nextSave=now+5000
@@ -537,7 +612,8 @@ class PlaybackService : MediaSessionService() {
     }
     override fun onDestroy() {
         generation++
-        handler.removeCallbacks(tick)
+        handler.removeCallbacksAndMessages(null)
+        if(callbackRegistered)runCatching {connectivity.unregisterNetworkCallback(network)}
         save()
         ready=false
         track=null

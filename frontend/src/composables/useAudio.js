@@ -13,7 +13,7 @@ export function useAudio({ api, notice, signed, onLogout, catalog, sync, identit
   const time = ref(0), duration = ref(0), rate = ref(1), mode = ref('order'), sleep = ref(0);
   const index = ref(0), total = ref(0), queue = ref([]), start = ref(0), queueOpen = ref(false);
   const queueSize = computed(() => catalog.value.pageSizes?.Audio ?? 50);
-  const error = ref('');
+  const error = ref(''), retryAvailable = ref(false);
   let filter = {}, revision = 0, queueRevision = 0, timer, lastSave = 0, lastWrite = Promise.resolve();
   async function list(params, signal) {
     const response = await api('/api/audio?' + new URLSearchParams({ kind: 'music', ...params }), 'GET', undefined, false, signal);
@@ -81,6 +81,7 @@ export function useAudio({ api, notice, signed, onLogout, catalog, sync, identit
     playing.value = state.playing;
     output.value = state.output;
     error.value = state.error;
+    retryAvailable.value=!!state.retryAvailable;
     nativeConflict.value = state.conflict && {...state.conflict, versionChanged: state.conflictVersionChanged};
     if (!state.sleeping) sleep.value = 0;
   });
@@ -343,6 +344,7 @@ export function useAudio({ api, notice, signed, onLogout, catalog, sync, identit
     if (native.value) command('close');
     nativeConflict.value = null;
     activeSnapshot = pendingSnapshot = null;
+    retryAvailable.value=false;
     const written = save();
     sync.close(visit);
     visit = null;
@@ -375,6 +377,6 @@ export function useAudio({ api, notice, signed, onLogout, catalog, sync, identit
   listen('background', () => { if (native.value) command('flush'); });
   window.addEventListener('pagehide', save);
   onUnmounted(() => { clearTimeout(timer); window.removeEventListener('pagehide', save); });
-  return { resumeQueue,restoreQueue,pause, localQueue, nativeConflict, command, element, current, quality, output, playing, time, duration, rate, mode, sleep, index, total, queue, start, queueOpen, queueSize, error,
+  return { resumeQueue,restoreQueue,pause, localQueue, nativeConflict, command, element, current, quality, output, playing, time, duration, rate, mode, sleep, index, total, queue, start, queueOpen, queueSize, error, retryAvailable,
     list, select, playAlbumFrom, step, showQueue, jump: offset => localQueue.value || activeSnapshot ? command('jump', { index: offset }) : select(filter, offset), close, seek, ready, update, paused, ended, failed, play };
 }

@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, fixed online audio queue and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     private fun exercise() {
@@ -39,6 +39,9 @@ class OfflineChecks:Instrumentation() {
         val audioSynced = CountDownLatch(1)
         val snapshotStarted = CountDownLatch(1)
         val snapshotAdvanced = CountDownLatch(1)
+        val temporaryTicketFailure=java.util.concurrent.atomic.AtomicBoolean(false)
+        val rejectedAudioTicket=java.util.concurrent.atomic.AtomicBoolean(false)
+        val recoveredAt=java.util.concurrent.CopyOnWriteArrayList<String>()
         val fileVersion=java.util.concurrent.atomic.AtomicReference("v1")
         val officeAvailable=java.util.concurrent.atomic.AtomicBoolean(true)
         val video=context.assets.open("resume.webm").use { it.readBytes() }
@@ -77,7 +80,10 @@ class OfflineChecks:Instrumentation() {
                         check(headers.any {h->h.equals("If-Range: $tag",true)})
                         strongRanges.add(attachment)
                     }
+                    val temporaryFailure=url=="/api/audio/ticket" && temporaryTicketFailure.get()
+                    val rejectTicket=url.startsWith("/api/audio/file?id=20&") && rejectedAudioTicket.compareAndSet(false,true)
                     val payload=when {
+                        temporaryFailure||rejectTicket -> byteArrayOf()
                         url=="/device.xml"->"""<root><device><friendlyName>TV</friendlyName><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/control</controlURL></service></device></root>""".toByteArray()
                         url=="/control"->"""<root><RelTime>00:12:34</RelTime></root>""".toByteArray()
                         url=="/api/session"->"""{"readerKey":"$reader","offlineOffice":${officeAvailable.get()}}""".toByteArray()
@@ -100,7 +106,8 @@ class OfflineChecks:Instrumentation() {
                         url.startsWith("/api/audio/file") -> {
                             if(url.contains("id=19"))snapshotStarted.countDown()
                             if(url.contains("id=18"))snapshotAdvanced.countDown()
-                            wave
+                            if(url.startsWith("/api/audio/file?id=20&")||url.startsWith("/api/audio/file?id=21&"))recoveredAt.add(url)
+                            wave.copyOfRange(range,wave.size)
                         }
                         url=="/api/progress?kind=book&id=1"->"""{"Revision":4,"Position":0,"ContentVersion":"${fileVersion.get()}"}""".toByteArray()
                         url.startsWith("/api/progress")->"""{"Revision":1,"Position":0,"ContentVersion":"v1"}""".toByteArray()
@@ -121,11 +128,12 @@ class OfflineChecks:Instrumentation() {
                     }
                     val total=when {
                         url=="/api/book/9/file" -> video.size
+                        url.startsWith("/api/audio/file") -> wave.size
                         attachment=="/api/book/10/file" -> convertedVideo.size
                         attachment=="/api/book/10/subtitle" -> 7
                         else -> bytes.size
                     }
-                    val status=if(range>0) {
+                    val status=if(temporaryFailure)"503 Service Unavailable" else if(rejectTicket)"401 Unauthorized" else if(range>0) {
                         resumed=true
                         val end=if(corruptRange.compareAndSet(true,false)){rejectedRange.set(true);total-2}else total-1
                         "206 Partial Content\r\nContent-Range: bytes $range-$end/$total"
@@ -293,7 +301,7 @@ class OfflineChecks:Instrumentation() {
             check(archive.read(backup.inputStream()){true}==0)
             check(shelf.open("local-123").bufferedReader().use {it.readText()}=="portable")
             check(shelf.entry("local-124")!!.getBoolean("media") && shelf.open("local-124").use{it.readBytes()}.contentEquals(video))
-            checkAudioReconnect(shelf, audioSynced, snapshotStarted, snapshotAdvanced)
+            checkAudioReconnect(shelf, audioSynced, snapshotStarted, snapshotAdvanced, temporaryTicketFailure, rejectedAudioTicket, recoveredAt)
             checkVideoCheckpoint(shelf)
         } finally {
             server.close();responder.join(1000);shelf.clear()
@@ -341,7 +349,10 @@ class OfflineChecks:Instrumentation() {
     }
 
     private fun checkAudioReconnect(shelf: OfflineShelf, audioSynced: CountDownLatch,
-                                    snapshotStarted: CountDownLatch, snapshotAdvanced: CountDownLatch) {
+                                    snapshotStarted: CountDownLatch, snapshotAdvanced: CountDownLatch,
+                                    temporaryFailure:java.util.concurrent.atomic.AtomicBoolean,
+                                    rejectedTicket:java.util.concurrent.atomic.AtomicBoolean,
+                                    recoveredAt:List<String>) {
         val site = shelf.site
         shelf.download(JSONObject("""{"kind":"track","id":8,"format":"wav","title":"Reconnect"}""")) { _, _ -> }
         val sites = targetContext.getSharedPreferences("sites", 0)
@@ -375,6 +386,41 @@ class OfflineChecks:Instrumentation() {
                 PlaybackService.dispatch(activity,site,JSONObject().put("action","step").put("reader",shelf.reader).put("delta",1))
             }
             check(snapshotAdvanced.await(15,TimeUnit.SECONDS)){"Snapshot did not skip the unavailable slot"}
+
+            val observer=PlaybackService.observer
+            try {
+                for(id in listOf(20L,21L)) {
+                    val interrupted=CountDownLatch(1)
+                    runOnMainSync {
+                        temporaryFailure.set(true)
+                        PlaybackService.observer={origin,raw->
+                            val state=JSONObject(raw)
+                            if(origin==site.origin && state.optJSONObject("item")?.optLong("ID")==id && state.optBoolean("retryAvailable") && state.optDouble("position")==4.0)
+                                interrupted.countDown()
+                        }
+                        val item=JSONObject().put("ID",id).put("Kind","music").put("Title","Recovery").put("Format","wav").put("Seconds",20)
+                        val record=JSONObject("""{"Revision":1,"Position":4,"ContentVersion":"v1"}""")
+                        PlaybackService.dispatch(activity,site,JSONObject().put("action","load").put("reader",shelf.reader)
+                            .put("item",item).put("filter","").put("index",0).put("total",1).put("record",record).put("quality","mp3"))
+                    }
+                    check(interrupted.await(15,TimeUnit.SECONDS)){"Playback did not preserve the interrupted position"}
+                    runOnMainSync {
+                        if(id==21L)PlaybackService.dispatch(activity,site,JSONObject().put("action","pause").put("reader",shelf.reader))
+                        temporaryFailure.set(false)
+                        PlaybackService.reconnect(site,shelf.reader)
+                    }
+                    if(id==21L){
+                        Thread.sleep(2500)
+                        check(recoveredAt.none{it.startsWith("/api/audio/file?id=21&")}){"Paused playback resumed automatically"}
+                        runOnMainSync {PlaybackService.dispatch(activity,site,JSONObject().put("action","retry").put("reader",shelf.reader))}
+                    }
+                    val resumedPath="/api/audio/file?id=$id&compat=mp3&start=4.0"
+                    val deadline=android.os.SystemClock.elapsedRealtime()+15000
+                    while(resumedPath !in recoveredAt && android.os.SystemClock.elapsedRealtime()<deadline)Thread.sleep(100)
+                    check(resumedPath in recoveredAt){"Audio did not resume at the original position: $recoveredAt"}
+                }
+                check(rejectedTicket.get()){"Audio ticket renewal was not exercised"}
+            } finally {runOnMainSync {PlaybackService.observer=observer}}
 
         } finally {
             runOnMainSync {

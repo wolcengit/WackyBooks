@@ -334,6 +334,13 @@ def exercise(browser, base, directory):
     restored=app.evaluate("sent.findLast(m=>m.type==='audio' && m.action==='load')")
     assert restored['ids']==queued['ids'] and restored['item']['ID']==queued['item']['ID']
     print('PASS Android online queue snapshot, unavailable slot and resume after page reload')
+    app.evaluate("""state=>WackyBooksHost.onmessage({data:JSON.stringify(state)})""", {
+        'type':'audioState','reader':restored['reader'],'snapshot':restored['snapshot'],'item':restored['item'],
+        'index':restored['index'],'total':restored['total'],'position':4,'duration':90,'playing':False,
+        'error':'连接中断，可以重试继续当前曲目','retryAvailable':True,'rate':1,'mode':'order'})
+    app.get_by_role('button',name='重试播放',exact=True).click()
+    assert app.evaluate("sent.some(m=>m.type==='audio' && m.action==='retry')")
+    print('PASS Android retry preserves the current track and queue')
     app.close()
 
     def progress(fmt):

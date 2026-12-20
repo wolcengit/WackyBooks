@@ -51,7 +51,7 @@ function toggleQueue() {
       <button @click="audio.command('resolve', { keep: false })">跳到最新</button>
       <button v-if="!audio.nativeConflict.value.versionChanged" @click="audio.command('resolve', { keep: true })">保留当前位置</button>
     </div>
-    <div v-if="error" class="error" role="alert">{{ error }} <a :href="'/api/audio/file?download&id='+current.ID" download>下载原文件</a></div>
+    <div v-if="error" class="error" role="alert">{{ error }} <button v-if="audio.retryAvailable.value" @click="audio.command('retry')">重试播放</button> <a :href="'/api/audio/file?download&id='+current.ID" download>下载原文件</a></div>
     <div class="now"><AudioArt :id="current.Cover && current.ID" /><div><strong>{{ current.Title }}</strong><small>{{ current.Artist }} · {{ current.Album }}</small>
       <small class="signal" role="status">{{ current.Cue ? 'CUE · ' : '' }}{{ current.Format.toUpperCase() }} · {{ output === 'direct' ? (current.Codec === 'midi' ? '合成播放' : '直放') : output ? '转为 '+output.toUpperCase() : '准备中' }}</small></div><MediaActions :item="current" compact /></div>
     <div class="transport">
