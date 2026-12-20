@@ -141,6 +141,8 @@ fi
 
 mkdir "$stage/src"
 cp -R cmd internal Dockerfile .dockerignore go.mod go.sum "$stage/src/"
+mkdir "$stage/src/tools"
+cp tools/office-preview.sh "$stage/src/tools/"
 if [[ $mode != server-only ]]; then
   cp "$stage/$name" "$stage/src/internal/webui/android/"
   code=$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" <<<"$metadata")
