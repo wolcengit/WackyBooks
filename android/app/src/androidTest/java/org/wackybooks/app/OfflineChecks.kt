@@ -27,7 +27,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"}), document archive and local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control, range relay and optional subtitle transfer, encrypted range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"}), document archive and local file association, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -368,7 +368,24 @@ class OfflineChecks:Instrumentation() {
             val encrypted=requireNotNull(shelf.file("book-1"))
             check(!encrypted.readBytes().contentEquals(bytes))
             check(shelf.open("book-1",260000).use {it.readBytes()}.contentEquals(bytes.copyOfRange(260000,bytes.size)))
-            CastRelay(InetAddress.getByName("127.0.0.1"),site,1,shelf,"mp4").use {relay->
+            val captions=VideoSubtitles.read("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nSubtitle fixture\n".byteInputStream()).srt(500)
+            check(requireNotNull(captions).decodeToString()=="1\r\n00:00:01,500 --> 00:00:03,500\r\nSubtitle fixture\r\n\r\n")
+            CastRelay(InetAddress.getByName("127.0.0.1"),site,1,shelf,"mp4",captions).use {relay->
+                val subtitle=requireNotNull(relay.subtitleURL)
+                check(relay.transportArguments().contains("&lt;sec:CaptionInfoEx") && relay.transportArguments().contains(subtitle))
+                check(!relay.transportArguments(false).contains(subtitle))
+                val head=java.net.URL(relay.url).openConnection() as java.net.HttpURLConnection
+                try {
+                    head.requestMethod="HEAD"
+                    head.setRequestProperty("GetCaptionInfo.sec","1")
+                    check(head.responseCode==200 && head.getHeaderField("CaptionInfo.sec")==subtitle)
+                } finally {head.disconnect()}
+                val text=java.net.URL(subtitle).openConnection() as java.net.HttpURLConnection
+                try {
+                    check(text.responseCode==200 && text.contentType=="application/x-subrip")
+                    check(text.inputStream.use {it.readBytes()}.contentEquals(captions))
+                } finally {text.disconnect()}
+
                 val c=java.net.URL(relay.url).openConnection() as java.net.HttpURLConnection
                 try{
                     c.setRequestProperty("Range","bytes=260000-269999")

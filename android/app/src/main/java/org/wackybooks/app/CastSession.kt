@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
 /** Only runs while the native video panel is open. */
 internal class CastSession(private val host:Activity,private val site:Site,private val id:Long,
     private val shelf:OfflineShelf?,private val format:String,private val progress:(Long,Long)->Unit,
-    private val ended:(Long)->Unit) {
+    private val ended:(Long)->Unit,private val captions:(()->ByteArray?)?=null) {
     private val worker=Executors.newSingleThreadScheduledExecutor()
     @Volatile private var closed=false
     private var device:Dlna.Device?=null
@@ -41,20 +41,31 @@ internal class CastSession(private val host:Activity,private val site:Site,priva
                 if(found.isEmpty()){toast("未找到 DLNA 设备，请检查电视投屏设置和局域网连接");stop();return@ui}
                 val names=found.map {it.label+" · "+it.address.hostAddress}
                 dialog=AlertDialog.Builder(host).setTitle("选择受信任的电视").setItems(names.toTypedArray()){_,i->
-                    dialog=AlertDialog.Builder(host).setTitle(names[i]).setMessage("将通过局域网明文传输当前视频。电视需支持该格式。请保持播放页打开，退出后停止共享。")
-                        .setPositiveButton("开始投屏"){_,_->connect(found[i])}.setNegativeButton("取消"){_,_->stop()}.setOnCancelListener{stop()}.show()
+                    val choices=AlertDialog.Builder(host).setTitle(names[i])
+                        .setMessage("将通过局域网明文传输视频。电视需支持该格式。请保持播放页打开，退出后停止共享。")
+                        .setPositiveButton("仅投送视频"){_,_->connect(found[i],false)}
+                        .setNegativeButton("取消"){_,_->stop()}.setOnCancelListener{stop()}
+                    if(captions!=null)choices.setNeutralButton("投送视频及字幕"){_,_->connect(found[i],true)}
+                    dialog=choices.show()
                 }.setOnCancelListener{stop()}.show()
             }
         }
     }
-    private fun connect(selected:Dlna.Device){
+    private fun connect(selected:Dlna.Device,withSubtitles:Boolean){
         toast("正在连接电视…")
         worker.execute {
             try {
-                val source=CastRelay(selected.address,site,id,shelf,format);relay=source
+                val text=if(withSubtitles)runCatching {captions?.invoke()}.getOrNull() else null
+                if(withSubtitles && text==null)ui {toast("当前字幕无法投送，将继续播放视频")}
+                val source=CastRelay(selected.address,site,id,shelf,format,text);relay=source
                 if(closed){source.close();return@execute}
                 device=selected
-                action("SetAVTransportURI","<CurrentURI>"+source.url+"</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>")
+                try {action("SetAVTransportURI",source.transportArguments())}
+                catch(e:Exception) {
+                    if(text==null || closed)throw e
+                    action("SetAVTransportURI",source.transportArguments(false))
+                    ui {toast("电视未接受字幕信息，将继续播放视频")}
+                }
                 if(closed)return@execute
                 action("Play","<Speed>1</Speed>")
                 if(position>0)runCatching {seek(position)}.onFailure {ui {toast("电视不支持跳转，将从头播放")}}

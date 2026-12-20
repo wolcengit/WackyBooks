@@ -70,13 +70,15 @@ class VideoPanel(private val host:Activity, private val site:Site, private val i
         presentation?.dismiss();player.pause();announce()
         val format=shelf?.entry("book-$id")?.optString("format") ?: input.optString("format","mp4")
         val start=positionMs
+        val captions=timeline?.takeIf {externalSubtitle}
+        val delay=subtitleDelay
         val session=CastSession(host,site,id,shelf,format,{ms,total->
             val duration=if(total>0)total else durationMs
             if(duration>0)report(JSONObject().put("type","videoState").put("id",id).put("position",ms/1000).put("progress",(ms*100/duration).coerceIn(0,99)))
         },{last->
             remote=null
             if(!released && last!=start){opened=false;jump(last);player.pause()}
-        })
+        },captions?.let {text->{text.srt(delay)}})
         remote=session;session.search(start)
     }
     private fun cast(){

@@ -82,11 +82,23 @@ internal object Dlna {
 }
 
 /** A selected renderer receives only one short-lived, peer-bound media URL. */
-internal class CastRelay(private val peer:InetAddress,private val site:Site,private val id:Long,private val shelf:OfflineShelf?,format:String):Closeable {
+internal class CastRelay(private val peer:InetAddress,private val site:Site,private val id:Long,
+                         private val shelf:OfflineShelf?,format:String,private val captions:ByteArray?=null):Closeable {
     private val local=DatagramSocket().use{it.connect(peer,1900);it.localAddress}
     private val server=ServerSocket(0,4,local)
     private val path="/"+UUID.randomUUID()+"."+format.takeIf{it.matches(Regex("[a-z0-9]{2,6}"))}.orEmpty()
-    val url="http://"+local.hostAddress+":"+server.localPort+path
+    private val address="http://"+local.hostAddress+":"+server.localPort
+    val url=address+path
+    private val subtitlePath=captions?.let {"$path.srt"}
+    val subtitleURL=subtitlePath?.let {address+it}
+    private val videoType=LocalFormats.mime(format) ?: URLConnection.guessContentTypeFromName(path) ?: "video/mp4"
+    fun transportArguments(withSubtitles:Boolean=true):String {
+        val meta=subtitleURL?.takeIf {withSubtitles}?.let {track->
+            """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:sec="http://www.sec.co.kr/"><item id="0" parentID="-1" restricted="1"><dc:title>WackyBooks</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:$videoType:*">$url</res><sec:CaptionInfoEx sec:type="srt">$track</sec:CaptionInfoEx></item></DIDL-Lite>"""
+        }.orEmpty()
+        return "<CurrentURI>"+android.text.TextUtils.htmlEncode(url)+"</CurrentURI><CurrentURIMetaData>"+
+            android.text.TextUtils.htmlEncode(meta)+"</CurrentURIMetaData>"
+    }
     private val cookie=if(shelf==null)site.cookie() else null
     private val clients=ConcurrentHashMap.newKeySet<Socket>()
     private val pool=Executors.newFixedThreadPool(5)
@@ -108,7 +120,11 @@ internal class CastRelay(private val peer:InetAddress,private val site:Site,priv
         }
         if(!header.endsWith("\r\n\r\n"))return
         val lines=header.lines();val request=lines.first().split(' ')
-        if(request.size!=3||request[1]!=path||request[0] !in listOf("HEAD","GET"))return
+        if(request.size!=3 || request[0] !in listOf("HEAD","GET"))return
+        val isSubtitle=request[1]==subtitlePath
+        if(request[1]!=path && !isSubtitle)return
+        val captionRequested=!isSubtitle && lines.any {it.substringBefore(':').equals("GetCaptionInfo.sec",true) &&
+            it.substringAfter(':').trim()=="1"}
         val range=lines.firstOrNull{it.startsWith("range:",true)}?.substringAfter(':')?.trim()
         if(range!=null && !range.matches(Regex("bytes=[0-9]{1,18}-[0-9]{0,18}")))return
         val head=request[0]=="HEAD";val out=socket.getOutputStream()
@@ -119,17 +135,27 @@ internal class CastRelay(private val peer:InetAddress,private val site:Site,priv
                 append("transferMode.dlna.org: Streaming\r\nCache-Control: no-store\r\n")
                 if(size>=0)append("Content-Length: $size\r\n")
                 if(contentRange!=null)append("Content-Range: $contentRange\r\n")
+                if(captionRequested && subtitleURL!=null)append("CaptionInfo.sec: $subtitleURL\r\n")
                 append("\r\n")
             }
             out.write(headers.toByteArray());out.flush()
         }
-        if(shelf!=null){
+        if(isSubtitle){
+            val bytes=requireNotNull(captions)
+            val total=bytes.size.toLong()
+            val start=range?.substringAfter('=')?.substringBefore('-')?.toLong() ?:0
+            val end=minOf(range?.substringAfter('-')?.toLongOrNull() ?: total-1,total-1)
+            require(start in 0..end)
+            val size=end-start+1
+            reply("application/x-subrip",size,if(range==null)null else "bytes $start-$end/$total")
+            if(!head)out.write(bytes,start.toInt(),size.toInt())
+        }else if(shelf!=null){
             val key="book-$id";val total=shelf.size(key)
             val start=range?.substringAfter('=')?.substringBefore('-')?.toLong()?:0L
             val end=minOf(range?.substringAfter('-')?.toLongOrNull()?:total-1,total-1)
             require(start in 0..end)
             val size=end-start+1
-            reply(URLConnection.guessContentTypeFromName(path)?:"video/mp4",size,if(range==null)null else "bytes $start-$end/$total")
+            reply(videoType,size,if(range==null)null else "bytes $start-$end/$total")
             if(!head)shelf.open(key,start).use {src->
                 var left=size;val buf=ByteArray(65536)
                 while(left>0 && !server.isClosed){val n=src.read(buf,0,minOf(left,buf.size.toLong()).toInt());if(n<0)break;out.write(buf,0,n);left-=n}
