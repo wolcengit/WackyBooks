@@ -18,6 +18,7 @@ import kotlin.concurrent.thread
 /** Self-contained instrumentation smoke test. No real server or account required. */
 class OfflineChecks:Instrumentation() {
     @Volatile private var webRuntime:WebRuntime?=null
+    private var movedVolumes=false
     override fun newActivity(cl:ClassLoader,className:String,intent:Intent):Activity =
         super.newActivity(cl,className,intent).also { activity ->
             if(activity is MainActivity)webRuntime?.let {runtime->activity.detectWebRuntime={runtime}}
@@ -26,7 +27,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads and attachments, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads and attachments, tamper rejection, offline files, storage selection (${if(movedVolumes)"tested migration between volumes" else "one mounted volume"}), document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -346,6 +347,22 @@ class OfflineChecks:Instrumentation() {
             if(roots.length()>1)shelf.selectVolume(roots.getJSONObject(1).getString("id"))
             shelf.encrypted=true
             shelf.download(item){_,_->}
+            val starting=requireNotNull(shelf.file("book-1"))
+            val savedCopy=shelf.entry("book-1")!!.getLong("saved")
+            check(shelf.relocate("book-1","unmounted",savedCopy){true}=="unavailable")
+            if(roots.length()>1) {
+                val external=roots.getJSONObject(1).getString("id")
+                check(shelf.relocate("book-1","internal",savedCopy-1){true}=="busy")
+                var activeChecks=0
+                check(runCatching {shelf.relocate("book-1","internal",savedCopy){++activeChecks<3}}.isFailure)
+                check(shelf.file("book-1")==starting && starting.isFile)
+                check(shelf.relocate("book-1","internal",savedCopy){true}=="moved")
+                check(shelf.file("book-1")!=starting && !starting.exists())
+                check(shelf.verify("book-1")=="ok")
+                check(shelf.relocate("book-1",external,savedCopy){true}=="moved")
+                check(shelf.file("book-1")==starting && shelf.verify("book-1")=="ok")
+                movedVolumes=true
+            }
             val encrypted=requireNotNull(shelf.file("book-1"))
             check(!encrypted.readBytes().contentEquals(bytes))
             check(shelf.open("book-1",260000).use {it.readBytes()}.contentEquals(bytes.copyOfRange(260000,bytes.size)))

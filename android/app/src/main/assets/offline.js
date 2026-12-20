@@ -19,7 +19,7 @@ const change=(e,patch)=>write(storeKey(e),{...prefs(e),...patch});
 const dialog=$('dialog');
 dialog.addEventListener('close',()=>queueMicrotask(syncNow));
 function panel(label,...children){
-  delete dialog.dataset.integrity;
+  delete dialog.dataset.integrity;delete dialog.dataset.storageMove;
   const heading=Object.assign(node('h2',label),{id:'offline-dialog-title'});
   dialog.replaceChildren(heading,...children,button('关闭',()=>dialog.close()));
   if(!dialog.open)dialog.showModal();
@@ -336,6 +336,25 @@ function integrityPanel(items,results){
   }
   panel('完整性检查结果',rows,...(repair.length?[button('重新下载 '+repair.length+' 项',()=>repairFiles(repair),'primary')]:[]));
 }
+let storageMove;
+function moveFiles(items,volumes){
+  if(storageMove || !items.length || volumes.length<2)return;
+  const destination=node('select');
+  destination.setAttribute('aria-label','目标存储卷');
+  destination.replaceChildren(...volumes.map(v=>new Option(v.label+' · 可用 '+size(v.free),v.id)));
+  destination.value=volumes.find(v=>items.some(e=>e.volume!==v.id))?.id||volumes[0].id;
+  panel('迁移所选文件',node('p','迁移主文件会先校验新副本，原有进度和附件保留。请在当前页面等待操作完成。'),destination,
+    button('开始迁移',()=>{
+      const changed=items.filter(e=>e.volume!==destination.value);
+      if(!changed.length){alert('所选文件已在目标存储卷。');return;}
+      const request=uuid();
+      storageMove={request,items:changed};
+      panel('迁移所选文件',node('p','正在迁移 '+changed.length+' 项…'));
+      dialog.dataset.storageMove=request;
+      drawShelf?.();
+      send('moveStorage',{request,destination:destination.value,entries:changed.map(e=>({key:e.key,saved:e.saved}))});
+    },'primary'));
+}
 let cleaning=false, storageReport='';
 function cleanStorage(entries){
   if(!entries.length||cleaning)return;
@@ -431,6 +450,12 @@ function render(result) {
       const sealable=chosen.filter(e=>!(e.vault&&e.attachmentVault)&&!e.integrity).slice(0,500);
       const seal=button('加密 '+sealable.length+' 项文件',()=>maintainFiles(sealable,true));
       seal.disabled=!sealable.length||!!integrityCheck;
+      if(result.volumes?.length>1){
+        const movable=chosen.filter(e=>e.kind!=='local'&&!e.integrity).slice(0,500);
+        const move=button('迁移 '+movable.length+' 项',()=>moveFiles(movable,result.volumes));
+        move.disabled=!movable.length||!!storageMove;
+        operations.append(move);
+      }
       operations.append(button('移除 '+chosen.filter(e=>e.kind!=='local').length,()=>batch(chosen.filter(e=>e.kind!=='local').map(e=>e.key),true)),button('重新下载',()=>batch(chosen.filter(e=>e.kind!=='local').map(e=>e.key),false)),verify,seal);
     }
     grid.className=list?'grid list':'grid';grid.replaceChildren();
@@ -622,6 +647,18 @@ host.onmessage=({data})=>{
     }
     for(const e of items)integrityReports.set(integrityVersion(e),result.results[e.key]||'failed');
     if(!opened){drawShelf?.();if(dialog.open&&dialog.dataset.integrity===result.request)integrityPanel(items,result.results);}
+    return;
+  }
+  if(result.action==='storageMoved'){
+    if(result.request!==storageMove?.request)return;
+    const {items}=storageMove;storageMove=null;
+    const labels={moved:'迁移完成',duplicate:'已切换存储卷，原卷副本删除失败',same:'已在目标卷',busy:'文件正在使用或已更新',unavailable:'存储卷不可用',missing:'主文件缺失',space:'目标卷空间不足',busyOrFailed:'迁移未完成，原副本保留'};
+    const rows=node('ul');
+    for(const e of items)rows.append(node('li',e.title+' · '+(labels[result.results[e.key]]||labels.busyOrFailed)));
+    if(!opened){
+      if(dialog.open&&dialog.dataset.storageMove===result.request)panel('迁移结果',rows);
+      send('list',{afterClean:true});
+    }
     return;
   }
   if(result.action==='storageCleaned'){

@@ -630,6 +630,29 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     print('PASS batch encryption confirmation, unavailable copy exclusion, failure and successful refresh')
 
     page.evaluate("""()=>{
+      cleanFixture.volumes[0].id='internal';
+      cleanFixture.volumes.push({id:'primary',label:'共享存储的应用目录',used:0,free:20*1048576});
+      cleanFixture.items.forEach(e=>{e.volume='internal'});
+      OfflineHost.onmessage({data:JSON.stringify({...cleanFixture,afterClean:true})});
+    }""")
+    page.get_by_role('button',name='管理',exact=True).click()
+    page.locator('article').filter(has_text='Legacy near-end PDF').get_by_role('checkbox').check()
+    page.locator('article').filter(has_text='Private import').get_by_role('checkbox').check()
+    page.get_by_role('button',name='迁移 1 项',exact=True).click()
+    assert page.get_by_label('目标存储卷').input_value()=='primary'
+    page.get_by_role('button',name='开始迁移',exact=True).click()
+    move=page.evaluate("sent.findLast(m=>m.action==='moveStorage')")
+    assert move['destination']=='primary' and move['entries']==[dict(key='book-106',saved=1)],move
+    page.evaluate("""request=>{
+      OfflineHost.onmessage({data:JSON.stringify({action:'storageMoved',request:'stale',results:{'book-106':'moved'}})});
+      OfflineHost.onmessage({data:JSON.stringify({action:'storageMoved',request,results:{'book-106':'space'}})});
+    }""",move['request'])
+    page.get_by_text('Legacy near-end PDF · 目标卷空间不足',exact=True).wait_for()
+    page.get_by_role('button',name='关闭',exact=True).click()
+    assert not errors,errors
+    print('PASS storage migration destination, imported item exclusion, and failure feedback')
+
+    page.evaluate("""()=>{
       const e={...items[0],kind:'local',key:'local-200',id:200,title:'Highlight sample',record:{Position:0,ContentVersion:'local-200'}};
       cleanFixture.items.push(e);
       // Serve the same Markdown fixture at the local import URL.

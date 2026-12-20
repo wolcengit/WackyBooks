@@ -29,7 +29,7 @@ class MainActivity : Activity() {
     private val pendingAudio by lazy { getSharedPreferences("pending-audio", MODE_PRIVATE) }
     private val worker = Executors.newCachedThreadPool()
     private lateinit var root: FrameLayout
-    private var web: WebView? = null
+    @Volatile private var web: WebView? = null
     internal var detectWebRuntime:()->WebRuntime={WebRuntime.detect()}
     private lateinit var runtime:WebRuntime
     private var site: Site? = null
@@ -928,6 +928,33 @@ class MainActivity : Activity() {
                             results.put(name,status)
                         }
                         runOnUiThread {if(active())post("maintained",JSONObject().put("results",results).put("request",request))}
+                    }
+                }
+                "moveStorage" -> {
+                    val entries=d.optJSONArray("entries") ?:return@addWebMessageListener
+                    val destination=d.optString("destination")
+                    val request=d.optString("request")
+                    if(entries.length()>500 || request.length !in 8..80)return@addWebMessageListener
+                    fun active()=view===web && prefs.getString("reader",null)==key && prefs.getString("origin",null)==target.origin
+                    shelfWorker.execute {
+                        val results=JSONObject()
+                        for(i in 0 until entries.length()) {
+                            if(!active())break
+                            val entry=entries.optJSONObject(i) ?:continue
+                            val name=entry.optString("key")
+                            if(!name.matches(Regex("(book|track)-[1-9][0-9]*")))continue
+                            fun movable():Boolean {
+                                val track=name.takeIf {it.startsWith("track-")}?.substringAfter('-')?.toLongOrNull()
+                                return active() && DownloadService.task(this,shelf,name)==null &&
+                                    (track==null || !PlaybackService.ownsPending(target,key,track))
+                            }
+                            val status=runCatching {
+                                if(!movable())"busy"
+                                else DownloadService.exclusive(shelf,name){shelf.relocate(name,destination,entry.optLong("saved"),::movable)}
+                            }.getOrDefault("busyOrFailed")
+                            results.put(name,status)
+                        }
+                        runOnUiThread {if(active())post("storageMoved",JSONObject().put("request",request).put("results",results))}
                     }
                 }
                 "cleanStorage" -> {

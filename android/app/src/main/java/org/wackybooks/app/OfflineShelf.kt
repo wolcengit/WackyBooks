@@ -68,7 +68,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         for(i in 0 until items.length()) {
             val item=items.getJSONObject(i)
             val bytes=byKey[item.getString("key")] ?:0L
-            item.put("storageBytes",bytes)
+            item.put("storageBytes",bytes).put("volume",settings.getString(scope+item.getString("key"),"internal"))
             identified+=bytes
         }
         return JSONObject().put("used",total).put("free",remaining()).put("volumes",mounted)
@@ -228,6 +228,54 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         checkpoint()
         return if(actual==null || hashes==null && (attached.isNotEmpty() || meta.optString("format")=="chm"))"legacy" else "ok"
     }
+    // Relocate the stored bytes, including any ciphertext, without changing
+    // account, version, metadata or attachments. The old slot remains readable
+    // until the new file has been written, checked and selected.
+    fun relocate(key:String,target:String,saved:Long,active:()->Boolean):String {
+        if(!valid(key) || key.startsWith("local-"))return "unsupported"
+        if(target !in volumes || !mounted(key))return "unavailable"
+        val oldVolume=settings.getString(scope+key,"internal")
+        if(oldVolume==target)return "same"
+        val meta=entry(key) ?:return "missing"
+        if(meta.optLong("saved")!=saved || !active())return "busy"
+        val old=requireNotNull(file(key))
+        val modified=old.lastModified()
+        val bytes=old.length()
+        val destRoot=volumes.getValue(target)
+        check(destRoot.isDirectory || destRoot.mkdirs())
+        destRoot.listFiles().orEmpty().filter {it.name.startsWith("$key.move-")}.forEach {it.delete()}
+        if(destRoot.usableSpace<bytes+32L*1024*1024)return "space"
+        val staged=File.createTempFile("$key.move-",".part",destRoot)
+        val hash=MessageDigest.getInstance("SHA-256")
+        try {
+            fun checkpoint(){check(active() && !Thread.currentThread().isInterrupted)}
+            old.inputStream().use {input->staged.outputStream().use {output->
+                val buffer=ByteArray(256*1024)
+                while(true){
+                    checkpoint()
+                    val n=input.read(buffer)
+                    if(n<0)break
+                    output.write(buffer,0,n)
+                    hash.update(buffer,0,n)
+                }
+                output.fd.sync()
+            }}
+            val expected=hash.digest().joinToString(""){"%02x".format(it)}
+            check(staged.length()==bytes && digest(staged.inputStream(),::checkpoint)==expected)
+            synchronized(DownloadService.lock) {
+                checkpoint()
+                check(file(key)==old && old.length()==bytes && old.lastModified()==modified && entry(key)?.optLong("saved")==saved)
+                val moved=File(destRoot,old.name)
+                check(staged.renameTo(moved))
+                if(!settings.edit().putString(scope+key,target).commit()){
+                    settings.edit().putString(scope+key,oldVolume).apply()
+                    moved.delete()
+                    error("无法保存存储卷配置")
+                }
+                return if(old.delete())"moved" else "duplicate"
+            }
+        } finally {staged.delete()}
+    }
     // Keep the active file and its metadata intact until the replacement is complete.
     fun encryptExisting(key:String,active:()->Boolean) {
         val meta=requireNotNull(entry(key))
@@ -300,7 +348,10 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     fun remove(key:String):Unit=synchronized(DownloadService.lock) {
         if (!valid(key)) return
         metadata(key).delete()
-        File(location(key),"$key.data").delete();File(location(key),"$key.alt").delete()
+        for(root in volumes.values) {
+            File(root,"$key.data").delete();File(root,"$key.alt").delete()
+            root.listFiles().orEmpty().filter {it.name.startsWith("$key.move-")}.forEach {it.delete()}
+        }
         clearPlainAttachments(key)
         pruneAttachmentVaults(key,null)
         discardPartial(key)
