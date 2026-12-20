@@ -199,7 +199,7 @@ export async function openProse(container, response, format, position, signal, o
       const pages = Math.max(1, begin.numberOfPagesInSpineItem);
       const count = manifest.spineItems.length;
       onPosition(isEpub ? chapter : page, isEpub ? count : pages,
-        Math.round(100 * (chapter + (page + 1) / pages) / count), begin.cfi);
+        Math.round(100 * (chapter + (page + 1) / pages) / count), begin.cfi,chapter===count-1 && page===pages-1);
       if(prefetchEnabled)prefetch(chapter);
     });
     navigation = reader.navigation.readingPosition$.subscribe(value => {

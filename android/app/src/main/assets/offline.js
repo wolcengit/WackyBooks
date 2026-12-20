@@ -295,6 +295,16 @@ function finished(e,p) {
   if(e.offsets)return p.Position===e.offsets.length-2 && p.Locator?.Ratio===1;
   return p.Locator?.Ratio==null || p.Locator.Ratio===1;
 }
+function canClean(e,p) {
+  if(p.Changed || p.ContentVersion!==e.record.ContentVersion || !finished(e,p))return false;
+  if(e.kind==='track' || e.image || e.offsets)return true;
+  if(e.format==='md' && p.Locator?.Ratio===1)return true;
+  // Older clients rounded a location near the end to 100%. Use a locally
+  // confirmed end position for formats without an unambiguous end locator.
+  const proof=prefs(e).completedEnd;
+  return !!proof && proof.version===p.ContentVersion && proof.position===p.Position &&
+    (proof.cfi||null)===(p.Locator?.CFI||null);
+}
 const integrityLabels={ok:'校验通过',legacy:'旧副本缺少完整摘要',damaged:'文件或附件已损坏',missing:'主文件缺失',unavailable:'存储卷不可用',failed:'暂时无法校验'};
 let integrityCheck=null;
 const integrityReports=new Map();
@@ -366,7 +376,7 @@ function render(result) {
   const usage=e=>e.storageBytes??e.bytes??0;
   const candidates=entries.filter(e=>!e.integrity&&!e.outdated&&e.kind!=='local'&&!read(migrationKey(e))&&!waiting.has(e.key)&&
     !prefs(e).favorite&&!Object.values(prefs(e).lists||{}).includes(true)&&!read(progressKey(e))&&!e.pending&&
-    !read(collectionKey(e))&&!(e.kind==='track'&&playing?.item.ID===e.id)&&finished(e,position(e)))
+    !read(collectionKey(e))&&!(e.kind==='track'&&playing?.item.ID===e.id)&&canClean(e,position(e)))
     .sort((a,b)=>(prefs(a).last||a.saved)-(prefs(b).last||b.saved));
   const available=candidates.reduce((n,e)=>n+usage(e),0);
   const limit=Number(policy.cap)*1048576;
@@ -390,7 +400,7 @@ function render(result) {
     panel('存储管理',volumes,node('p',`已用 ${size(result.used)}，可清理 ${size(available)}。`),
       ...(result.otherBytes?[node('p','未归入书架项目的占用 '+size(result.otherBytes)+'，包括未完成下载和其他文件。')]:[]),
       ...(limit>0 && result.used>limit?[node('p',`超过容量目标 ${size(result.used-limit)}。${result.used-available>limit?'其余内容保留，可手动移除不再需要的项目或调高目标。':''}`)]:[]),
-      node('p','自动清理只处理可重新下载的已完成副本。收藏、待同步、未读完和本机导入件会保留。'),
+      node('p','自动清理只处理可重新下载且已确认读完或播完的副本。只记录了 100% 的旧副本可能需要重新翻到末页。收藏、待同步和本机导入件会保留。'),
       capLabel,node('p','完成后按最近打开时间保留'),days,clear,button('保存',()=>{
         if(!cap.reportValidity()||!reader)return;
         policy.cap=Number(cap.value);write(policyKey,policy);dialog.close();send('list');
@@ -756,10 +766,12 @@ async function show(e,override) {
   }
   main.addEventListener('wb:locatorFallback',reportLocatorFallback,{signal:wake.signal});
   let here=p,zoom=read('wackybooks-reader-zoom',100);
-  function save(Position,Progress,Locator){
+  function save(Position,Progress,Locator,completed){
     if(session!==generation)return;
     here={Position,Progress,Locator,ID:id,ReaderKey:reader,Device:'Android 离线',BaseRevision:p.BaseRevision??p.Revision,ContentVersion:p.ContentVersion,MutationID:uuid()};
     write(progressKey(e),{kind:'book',id,title:e.title,data:here});
+    if(completed)change(e,{completedEnd:{version:p.ContentVersion,position:Position,cfi:Locator?.CFI}});
+    else if(completed===false && prefs(e).completedEnd)change(e,{completedEnd:null});
     refreshHighlights();
   }
   const Visit=uuid();let last=performance.now(),ElapsedMS=0;
@@ -985,7 +997,7 @@ async function show(e,override) {
       };
       el.native=s=>{
         native=!s.closed;
-        if(Number.isFinite(s.position))save(s.position,s.progress);
+        if(Number.isFinite(s.position))save(s.position,s.progress,undefined,s.progress===100);
         if(s.closed)restore(here.Progress===100?0:here.Position||0);
         if(s.offlineFailure)fallback('原生播放器打不开当前副本。可以尝试页面播放或下载兼容副本。');
       };
@@ -1002,7 +1014,7 @@ async function show(e,override) {
         const position=Math.floor(at),progress=el.ended?100:Number.isFinite(el.duration)&&el.duration>0?Math.min(99,Math.floor(100*at/el.duration)):null;
         stamp=Date.now();
         if(lastPoint?.[0]===position&&lastPoint[1]===progress)return;
-        save(position,progress);lastPoint=[position,progress];
+        save(position,progress,undefined,el.ended);lastPoint=[position,progress];
       };
       el.onpause=el.onended=el.onseeking=el.onseeked=el.flush;
       el.ontimeupdate=()=>{if(Date.now()-stamp>5000)el.flush();};
@@ -1016,7 +1028,10 @@ async function show(e,override) {
         app.initializedPromise.then(()=>app.eventBus.on('documentinit',()=>{
           restorePDFDisplay(app);
           app.page=Math.min(app.pagesCount,p.Position+1);view={turn:f=>{app.page=Math.min(app.pagesCount,Math.max(1,app.page+(f?1:-1)));}};
-          app.eventBus.on('pagechanging',({pageNumber})=>save(pageNumber-1,Math.round(100*pageNumber/app.pagesCount),{V:1}),{signal:wake.signal});
+          app.eventBus.on('pagechanging',({pageNumber})=>{
+            const complete=pageNumber===app.pagesCount;
+            save(pageNumber-1,complete?100:Math.min(99,Math.floor(100*pageNumber/app.pagesCount)),{V:1},complete);
+          },{signal:wake.signal});
           directoryControl({items:()=>pdfDirectory(app,wake.signal),page:()=>app.page-1,count:()=>app.pagesCount,
             titleAt:i=>'第 '+(i+1)+' 页',jump:i=>{app.page=i+1;},navigate:item=>{
               if(item.target)void app.pdfLinkService.goToDestination(item.target);
@@ -1042,7 +1057,7 @@ async function show(e,override) {
         lastTop=main.scrollTop;
         if(index>=0){
           const {Ratio,percent}=sectionProgress(main,i,pages);
-          save(rows?i*50:i,percent,{...scrollLocator(main,article,Ratio,e.encoding),Anchor});
+          save(rows?i*50:i,percent,{...scrollLocator(main,article,Ratio,e.encoding),Anchor},i===pages-1 && Ratio===1);
         }
         index=i;footer.querySelector('span').textContent=(i+1)+' / '+pages;
       };
@@ -1060,7 +1075,7 @@ async function show(e,override) {
           if(main.scrollTop===lastTop)return;
           lastTop=main.scrollTop;
           const {Ratio,percent}=sectionProgress(main,index,pages);
-          save(rows?index*50:index,percent,scrollLocator(main,article,Ratio,e.encoding));
+          save(rows?index*50:index,percent,scrollLocator(main,article,Ratio,e.encoding),index===pages-1 && Ratio===1);
         },{signal:wake.signal});
       }
       return;
@@ -1099,10 +1114,10 @@ async function show(e,override) {
     }
     let moved=false,currentIndex=p.Position,count=0;
     for(const type of ['pointerdown','touchstart','keydown'])main.addEventListener(type,()=>{moved=true;},{signal:wake.signal,passive:true});
-    const update=(i,n,percent,cfi)=>{if(session!==generation)return;currentIndex=i;count=n;footer.querySelector('span').textContent=(i+1)+' / '+n;if(moved)save(i,percent,{V:1,CFI:cfi,Encoding:e.encoding});};
+    const update=(i,n,percent,cfi,complete)=>{if(session!==generation)return;currentIndex=i;count=n;footer.querySelector('span').textContent=(i+1)+' / '+n;if(moved)save(i,complete?100:Math.min(99,percent),{V:1,CFI:cfi,Encoding:e.encoding},complete);};
     const fail=()=>{if(session===generation)main.append(node('p','无法加载章节'));};
     const reader=['txt','epub'].includes(format)?await (await import('/prose-reader.js')).openProse(main,response,format,p.Position,wake.signal,update,fail,scale,p.Locator?.CFI):
-      await (await import('/vendor/readers/foliate.js')).openFoliate(main,response,p.Position,(i,n,f,cfi)=>update(i,n,Math.round(f*100),cfi),fail,wake.signal,format,scale,p.Locator?.CFI);
+      await (await import('/vendor/readers/foliate.js')).openFoliate(main,response,p.Position,(i,n,f,cfi)=>update(i,n,Math.round(f*100),cfi,i===n-1 && f>=1),fail,wake.signal,format,scale,p.Locator?.CFI);
     if(session!==generation){reader.destroy();return;}
     directoryControl({items:reader.outline,page:()=>currentIndex,count:()=>count,
       titleAt:i=>format==='txt'?'第 '+(i+1)+' 页':reader.titles?.[i]||'第 '+(i+1)+' 项',

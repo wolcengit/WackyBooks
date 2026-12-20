@@ -116,6 +116,12 @@ def offline_pdf_handoff(browser, base, directory, book_id, reader, current, send
         page.get_by_role('button',name='WackyBooks Page 4',exact=True).click()
         frame.wait_for_function("() => PDFViewerApplication.page===4")
         print('PASS offline PDF outline highlights current page and follows bookmarks')
+        key=f'wackybooks:shelf:{reader}:book-{book_id}'
+        frame.evaluate("PDFViewerApplication.page=PDFViewerApplication.pagesCount")
+        page.wait_for_function("key=>JSON.parse(localStorage.getItem(key))?.completedEnd?.position===11",arg=key)
+        frame.evaluate("PDFViewerApplication.page=11")
+        page.wait_for_function("key=>JSON.parse(localStorage.getItem(key))?.completedEnd===null",arg=key)
+        print('PASS last PDF page records completion and navigating back clears it')
 
     finally:
         page.close()

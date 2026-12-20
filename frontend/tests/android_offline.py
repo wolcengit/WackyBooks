@@ -524,8 +524,17 @@ with sync_playwright() as p, p.chromium.launch() as browser:
         {...base,key:'book-100',id:100,title:'Reclaimable',record,storageBytes:2*mb},
         {...base,key:'book-101',id:101,title:'Favorite',record,favorite:true,storageBytes:4*mb},
         {...base,key:'book-102',id:102,title:'Unfinished',record:{...record,Progress:50},storageBytes:mb},
-        {...base,kind:'local',key:'local-103',id:103,title:'Import',record,storageBytes:mb}
+        {...base,kind:'local',key:'local-103',id:103,title:'Import',record,storageBytes:mb},
+        {...base,key:'book-106',id:106,title:'Legacy near-end PDF',record},
+        {...base,key:'book-107',id:107,title:'Legacy last TXT chunk',format:'txt',offsets:[0,20,40],
+          record:{...record,Position:1,Locator:{Ratio:0}}},
+        {...base,key:'book-108',id:108,title:'Legacy rounded EPUB',format:'epub',record},
+        {...base,key:'book-109',id:109,title:'Seeked video',format:'webm',media:true,record},
+        {...base,key:'book-110',id:110,title:'Outdated PDF',record:{...record,ContentVersion:'v2'}},
+        {...base,key:'track-111',id:111,title:'Near-end track',kind:'track',format:'mp3',record:{...record,Duration:60,Position:59}}
       ];
+      for(const e of copies.filter(e=>['book-100','book-101','local-103','book-110'].includes(e.key)))
+        localStorage.setItem('wackybooks:shelf:'+e.reader+':'+e.key,JSON.stringify({completedEnd:{version:'v1',position:2}}));
       const storage={items:copies,reader:base.reader,used:9*mb,free:10*mb,otherBytes:mb,
         volumes:[{label:'内部存储',used:9*mb,free:10*mb}]};
       window.cleanFixture=storage;
@@ -551,7 +560,7 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     assert page.get_by_text('超过容量目标 4.0 MB。其余内容保留',exact=False).is_visible()
     assert page.get_by_role('button',name='清理 0 个已完成副本').is_disabled()
     assert not errors,errors
-    print('PASS storage breakdown, selective cleanup, and remaining overage')
+    print('PASS storage breakdown, selective cleanup, last-chunk protection, and remaining overage')
     page.get_by_role('button',name='关闭',exact=True).click()
     page.evaluate("""()=>{
       cleanFixture.items.push({...cleanFixture.items[0],key:'book-105',id:105,title:'Missing copy',integrity:'missing'});
