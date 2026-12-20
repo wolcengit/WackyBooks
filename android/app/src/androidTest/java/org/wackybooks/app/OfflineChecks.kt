@@ -26,7 +26,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads and attachments, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads and attachments, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, scheduled album subscriptions, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -54,6 +54,9 @@ class OfflineChecks:Instrumentation() {
         val recoveredAt=java.util.concurrent.CopyOnWriteArrayList<String>()
         val fileVersion=java.util.concurrent.atomic.AtomicReference("v1")
         val officeAvailable=java.util.concurrent.atomic.AtomicBoolean(true)
+        val albumAuthorized=java.util.concurrent.atomic.AtomicBoolean(false)
+        val albumTracks=java.util.concurrent.atomic.AtomicInteger(1)
+        val albumRequests=java.util.concurrent.atomic.AtomicInteger(0)
         val video=context.assets.open("resume.webm").use { it.readBytes() }
         val convertedVideo=ByteArray(200000){video[it%video.size]}
         val samples = ByteArray(20 * 8000 * 2)
@@ -105,7 +108,7 @@ class OfflineChecks:Instrumentation() {
                             };
                             WackyBooksHost.postMessage(JSON.stringify({type:'ready'}));
                         </script>""".toByteArray()
-                        url=="/api/session"->"""{"readerKey":"$reader","offlineOffice":${officeAvailable.get()},"authenticated":false,"setup":false,"mobileOIDC":true}""".toByteArray()
+                        url=="/api/session"->"""{"readerKey":"$reader","offlineOffice":${officeAvailable.get()},"authenticated":${albumAuthorized.get()},"setup":false,"mobileOIDC":true}""".toByteArray()
                         url=="/api/oidc/redeem"-> {
                             val size=headers.first{it.startsWith("Content-Length:",true)}.substringAfter(':').trim().toInt()
                             val body=JSONObject(ByteArray(size){input.read().toByte()}.decodeToString())
@@ -124,6 +127,15 @@ class OfflineChecks:Instrumentation() {
                             check(body.getString("ReaderKey")==reader && body.getDouble("Position")>0)
                             audioSynced.countDown()
                             body.put("Revision",2).toString().toByteArray()
+                        }
+                        url.startsWith("/api/audio?kind=music&view=tracks&album=") -> {
+                            val parsed=android.net.Uri.parse(site.origin+url)
+                            check(parsed.getQueryParameter("album")=="New & old" && parsed.getQueryParameter("library")=="1")
+                            albumRequests.incrementAndGet()
+                            val items=JSONArray()
+                            val total=albumTracks.get()
+                            repeat(total){i->items.put(JSONObject().put("ID",40+i).put("Format","wav").put("Title","Song "+i))}
+                            JSONObject().put("items",items).put("total",total).toString().toByteArray()
                         }
                         url=="/api/audio?kind=music&view=tracks&ids=17,18" -> {
                             check(headers.any { h -> h.equals("Authorization: Bearer fixture-ticket", true) })
@@ -382,9 +394,65 @@ class OfflineChecks:Instrumentation() {
             checkMobileLoginRecovery(site,verifier,oidcAccepted)
             checkHTTPSBookLink()
             checkWebViewCompatibility(site,reader)
+            checkAlbumSubscriptions(shelf,albumAuthorized,albumTracks,albumRequests)
         } finally {
             server.close();responder.join(1000);shelf.clear()
             runOnMainSync { CookieManager.getInstance().setCookie(site.origin,"wacky_session=; Max-Age=0; Path=/") }
+        }
+    }
+
+    private fun checkAlbumSubscriptions(shelf:OfflineShelf,authorized:java.util.concurrent.atomic.AtomicBoolean,
+                                        tracks:java.util.concurrent.atomic.AtomicInteger,requests:java.util.concurrent.atomic.AtomicInteger) {
+        val c=targetContext
+        val prefs=c.getSharedPreferences("sites",0)
+        val previous=prefs.getString("origin",null) to prefs.getString("reader",null)
+        val scheduler=c.getSystemService(android.app.job.JobScheduler::class.java)
+        val albums=JSONArray().put(JSONObject().put("name","New & old").put("library","1"))
+        val saved=c.getSharedPreferences("album-subscriptions",0)
+        fun seen()=JSONArray(saved.getString(shelf.scope,"[]")).optJSONObject(0)?.optJSONArray("seen")?.length() ?:0
+        fun until(description:String,met:()->Boolean) {
+            val end=android.os.SystemClock.elapsedRealtime()+10000
+            while(!met() && android.os.SystemClock.elapsedRealtime()<end)Thread.sleep(50)
+            check(met()){description}
+        }
+        fun forceJob(id:Int=AlbumSubscriptions.jobId) {
+            val result=uiAutomation.executeShellCommand("cmd jobscheduler run -f ${c.packageName} $id")
+            val output=android.os.ParcelFileDescriptor.AutoCloseInputStream(result).bufferedReader().use {it.readText()}
+            check(output.contains("Running job")){output}
+        }
+        prefs.edit().putString("origin",shelf.site.origin).putString("reader",shelf.reader).commit()
+        runOnMainSync {SiteProfiles.manager(shelf.site.origin).setCookie(shelf.site.origin,"wacky_session=subscribe; Path=/")}
+        authorized.set(true)
+        try {
+            AlbumSubscriptions.configured(c,shelf,albums)
+            val job=requireNotNull(scheduler.getPendingJob(AlbumSubscriptions.jobId))
+            check(job.isPersisted && job.isPeriodic && job.intervalMillis==30*60*1000L)
+            forceJob()
+            until("First system job did not establish the baseline"){seen()==1}
+            check(DownloadService.task(c,shelf,"track-40")==null)
+            tracks.set(2)
+            forceJob()
+            until("Periodic job did not enqueue the new track"){seen()==2}
+            val task=requireNotNull(DownloadService.task(c,shelf,"track-41"))
+            check(task.optBoolean("automatic") && task.optString("format")=="wav")
+            check(DownloadService.task(c,shelf,"track-40")==null)
+            check(AlbumSubscriptions.checkAlbums(c,shelf))
+            check(DownloadService.task(c,shelf,"track-41")?.getLong("created")==task.getLong("created"))
+            authorized.set(false);tracks.set(3)
+            val previousRequests=requests.get()
+            check(!AlbumSubscriptions.checkAlbums(c,shelf))
+            check(requests.get()==previousRequests && seen()==2 && DownloadService.task(c,shelf,"track-42")==null)
+            tracks.set(2);authorized.set(true)
+            if(shelf.file("track-41")==null)forceJob(184)
+            until("New track did not reach the offline shelf"){shelf.file("track-41")!=null}
+            check(shelf.open("track-41").use { it.readNBytes(4).decodeToString() }=="RIFF")
+            AlbumSubscriptions.configured(c,shelf,JSONArray())
+            check(scheduler.getPendingJob(AlbumSubscriptions.jobId)==null)
+        } finally {
+            AlbumSubscriptions.forget(c,shelf)
+            DownloadService.control(c,shelf.site,shelf.reader,JSONObject().put("action","cancel").put("key","track-41"),background=true)
+            authorized.set(false)
+            prefs.edit().putString("origin",previous.first).putString("reader",previous.second).commit()
         }
     }
 

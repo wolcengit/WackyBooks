@@ -32,7 +32,7 @@ class DownloadService : Service() {
         }
         private val ready=setOf("queued","wifi","waiting","running")
         private fun jobs(c:Context)=c.getSharedPreferences("downloads",0)
-        private fun active(c:Context,site:Site,reader:String):Boolean {
+        internal fun active(c:Context,site:Site,reader:String):Boolean {
             val p=c.getSharedPreferences("sites",0)
             return p.getString("origin",null)==site.origin && p.getString("reader",null)==reader
         }
@@ -65,7 +65,7 @@ class DownloadService : Service() {
             }
             edit.apply()
         }
-        fun control(c:Context,site:Site,reader:String,d:JSONObject) {
+        fun control(c:Context,site:Site,reader:String,d:JSONObject,background:Boolean=false) {
             if(!active(c,site,reader)) return
             val shelf=OfflineShelf(c,site,reader)
             val action=d.optString("action")
@@ -102,11 +102,11 @@ class DownloadService : Service() {
                         "cancel" -> { edit.remove(name);shelf.discardPartial(key) }
                     }
                 }
-                edit.apply()
+                if(background)check(edit.commit()) else edit.apply()
                 if(records(c,shelf).none{it.second.optString("state") in ready}) return
             }
             schedule(c)
-            c.startForegroundService(Intent(c,DownloadService::class.java))
+            if(!background)c.startForegroundService(Intent(c,DownloadService::class.java))
         }
         fun remaining(c:Context):Boolean {
             val p=c.getSharedPreferences("sites",0)

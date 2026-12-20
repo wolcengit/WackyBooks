@@ -66,6 +66,7 @@ class MainActivity : Activity() {
     private var oidcDialog:AlertDialog?=null
     private var offline = false
     private val shelfWorker = Executors.newSingleThreadExecutor()
+    private val albumWorker = Executors.newSingleThreadExecutor()
     private var mobileOIDC = false
     private val green get() = getColor(R.color.leaf)
     private val paper get() = getColor(R.color.paper)
@@ -111,7 +112,7 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
     private fun client() {
-        val data=JSONObject().put("type","client").put("version",updater.version).put("code",updater.code).put("capabilities",3).put("offlineComic",true).put("offlineOffice",true).put("audioSnapshot",true).put("audioQueueSnapshot",true).put("audioPendingList",true).put("narration",true).put("fontPicker",true).put("annotationExport",true)
+        val data=JSONObject().put("type","client").put("version",updater.version).put("code",updater.code).put("capabilities",3).put("periodicAlbums",true).put("offlineComic",true).put("offlineOffice",true).put("audioSnapshot",true).put("audioQueueSnapshot",true).put("audioPendingList",true).put("narration",true).put("fontPicker",true).put("annotationExport",true)
             .put("webview",WebView.getCurrentWebViewPackage()?.versionName).put("android",Build.VERSION.RELEASE)
             .put("brightness",prefs.getFloat("brightness",-1f).toDouble()).put("secure",getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure)
         for(name in listOf("awake","volume","lock")) data.put(name,prefs.getBoolean(name,false))
@@ -479,6 +480,7 @@ class MainActivity : Activity() {
                         if (key.matches(Regex("[a-f0-9]{32}"))) {
                             if (prefs.getString("reader",null) != key) {prefs.edit().remove("widget").apply();LibraryWidget.refresh(this);stopDownloads();stopService(Intent(this,PlaybackService::class.java))}
                             prefs.edit().putString("reader",key).apply()
+                            post("subscriptionReady")
                             PlaybackService.online=true
                             PlaybackService.reconnect(target,key)
                             recover()
@@ -589,9 +591,25 @@ class MainActivity : Activity() {
                         val key=prefs.getString("reader",null)
                         prefs.edit().remove("reader").remove("route").remove("last-read").remove("widget").apply();LibraryWidget.refresh(this)
                         if (key!=null) {
+                            AlbumSubscriptions.forget(this,OfflineShelf(this,target,key))
                             pendingAudio.all.keys.filter { it.startsWith("${target.origin}|$key|") }
                                 .forEach { pendingAudio.edit().remove(it).apply() }
                             shelfWorker.execute { OfflineShelf(this,target,key).clear(data.optBoolean("keepLocal")) }
+                        }
+                    }
+                    "subscriptions" -> {
+                        val reader=data.optString("reader")
+                        if(reader!=prefs.getString("reader",null))return@addWebMessageListener
+                        val input=data.optJSONArray("albums") ?:return@addWebMessageListener
+                        if(input.length()>64)return@addWebMessageListener
+                        val shelf=OfflineShelf(this,target,reader)
+                        albumWorker.execute {
+                            runCatching {
+                                AlbumSubscriptions.configured(this,shelf,input)
+                                if(data.optBoolean("check"))AlbumSubscriptions.checkAlbums(this,shelf)
+                            }.onFailure {
+                                runOnUiThread {if(view===web && prefs.getString("reader",null)==reader)toast("订阅检查失败，请稍后重试")}
+                            }
                         }
                     }
                     "offline" -> offlineShelf(target)
@@ -1196,6 +1214,7 @@ class MainActivity : Activity() {
         actions.destroy()
         worker.shutdownNow()
         shelfWorker.shutdown()
+        albumWorker.shutdown()
         super.onDestroy()
     }
 }

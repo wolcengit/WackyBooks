@@ -185,7 +185,8 @@ def exercise(browser, base, directory):
     app.add_init_script("""window.sent=[];window.WackyBooksHost={postMessage(raw){
       const msg=JSON.parse(raw);sent.push(msg);
       const reply=data=>queueMicrotask(()=>this.onmessage({data:JSON.stringify(data)}));
-      if(msg.type==='ready')reply({type:'client',capabilities:3,audioQueueSnapshot:true,version:'1.2.0',code:4,brightness:-1});
+      if(msg.type==='ready')reply({type:'client',capabilities:3,audioQueueSnapshot:true,version:'1.2.0',code:4,brightness:-1,periodicAlbums:sessionStorage.periodicAlbums==='1'});
+      if(msg.type==='identity'&&sessionStorage.periodicAlbums==='1')reply({type:'subscriptionReady'});
       if(msg.type==='audioSnapshot')reply({type:'audioSnapshot',reader:msg.reader,request:msg.request,
         entries: msg.readOnly ? (window.audioEntries || []) : []});
       if(msg.type==='downloads')reply({type:'downloads',count:2,free:2048,used:100,wifi:false,
@@ -265,6 +266,18 @@ def exercise(browser, base, directory):
     with app.expect_response(lambda r:'album=Test' in r.url):app.get_by_text('检查新增曲目').click()
     assert app.evaluate("sent.filter(m=>m.action==='enqueue'&&m.items[0].automatic).map(m=>m.items.map(i=>i.id))")==[[2]]
     app.get_by_text('取消订阅',exact=True).click()
+    app.evaluate("""reader=>{
+      sessionStorage.periodicAlbums='1';
+      localStorage.setItem('wackybooks:subscriptions:'+reader,JSON.stringify({albums:[{name:'Test',library:'1',initialized:true,seen:[1]}]}));
+    }""",backup['reader'])
+    app.reload()
+    app.wait_for_function("sent.some(m=>m.type==='subscriptions'&&m.check&&m.albums[0]?.seen[0]===1)")
+    assert not app.evaluate("sent.some(m=>m.action==='enqueue'&&m.items[0].automatic)")
+    app.get_by_text('已订阅专辑',exact=False).first.click()
+    app.get_by_text('离开应用后也会定期检查',exact=False).wait_for()
+    app.get_by_text('取消订阅',exact=True).click()
+    assert app.evaluate("sent.filter(m=>m.type==='subscriptions').at(-1).albums.length===0")
+    print('PASS Android periodic subscription configuration, old-host fallback and unsubscribe')
     app.goto(base+'/#about')
     app.get_by_text('检查更新',exact=False).first.click()
     assert app.evaluate("sent.some(m=>m.type==='checkUpdate')")

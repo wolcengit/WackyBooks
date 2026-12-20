@@ -139,6 +139,7 @@ onUnmounted(() => clearInterval(timer));
           <label><input type="checkbox" :checked="subscriptions.autoFavorite.value" @change="subscriptions.favorite($event.target.checked)"> 在本机在线收藏时自动下载</label>
           <details v-if="subscriptions.albums.value.length"><summary>已订阅专辑 · {{ subscriptions.albums.value.length }}</summary>
             <button @click="subscriptions.refresh">检查新增曲目</button>
+            <p v-if="client.periodicAlbums">离开应用后也会定期检查。检查时间由 Android 调度，需要当前站点的有效登录。</p>
             <article v-for="a in subscriptions.albums.value" :key="a.library+'/'+a.name">{{ a.name }} <button @click="subscriptions.remove(a)">取消订阅</button></article>
           </details>
           <label v-if="state.encrypted!==undefined"><input type="checkbox" :checked="state.encrypted" @change="control('encrypted','',$event.target.checked)"> {{ state.attachmentEncryption ? '加密新下载和导入的文件' : '加密新下载和导入的主文件' }}</label>
