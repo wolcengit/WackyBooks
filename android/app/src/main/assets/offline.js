@@ -19,7 +19,8 @@ const dialog=$('dialog');
 dialog.addEventListener('close',()=>queueMicrotask(syncNow));
 function panel(label,...children){
   delete dialog.dataset.integrity;
-  dialog.replaceChildren(node('h2',label),...children,button('关闭',()=>dialog.close()));
+  const heading=Object.assign(node('h2',label),{id:'offline-dialog-title'});
+  dialog.replaceChildren(heading,...children,button('关闭',()=>dialog.close()));
   if(!dialog.open)dialog.showModal();
 }
 const extraKey=(e,key)=>'wackybooks:offline:'+e.reader+':'+key;
@@ -635,7 +636,8 @@ async function show(e,override) {
   window.addEventListener('pagehide',checkpoint,{signal:wake.signal});
   const timer=setInterval(flush,5000);wake.signal.onabort=()=>clearInterval(timer);
   const scale=doc=>{if(doc?.documentElement)doc.documentElement.style.fontSize=zoom+'%';};
-  const resize=d=>{zoom=Math.max(50,Math.min(200,zoom+d));write('wackybooks-reader-zoom',zoom);main.style.fontSize=zoom+'%';view?.relayout?.();};
+  const setZoom=value=>{zoom=Math.max(50,Math.min(200,value));write('wackybooks-reader-zoom',zoom);main.style.fontSize=zoom+'%';view?.relayout?.();};
+  const resize=d=>setZoom(zoom+d);
   main.style.fontSize=zoom+'%';
   if(!e.media){
     send('reading',{value:true});tools.hidden=false;
@@ -713,7 +715,13 @@ async function show(e,override) {
     const decorateSoon=()=>{clearTimeout(decorationTimer);decorationTimer=setTimeout(decorate,250);};
     main.addEventListener('load',decorateSoon,{capture:true,signal:wake.signal});dialog.addEventListener('close',decorateSoon,{signal:wake.signal});
     const observer=new MutationObserver(decorateSoon);observer.observe(main,{childList:true,subtree:true});wake.signal.addEventListener('abort',()=>observer.disconnect());
-    tools.append(button('A−',()=>resize(-10)),button('A+',()=>resize(10)),button('查找',search),button('设置',options),button('记一笔',()=>{
+    const zoomGroup=node('div','','reader-zoom');zoomGroup.setAttribute('role','group');zoomGroup.setAttribute('aria-label','阅读缩放');
+    const smaller=button('−',()=>{resize(-10);updateZoom();}),larger=button('+',()=>{resize(10);updateZoom();});
+    const reset=button('',()=>{setZoom(100);updateZoom();});
+    smaller.setAttribute('aria-label','缩小');larger.setAttribute('aria-label','放大');
+    function updateZoom(){smaller.disabled=zoom<=50;larger.disabled=zoom>=200;reset.textContent=zoom+'%';reset.setAttribute('aria-label','当前缩放 '+zoom+'%，恢复至 100%');}
+    zoomGroup.append(smaller,reset,larger);updateZoom();
+    tools.append(zoomGroup,button('查找',search),button('设置',options),button('记一笔',()=>{
       const Quote=[document,...[...main.querySelectorAll('iframe')].map(f=>f.contentDocument)].map(d=>d?.getSelection()?.toString()).find(Boolean)?.slice(0,1000)||'';
       const Note=prompt('输入笔记，留空保存书签');if(Note==null)return;
       const UID=uuid(),data={ID:id,UID,Note,Quote,Color:'gold',ReaderKey:reader,Position:here.Position,Locator:here.Locator,ContentVersion:p.ContentVersion};

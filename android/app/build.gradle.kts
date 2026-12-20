@@ -32,6 +32,7 @@ dependencies {
 // Ship only the readers needed for disconnected use. Online pages always
 // come from the selected WackyBooks server.
 val readerAssets = tasks.register<Sync>("readerAssets") {
+    from("../../frontend/src/styles") { include("appearance.css") }
     from("../../frontend/src/lib"){ include("readingTools.js") }
     from("../../internal/webui/dist") {
         include("vendor/pdfjs/**", "vendor/readers/pdf-compat.js", "vendor/readers/prose.js", "vendor/readers/foliate.js",

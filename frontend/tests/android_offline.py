@@ -46,6 +46,7 @@ def serve(route):
                                      headers={'Content-Range':f'bytes {first}-{last}/{len(content)}','Accept-Ranges':'bytes'})
             return route.fulfill(body=content,content_type='video/webm',headers={'Accept-Ranges':'bytes'})
         return route.fulfill(body=content,content_type='text/plain')
+    if path=='appearance.css':return route.fulfill(path=ROOT/'frontend/src/styles/appearance.css',content_type='text/css')
     if path=='readingTools.js':return route.fulfill(path=ROOT/'frontend/src/lib/readingTools.js',content_type='text/javascript')
     file = (BUNDLES if path.startswith('vendor/') else ASSETS) / path
     if not file.is_file():
@@ -71,6 +72,12 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     page.set_default_timeout(20000)
     page.get_by_text('md example',exact=True).click()
     page.get_by_text('Demo heading',exact=True).wait_for()
+    assert page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()")=='#246151'
+    zoom=page.get_by_role('group',name='阅读缩放')
+    zoom.get_by_role('button',name='放大',exact=True).click()
+    zoom.get_by_role('button',name='当前缩放 110%，恢复至 100%').click()
+    assert zoom.get_by_role('button',name='当前缩放 100%，恢复至 100%').is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth===innerWidth")
     page.get_by_text('设置',exact=True).click()
     page.locator('dialog select').filter(has_text='自定义').select_option('custom')
     assert page.locator('dialog input[type=color]').first.is_visible()

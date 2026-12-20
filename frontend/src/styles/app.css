@@ -1,41 +1,7 @@
 @import './shell.css';
 
-:root {
-  color-scheme: light;
-  --paper: #f8f9f6;
-  --panel: #fff;
-  --ink: #23362f;
-  --muted: #66746e;
-  --line: #dfe6df;
-  --input-line: #d7ded6;
-  --accent: #246151;
-  --accent-dark: #19483d;
-  --on-accent: #fff;
-  --active: #e3efe8;
-  --header-height: 72px;
-  --shadow: 0 8px 24px #20211f0b;
-  --shadow-floating: 0 10px 36px #193f3021;
-  --serif: Georgia, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', SimSun, serif;
-  font: 16px/1.55 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
-  background: var(--paper);
-  color: var(--ink);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-:root.dark {
-  color-scheme: dark;
-  --paper: #15201e;
-  --panel: #1d2b27;
-  --ink: #e7eee9;
-  --muted: #aabdb4;
-  --line: #34483f;
-  --input-line: #496257;
-  --accent: #8bceb0;
-  --accent-dark: #b8e5cf;
-  --on-accent: #142f25;
-  --active: #2b473d;
-  --shadow-floating: 0 10px 36px #0003;
-}
+@import './appearance.css';
+
 * { box-sizing: border-box; }
 body { margin: 0; }
 [v-cloak], [hidden] { display: none !important; }

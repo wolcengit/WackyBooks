@@ -4,22 +4,72 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob: data:; connect-src 'self' blob:; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'">
 <title>离线书架 · WackyBooks</title>
+<link rel="stylesheet" href="/appearance.css">
 <style>
-:root{--paper:#f8f9f6;--panel:white;--ink:#23362f;--accent:#246151;--line:#dfe6df;--muted:#67736d;color-scheme:light}
-.dark{--paper:#15201e;--panel:#1d2b27;--ink:#e7eee9;--accent:#8bceb0;--line:#34483f;--muted:#aac0b7;color-scheme:dark}
-*{box-sizing:border-box}body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
-header,footer,nav,.row{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;gap:8px;flex-wrap:wrap}header{flex-wrap:nowrap;border-bottom:1px solid var(--line)}
-button,select,input{font:inherit;min-height:40px;padding:6px 10px;color:var(--accent);background:var(--panel);border-radius:9px;border:1px solid var(--line);max-width:100%}button:active{background:var(--line)}button:disabled{opacity:.5}input{min-width:0;flex:1}input[type=range]{width:100%;accent-color:var(--accent)}
-strong{font-size:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}header button{flex:none}
-main{flex:1;min-height:0;overflow:auto;position:relative}main.reading{background:var(--panel)}
-iframe,video{border:0;height:100%;width:100%}video{background:#111}p,small{color:var(--muted);font-size:13px}p{margin:10px 14px}small{display:block}footer[hidden],nav[hidden]{display:none}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:14px;padding:0 14px 18px}.list{grid-template-columns:1fr;gap:8px}
-article{padding:10px;background:var(--panel);border:1px solid var(--line);border-radius:12px;min-width:0}article button{font-size:13px;border:0;padding:4px 7px}.cover{padding:0;text-align:left;width:100%;color:inherit;overflow-wrap:anywhere}.art{display:grid;place-items:center;width:100%;height:150px;font:700 23px Georgia,serif;background:var(--line);border-radius:7px;margin-bottom:8px;color:var(--accent);object-fit:contain}.list .art{width:54px;height:72px;float:left;margin:0 12px 0 0}.actions{display:flex;justify-content:space-between;border-top:1px solid var(--line);margin-top:8px}.article{padding:16px;line-height:1.85;overflow-wrap:anywhere}.article pre{white-space:pre-wrap;font:inherit}.article img,.image{max-width:100%}.image{display:block;margin:auto;max-height:100%;object-fit:contain}.article td{border:1px solid var(--line);padding:6px}.article table{border-collapse:collapse}.player{margin:auto;padding:20px;text-align:center;max-width:540px}.player .art{width:180px;height:180px;margin:auto}.player h2{overflow-wrap:anywhere}.player .row{justify-content:center;padding-inline:0}.primary{background:var(--accent);color:var(--panel)}nav{justify-content:start}nav select{flex:1}#tools{flex-wrap:nowrap;overflow:auto}#tools button{flex:none}footer{border-top:1px solid var(--line)}
-dialog{color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px;width:min(440px,94vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere}dialog::backdrop{background:#0a241c66}dialog h2{font-size:18px;margin:0 0 10px}dialog p{margin:10px 0}dialog button{margin:4px}dialog input,dialog textarea{width:100%;padding:8px;font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px}dialog section{border-top:1px solid var(--line);padding:10px 0}dialog textarea{min-height:80px}.actions{flex-wrap:wrap}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column}
+[hidden]{display:none!important}
+header,footer,nav,.row{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+header,footer{padding:.45rem clamp(.75rem,3vw,1.5rem);background:var(--panel);justify-content:space-between}
+header{flex-wrap:nowrap;border-bottom:1px solid var(--line)}
+header strong{font-family:var(--serif);font-size:1.125rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+header button{flex:none}
+nav{padding:.55rem 0}
+button,select,input{font:inherit;min-height:2.75rem;padding:.35rem .65rem;color:var(--ink);background:var(--panel);border-radius:.55rem;border:1px solid var(--line);max-width:100%}
+button:active{background:var(--active)}
+button:disabled{opacity:.5}
+button,select{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input{min-width:0;flex:1}
+input[type=range],input[type=checkbox]{accent-color:var(--accent)}
+input[type=range]{width:100%}
+input::placeholder{color:var(--muted)}
+main{flex:1;min-height:0;overflow:auto;position:relative}
+main:not(.reading){width:min(100%,88rem);padding-inline:clamp(.75rem,3vw,1.5rem);margin-inline:auto}
+main.reading{background:var(--panel)}
+iframe,video{border:0;height:100%;width:100%}
+video{background:#111}
+p,small{color:var(--muted);font-size:.83rem}
+p{margin:.6rem 0}
+small{display:block}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,145px),1fr));gap:.75rem;padding-block:.4rem 1rem}
+.list{grid-template-columns:1fr;gap:.5rem}
+article{padding:.65rem;background:var(--panel);border:1px solid var(--line);border-radius:.75rem;min-width:0}
+article button{font-size:.84rem;border:0;padding:.3rem .45rem}
+.cover{padding:0;text-align:left;width:100%;color:inherit;overflow-wrap:anywhere}
+.art{display:grid;place-items:center;width:100%;height:150px;font:700 1.3rem var(--serif);background:var(--active);border-radius:.45rem;margin-bottom:.5rem;color:var(--accent);object-fit:contain}
+.list .art{width:54px;height:72px;float:left;margin:0 .75rem 0 0}
+.actions{display:flex;justify-content:space-between;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:.5rem}
+.article{padding:clamp(1rem,4vw,2rem);margin:0 auto;border:0;border-radius:0;max-width:68rem;line-height:1.85;overflow-wrap:anywhere}
+.article pre{white-space:pre-wrap;font:inherit}
+.article img,.image{max-width:100%}
+.image{display:block;margin:auto;max-height:100%;object-fit:contain}
+.article td{border:1px solid var(--line);padding:.375rem}
+.article table{border-collapse:collapse}
+.player{margin:auto;padding:1.25rem;text-align:center;max-width:34rem}
+.player .art{width:180px;height:180px;margin:auto}
+.player h2{overflow-wrap:anywhere}
+.player .row{justify-content:center}
+.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+nav select{flex:1;min-width:0}
+#tools{flex:none;justify-content:center;padding:.35rem .6rem;border-bottom:1px solid var(--line);max-height:35dvh;overflow:auto}
+#tools select{max-width:min(16rem,100%);flex:0 1 auto}
+.reader-zoom{display:inline-flex;border:1px solid var(--line);border-radius:.55rem;background:var(--panel)}
+.reader-zoom button{border:0}
+.reader-zoom button:nth-child(2){font-variant-numeric:tabular-nums;min-width:3.75rem}
+footer{border-bottom:1px solid var(--line);justify-content:center}
+footer span{min-width:4rem;text-align:center;font-variant-numeric:tabular-nums;color:var(--muted)}
+dialog{color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:1rem;padding:1rem;width:min(32rem,94vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;box-shadow:var(--shadow-floating)}
+dialog::backdrop{background:#0a241c66}
+dialog h2{font:700 1.25rem var(--serif);margin:0 0 .6rem}
+dialog button{margin:.2rem}
+dialog input:not([type=checkbox]),dialog textarea{width:100%;padding:.5rem;font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:.55rem}
+dialog section{border-top:1px solid var(--line);padding:.6rem 0}
+dialog textarea{min-height:5rem}
 </style>
 <header><strong>离线书架</strong><button id="back">返回在线书库</button></header>
-<nav id="tools" hidden></nav>
-<main></main><dialog></dialog>
-<footer hidden><button id="prev">上一页</button><span></span><button id="next">下一页</button></footer>
+<nav id="tools" aria-label="阅读工具" hidden></nav>
+<footer aria-label="翻页" hidden><button id="prev">上一页</button><span role="status"></span><button id="next">下一页</button></footer>
+<main></main><dialog aria-labelledby="offline-dialog-title"></dialog>
 <script src="/offline.js" type="module"></script>
 </html>
