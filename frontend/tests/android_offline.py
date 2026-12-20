@@ -175,10 +175,13 @@ with sync_playwright() as p, p.chromium.launch() as browser:
             page.locator("dialog .outline [aria-current='location']").get_by_text('Intra-chapter anchor',exact=True).wait_for()
             page.get_by_role('button',name='Intra-chapter anchor',exact=True).click()
             target=chapter.get_by_text('Offline paragraph 040',exact=False)
-            target.evaluate("""el=>{const main=el.closest('main');
-              main.scrollTop+=el.getBoundingClientRect().top-main.getBoundingClientRect().top+3;}""")
             key='wackybooks:progress:'+reader+':offline-book-4'
-            page.wait_for_function("key=>JSON.parse(localStorage.getItem(key))?.data.Locator.Text?.Offset>0",arg=key)
+            page.wait_for_function("key=>JSON.parse(localStorage.getItem(key))?.data.Locator.Anchor==='paragraph-40'",arg=key)
+            before=page.evaluate("key=>JSON.parse(localStorage.getItem(key)).data.MutationID",key)
+            target.evaluate("""el=>{const main=el.closest('main');
+              main.scrollTop+=el.getBoundingClientRect().top-main.getBoundingClientRect().top+8;}""")
+            page.wait_for_function("""([key,before])=>{const data=JSON.parse(localStorage.getItem(key))?.data;
+                return data?.MutationID!==before&&data?.Locator.Text?.Offset>0;}""",arg=[key,before])
             saved=page.evaluate("key=>JSON.parse(localStorage.getItem(key)).data",key)
             page.locator('#back').click()
             page.evaluate("localStorage.setItem('wackybooks-reader-zoom','150')")
