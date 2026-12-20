@@ -26,7 +26,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads and attachments, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, WebView compatibility paths, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -148,13 +148,15 @@ class OfflineChecks:Instrumentation() {
                         }
                         url=="/api/book/11/manifest?outline=1"->"""{"titles":["A","B"],"outline":[{"title":"Part","children":[{"title":"B","index":1,"fragment":"inside"}]}]}""".toByteArray()
                         url=="/api/book/12/manifest?outline=1"->"""["A","B"]""".toByteArray()
-                        url.startsWith("/api/book/11/chapter?index=")||url.startsWith("/api/book/12/chapter?index=")->""""<p data-anchor='inside'>Chapter ${url.last()}</p>"""".toByteArray()
+                        url.startsWith("/api/book/11/chapter?index=")||url.startsWith("/api/book/12/chapter?index=")->""""<p data-anchor='inside'>Chapter ${url.last()}</p><img src='/api/book/11/resource?index=5'>"""".toByteArray()
+                        url=="/api/book/11/resource?index=5"->"chm image contents".toByteArray()
                         url=="/api/book/22/file"->video
                         url=="/api/book/22/subtitle?track=first&shiftMs=500"->"WEBVTT\n\n00:00:01.500 --> 00:00:04.500\nSelected text\n".toByteArray()
                         url=="/api/book/22/subtitle?track=second"->"WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nAlternate text\n".toByteArray()
                         url=="/api/book/15/file?office=pdf"->"%PDF-1.7 fixture".toByteArray()
                         url=="/api/book/13/file?comic=cbz"->comic.copyOfRange(range,comic.size)
                         url=="/api/book/9/file"->video.copyOfRange(range,video.size)
+                        url=="/api/book/9/subtitle?track=fixture&shiftMs=0"->"WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nSubtitle fixture\n\n".toByteArray()
                         attachment=="/api/book/10/file"->{
                             check(url.contains("tone=PQ"));if(preparing)ByteArray(0) else convertedVideo.copyOfRange(range,convertedVideo.size)
                         }
@@ -237,8 +239,14 @@ class OfflineChecks:Instrumentation() {
                 val entry=requireNotNull(shelf.entry(key))
                 check(entry.getJSONArray("titles").length()==2 && entry.getJSONArray("offsets").length()==3)
                 val nested=entry.optJSONArray("outline")?.getJSONObject(0)?.getJSONArray("children")?.getJSONObject(0)
-                if(id==11)check(nested?.getInt("index")==1 && nested.getString("fragment")=="inside")
-                else check(nested==null)
+                if(id==11){
+                    check(nested?.getInt("index")==1 && nested.getString("fragment")=="inside")
+                    check(shelf.openAttachment(key,"image-5")?.use {it.readBytes().decodeToString()}=="chm image contents")
+                    shelf.encryptExisting(key){true}
+                    check(shelf.verify(key)=="ok")
+                    check(shelf.openAttachment(key,"image-5")?.use {it.readBytes().decodeToString()}=="chm image contents")
+                    check(!java.io.File(requireNotNull(shelf.file(key)).parentFile,"$key.images").exists())
+                } else check(nested==null)
                 shelf.remove(key)
             }
             val cbr=JSONObject("""{"kind":"book","id":13,"format":"cbr","title":"Converted comic"}""")
@@ -272,7 +280,25 @@ class OfflineChecks:Instrumentation() {
             val alternate=VideoSubtitles.read(shelf.subtitle("book-22",1).inputStream())
             check(selected.text(1200,0).isEmpty() && selected.text(1800,0)=="Selected text" && alternate.text(1200,0)=="Alternate text")
             check(shelf.verify("book-22")=="ok")
+            val oldSubtitle=shelf.subtitle("book-22")
+            oldSubtitle.writeText("corrupt subtitle")
+            check(runCatching {shelf.encryptExisting("book-22"){true}}.isFailure)
+            check(oldSubtitle.isFile && shelf.entry("book-22")?.has("vault")==false)
+            shelf.download(subtitles){_,_->}
+            shelf.encryptExisting("book-22"){true}
+            check(!oldSubtitle.exists() && shelf.verify("book-22")=="ok")
+            check(VideoSubtitles.read(requireNotNull(shelf.openAttachment("book-22","subtitle"))).text(1800,0)=="Selected text")
+            check(VideoSubtitles.read(requireNotNull(shelf.openAttachment("book-22","sub-1"))).text(1200,0)=="Alternate text")
+            val vaultId=shelf.entry("book-22")!!.getString("attachmentVault")
+            val vault=java.io.File(oldSubtitle.parentFile,"book-22.attach-$vaultId")
+            val stored=java.io.File(vault,"subtitle")
+            check(!stored.readBytes().decodeToString().contains("Selected text"))
+            java.io.RandomAccessFile(stored,"rw").use {f->val b=f.read();f.seek(0);f.write(b xor 1)}
+            check(shelf.verify("book-22")=="damaged")
+            shelf.download(subtitles){_,_->} // Existing encrypted files remain encrypted after an update.
+            check(!vault.exists() && !oldSubtitle.exists() && shelf.verify("book-22")=="ok")
             shelf.remove("book-22")
+            check(oldSubtitle.parentFile!!.listFiles().orEmpty().none {it.name.startsWith("book-22.attach-")})
             val converted=JSONObject("""{"kind":"book","id":10,"format":"webm","title":"Conversion","convert":true,"subtitle":"s1","tone":"PQ"}""")
             check(runCatching {shelf.download(converted){n,total->if(n in 1 until total)error("paused")}}.isFailure)
             check(shelf.partial("book-10").length() in 1 until convertedVideo.size.toLong())
@@ -520,12 +546,12 @@ class OfflineChecks:Instrumentation() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun checkVideoCheckpoint(shelf: OfflineShelf) {
         runOnMainSync { SiteProfiles.manager(shelf.site.origin).setCookie(shelf.site.origin,"wacky_session=fixture; Path=/") }
-        shelf.download(JSONObject("""{"kind":"book","id":9,"format":"webm","title":"Resume"}""")) { _, _ -> }
+        shelf.download(JSONObject("""{"kind":"book","id":9,"format":"webm","title":"Resume","subtitle":"fixture"}""")) { _, _ -> }
         val vtt="WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nSubtitle fixture\n\n"
         val timeline=VideoSubtitles.read(vtt.byteInputStream())
         check(timeline.text(750,0).isEmpty() && timeline.text(750,-500)=="Subtitle fixture")
         check(timeline.text(3000,0).isEmpty() && timeline.text(3000,500)=="Subtitle fixture")
-        shelf.subtitle("book-9").writeText(vtt)
+        check(!shelf.subtitle("book-9").exists() && shelf.hasAttachment("book-9","subtitle"))
         val style=targetContext.getSharedPreferences("video-subtitles",0)
         val savedStyle=style.all
         style.edit().putString("color","yellow").putBoolean("top",true).putInt("size",26).commit()
@@ -558,12 +584,12 @@ class OfflineChecks:Instrumentation() {
                 runOnMainSync { ready=bar.max>=11 && bar.progress==2 && subtitleView(panel)?.text?.toString()=="Subtitle fixture" }
                 if(!ready)Thread.sleep(50)
             }
+            check(ready && reports.isEmpty()){"Automatic resume or subtitle playback failed: $reports"}
             runOnMainSync {
                 val subtitle=requireNotNull(subtitleView(panel))
                 check(subtitle.currentTextColor==0xffffe477.toInt())
                 check((subtitle.layoutParams as android.widget.FrameLayout.LayoutParams).gravity and android.view.Gravity.VERTICAL_GRAVITY_MASK==android.view.Gravity.TOP)
             }
-            check(ready && reports.isEmpty()){"Automatic resume wrote progress: $reports"}
             runOnMainSync {
                 val progress=android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS
                 val args=Bundle().apply {putFloat(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE,7f)}

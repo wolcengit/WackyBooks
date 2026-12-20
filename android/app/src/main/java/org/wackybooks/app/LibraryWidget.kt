@@ -39,13 +39,11 @@ class LibraryWidget:AppWidgetProvider() {
         val book=prefs.getString("last-read",null)?.substringAfter('/')?.toLongOrNull()
         val origin=prefs.getString("origin",null);val reader=prefs.getString("reader",null)
         val art=if(label!=null && book!=null && origin!=null && reader!=null)runCatching {
-            val cover=OfflineShelf(context,Site(origin),reader).cover("book-$book")
-            if(!cover.isFile)null else {
-                val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                android.graphics.BitmapFactory.decodeFile(cover.path,opts)
-                opts.inJustDecodeBounds=false;opts.inSampleSize=(maxOf(opts.outWidth,opts.outHeight)/96).coerceAtLeast(1)
-                android.graphics.BitmapFactory.decodeFile(cover.path,opts)
-            }
+            val shelf=OfflineShelf(context,Site(origin),reader)
+            val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+            shelf.openAttachment("book-$book","cover")?.use {android.graphics.BitmapFactory.decodeStream(it,null,opts)}
+            opts.inJustDecodeBounds=false;opts.inSampleSize=(maxOf(opts.outWidth,opts.outHeight)/96).coerceAtLeast(1)
+            shelf.openAttachment("book-$book","cover")?.use {android.graphics.BitmapFactory.decodeStream(it,null,opts)}
         }.getOrNull() else null
         view.setViewVisibility(R.id.art,if(art==null)android.view.View.GONE else android.view.View.VISIBLE)
         view.setImageViewBitmap(R.id.art,art)

@@ -299,13 +299,16 @@ const integrityLabels={ok:'校验通过',legacy:'旧副本缺少完整摘要',da
 let integrityCheck=null;
 const integrityReports=new Map();
 const integrityVersion=e=>e.key+'@'+e.saved;
-function checkFiles(items){
+function maintainFiles(items,encrypt=false){
   if(integrityCheck||!items.length)return;
+  if(encrypt&&!confirm('加密所选 '+items.length+' 项的主文件和附件？加密完成前请保留当前页面，操作需要额外存储空间。'))return;
   const request=uuid();
-  integrityCheck={request,items:[...items]};
-  panel('完整性检查',node('p','正在读取 '+items.length+' 项文件及附件…'));
+  integrityCheck={request,items:[...items],encrypt};
+  panel(encrypt?'加密离线文件':'完整性检查',node('p',encrypt?
+    '正在加密 '+items.length+' 项离线文件…':'正在读取 '+items.length+' 项文件及附件…'));
   dialog.dataset.integrity=request;
-  send('maintain',{request,keys:items.map(e=>e.key)});
+  drawShelf?.();
+  send('maintain',{request,keys:items.map(e=>e.key),...(encrypt?{encrypt:true}:{})});
 }
 function repairFiles(items){
   if(!items.length||!confirm('联网后重新下载 '+items.length+' 项服务器副本？'))return;
@@ -413,9 +416,12 @@ function render(result) {
     operations.hidden=!choosing;operations.replaceChildren();
     if(choosing){
       const chosen=entries.filter(e=>selection.has(e.key));
-      const verify=button('校验 '+Math.min(chosen.length,500)+' 项',()=>checkFiles(chosen.slice(0,500)));
+      const verify=button('校验 '+Math.min(chosen.length,500)+' 项',()=>maintainFiles(chosen.slice(0,500)));
       verify.disabled=!chosen.length||!!integrityCheck;
-      operations.append(button('移除 '+chosen.filter(e=>e.kind!=='local').length,()=>batch(chosen.filter(e=>e.kind!=='local').map(e=>e.key),true)),button('重新下载',()=>batch(chosen.filter(e=>e.kind!=='local').map(e=>e.key),false)),verify);
+      const sealable=chosen.filter(e=>!(e.vault&&e.attachmentVault)&&!e.integrity).slice(0,500);
+      const seal=button('加密 '+sealable.length+' 项文件',()=>maintainFiles(sealable,true));
+      seal.disabled=!sealable.length||!!integrityCheck;
+      operations.append(button('移除 '+chosen.filter(e=>e.kind!=='local').length,()=>batch(chosen.filter(e=>e.kind!=='local').map(e=>e.key),true)),button('重新下载',()=>batch(chosen.filter(e=>e.kind!=='local').map(e=>e.key),false)),verify,seal);
     }
     grid.className=list?'grid list':'grid';grid.replaceChildren();
     const data=entries.map(e=>{
@@ -476,7 +482,7 @@ function render(result) {
       if(['damaged','missing','unavailable'].includes(status)){
         open.onclick=()=>integrityPanel([e],{[e.key]:status});
       }
-      if(e.vault)open.append(node('small','已加密'));
+      if(e.vault)open.append(node('small',e.attachmentVault?'已加密':'主文件已加密'));
       if(e.outdated){open.append(node('small','服务器已有新版'));actions.append(button('更新文件',()=>batch([e.key],false)));}
       actions.append(button(local.favorite?'★ 已收藏':'☆ 收藏',()=>{collection(e,{favorite:!local.favorite});draw();}),button('标签',()=>{
         const text=prompt('标签，用逗号分隔',(local.tags||[]).join('，'));if(text!==null){collection(e,{tags:[...new Set(text.split(/[,，]/).map(x=>x.trim()).filter(Boolean))]});draw();}
@@ -485,7 +491,7 @@ function render(result) {
         const id=Number(prompt('输入在线阅读链接 #read/ 后的图书编号。将联网校验文件，保留导入原件。'));
         if(Number.isSafeInteger(id)&&id>0){title.textContent='正在核对文件…';send('associate',{key:e.key,id});}
       }));
-      if(choosing||status)actions.append(button('校验',()=>checkFiles([e])));
+      if(choosing||status)actions.append(button('校验',()=>maintainFiles([e])));
       if(e.kind!=='local'&&['damaged','missing','legacy'].includes(status))actions.append(button('修复',()=>repairFiles([e])));
       if(choosing){
         const pick=Object.assign(node('input'),{type:'checkbox',checked:selection.has(e.key)});
@@ -588,7 +594,22 @@ host.onmessage=({data})=>{
   }
   if(result.action==='maintained'){
     if(result.request!==integrityCheck?.request)return;
-    const {items}=integrityCheck;integrityCheck=null;
+    const {items,encrypt}=integrityCheck;integrityCheck=null;
+    if(encrypt){
+      const rows=node('ul');
+      let count=0;
+      for(const e of items){
+        const ok=result.results[e.key]==='encrypted';
+        if(ok)count++;
+        rows.append(node('li',e.title+' · '+(ok?'已加密':'加密未完成，请检查剩余空间、存储卷和文件状态')));
+      }
+      if(!opened){
+        if(dialog.open&&dialog.dataset.integrity===result.request)
+          panel('加密结果',node('p','已加密 '+count+' / '+items.length+' 项文件。'),rows);
+        send('list');
+      }
+      return;
+    }
     for(const e of items)integrityReports.set(integrityVersion(e),result.results[e.key]||'failed');
     if(!opened){drawShelf?.();if(dialog.open&&dialog.dataset.integrity===result.request)integrityPanel(items,result.results);}
     return;

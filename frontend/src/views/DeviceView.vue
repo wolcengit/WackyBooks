@@ -141,8 +141,9 @@ onUnmounted(() => clearInterval(timer));
             <button @click="subscriptions.refresh">检查新增曲目</button>
             <article v-for="a in subscriptions.albums.value" :key="a.library+'/'+a.name">{{ a.name }} <button @click="subscriptions.remove(a)">取消订阅</button></article>
           </details>
-          <label v-if="state.encrypted!==undefined"><input type="checkbox" :checked="state.encrypted" @change="control('encrypted','',$event.target.checked)"> 加密新下载和导入的主文件</label>
-          <p v-if="state.encrypted">仅本机可解密。旧文件需重新下载。临时文件、字幕、封面、记录及导出备份不加密。加密时需额外空间。</p>
+          <label v-if="state.encrypted!==undefined"><input type="checkbox" :checked="state.encrypted" @change="control('encrypted','',$event.target.checked)"> {{ state.attachmentEncryption ? '加密新下载和导入的文件' : '加密新下载和导入的主文件' }}</label>
+          <p v-if="state.encrypted && state.attachmentEncryption">仅本机可解密。已有主文件和附件可在离线书架批量加密。临时文件、记录及导出备份不加密。加密时需额外空间。</p>
+          <p v-else-if="state.encrypted">仅本机可解密。旧文件可重新下载。临时文件、字幕、封面、记录及导出备份不加密。加密时需额外空间。</p>
           <label><input type="checkbox" :checked="state.prefetch" @change="control('prefetch','',$event.target.checked)"> 顺序播放时预下载下一首音频</label>
           <label v-if="state.volumes?.length>1 || state.destination && state.destination!=='internal'">新下载保存到
             <select :value="state.destination" @change="control('destination','',$event.target.value)">

@@ -138,13 +138,75 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             if(name.matches(Regex("image-[0-9]+"))) putIfAbsent(name,File(images,name.substringAfter('-')))
         }
     }
+    private fun sealedAttachments(key:String,meta:JSONObject):File? =
+        meta.optString("attachmentVault").takeIf {it.matches(Regex("[a-f0-9-]{36}"))}
+            ?.let {File(directory,"$key.attach-$it")}
+
+    private fun plainAttachment(key:String,name:String):File? = when {
+        name=="cover" -> cover(key)
+        name=="subtitle" -> subtitle(key)
+        name.matches(Regex("sub-[0-9]+")) -> subtitle(key,name.substringAfter('-').toInt())
+        name.matches(Regex("image-[0-9]+")) -> File(directory,"$key.images/"+name.substringAfter('-'))
+        else -> null
+    }
+    private fun attachmentFile(key:String,name:String,meta:JSONObject):File? {
+        val plain=plainAttachment(key,name) ?:return null
+        val vault=sealedAttachments(key,meta) ?:return plain
+        if(!meta.getJSONObject("attachmentSizes").has(name))return null
+        return File(vault,name)
+    }
+    private fun attachmentInput(key:String,name:String,file:File,meta:JSONObject):InputStream {
+        val id=meta.optString("attachmentVault")
+        return if(id.isBlank())file.inputStream() else
+            OfflineVault.stream(file,"${scope}$key/$id/$name",meta.getJSONObject("attachmentSizes").getLong(name),0)
+    }
+    fun hasAttachment(key:String,name:String):Boolean=synchronized(DownloadService.lock) {
+        val meta=entry(key) ?:return false
+        attachmentFile(key,name,meta)?.isFile==true
+    }
+    fun openAttachment(key:String,name:String,maxBytes:Long=Long.MAX_VALUE):InputStream?=synchronized(DownloadService.lock) {
+        val meta=entry(key) ?:return null
+        val file=attachmentFile(key,name,meta)?.takeIf {it.isFile} ?:return null
+        val size=meta.optJSONObject("attachmentSizes")?.optLong(name,-1) ?:file.length()
+        if(size !in 1..maxBytes)return null
+        attachmentInput(key,name,file,meta)
+    }
+    private fun prepareAttachments(key:String,meta:JSONObject,parts:Map<String,File>,checkpoint:()->Unit):File {
+        val id=java.util.UUID.randomUUID().toString()
+        val dest=File(directory,"$key.attach-$id")
+        check(directory.usableSpace>parts.values.sumOf {it.length()}+32L*1024*1024)
+        check(dest.mkdir())
+        try {
+            val sizes=JSONObject()
+            val hashes=meta.optJSONObject("attachmentHashes") ?:JSONObject()
+            for((name,file) in parts) {
+                checkpoint()
+                val actual=digest(file.inputStream(),checkpoint)
+                check(!hashes.has(name) || hashes.getString(name)==actual)
+                hashes.put(name,actual);sizes.put(name,file.length())
+                OfflineVault.seal(file,File(dest,name),"${scope}$key/$id/$name",checkpoint)
+            }
+            meta.put("attachmentVault",id).put("attachmentSizes",sizes).put("attachmentHashes",hashes)
+            return dest
+        } catch(e:Exception){dest.deleteRecursively();throw e}
+    }
+    private fun clearPlainAttachments(key:String) {
+        cover(key).delete();subtitle(key).delete()
+        File(directory,"$key.images").deleteRecursively();File(directory,"$key.subs").deleteRecursively()
+    }
+    private fun pruneAttachmentVaults(key:String,keep:File?) {
+        directory.listFiles().orEmpty().filter {it!=keep && it.name.startsWith("$key.attach-")}.forEach {it.deleteRecursively()}
+    }
     fun verify(key:String,active:()->Boolean={true}):String {
         val meta=savedEntry(key) ?:return "missing"
         if(!mounted(key))return "unavailable"
         val file=file(key) ?:return "missing"
         check(active())
         val hashes=meta.optJSONObject("attachmentHashes")
-        val attached=attachments(key,meta,false)
+        val attached=if(meta.has("attachmentVault")) {
+            val vault=requireNotNull(sealedAttachments(key,meta))
+            meta.getJSONObject("attachmentSizes").keys().asSequence().associateWith {File(vault,it)}
+        } else attachments(key,meta,false)
         if(!meta.has("vault") && file.length()!=meta.getLong("bytes"))return "damaged"
         if(attached.values.any { !it.isFile || it.length()==0L })return "damaged"
         fun checkpoint(){check(active())}
@@ -157,7 +219,10 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         if(hashes!=null){
             for((name,asset) in attached){
                 checkpoint()
-                if(hashes.optString(name)!=digest(asset.inputStream(),::checkpoint))return "damaged"
+                val hash=try {digest(attachmentInput(key,name,asset,meta),::checkpoint)}
+                catch(e:IOException){if(e.cause is javax.crypto.AEADBadTagException)return "damaged" else throw e}
+                catch(_:IllegalArgumentException){return "damaged"}
+                if(hashes.optString(name)!=hash)return "damaged"
             }
         }
         checkpoint()
@@ -166,19 +231,33 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
     // Keep the active file and its metadata intact until the replacement is complete.
     fun encryptExisting(key:String,active:()->Boolean) {
         val meta=requireNotNull(entry(key))
-        if(meta.has("vault"))return
+        if(meta.has("vault") && meta.has("attachmentVault"))return
         val old=requireNotNull(file(key))
-        check(old.length()==meta.getLong("bytes") && active())
-        val prepared=prepare(key,old,meta,true){check(active())}
+        check(active())
+        val wasSealed=meta.has("vault")
+        val prepared=if(wasSealed)null else {
+            check(old.length()==meta.getLong("bytes"))
+            prepare(key,old,meta,true){check(active())}
+        }
+        var attachmentPack:File?=null
+        var published=false
         try {
+            attachmentPack=prepareAttachments(key,meta,attachments(key,meta,false)){check(active())}
             synchronized(DownloadService.lock){
                 check(active() && file(key)==old)
                 val latest=requireNotNull(entry(key))
-                check(!latest.has("vault"))
-                latest.put("sha256",meta.getString("sha256")).put("vault",meta.getString("vault"))
-                publish(key,prepared,latest)
+                check(latest.has("vault")==wasSealed && !latest.has("attachmentVault"))
+                for(field in listOf("sha256","vault","attachmentVault","attachmentSizes","attachmentHashes"))
+                    latest.put(field,meta.opt(field))
+                if(prepared==null)writeMetadata(key,latest) else publish(key,prepared,latest)
+                published=true
+                clearPlainAttachments(key)
+                pruneAttachmentVaults(key,attachmentPack)
             }
-        } finally {prepared.delete()}
+        } finally {
+            prepared?.delete()
+            if(!published)attachmentPack?.deleteRecursively()
+        }
     }
     private fun prepare(key:String,tmp:File,meta:JSONObject,seal:Boolean,progress:()->Unit={}):File {
         val actual=digest(tmp.inputStream(),progress)
@@ -222,12 +301,10 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         if (!valid(key)) return
         metadata(key).delete()
         File(location(key),"$key.data").delete();File(location(key),"$key.alt").delete()
-        cover(key).delete()
+        clearPlainAttachments(key)
+        pruneAttachmentVaults(key,null)
         discardPartial(key)
         File(directory,"$key.version").delete()
-        File(directory,"$key.vtt").delete()
-        File(directory,"$key.subs").deleteRecursively()
-        File(directory,"$key.images").deleteRecursively()
     }
     fun update(key:String,record:JSONObject):Unit=synchronized(DownloadService.lock) {
         if (!valid(key) || !metadata(key).exists()) return
@@ -280,7 +357,13 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             .put("image",LocalFormats.image(format)).put("media",LocalFormats.media(format)).put("audio",LocalFormats.audio(format))
             .put("reader",reader).put("record",record).put("saved",id).put("bytes",tmp.length())
         val prepared=prepare(key,tmp,data,encrypted)
-        try {publish(key,prepared,data)}finally{prepared.delete();tmp.delete()}
+        try {
+            if(data.has("vault"))prepareAttachments(key,data,emptyMap()){}
+            publish(key,prepared,data)
+        } catch(e:Exception) {
+            sealedAttachments(key,data)?.deleteRecursively()
+            throw e
+        } finally {prepared.delete();tmp.delete()}
     }
     // Match bytes, never just a title. Preserve the imported original as a separate copy.
     fun associate(key:String,id:Long):JSONObject {
@@ -364,7 +447,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             check(root.isDirectory || root.mkdirs())
             check(settings.edit().putString(scope+key,chosen).commit());root
         }
-        val seal=encrypted
+        val seal=encrypted || savedEntry(key)?.has("vault")==true
         val tmp=File(if(seal)directory else volume,"$key.partial")
         if(volume!=directory)File(if(seal)volume else directory,"$key.partial").delete()
         val stamp=File(directory,"$key.version")
@@ -549,7 +632,10 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         }
         meta.put("attachmentHashes",hashes)
         val prepared=prepare(key,tmp,meta,seal){progress(tmp.length(),-1)}
+        var attachmentPack:File?=null
+        var published=false
         try {
+            if(seal)attachmentPack=prepareAttachments(key,meta,attachments(key,meta,true)){progress(tmp.length(),-1)}
             progress(tmp.length(),tmp.length())
             val latest=site.json("/api/progress?kind=$kind&id=$id",cookie=cookie)
             if(latest.getString("ContentVersion")!=record.getString("ContentVersion")){
@@ -557,20 +643,26 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 throw IOException("下载期间源文件已变更，请重新下载")
             }
             synchronized(DownloadService.lock) {
-                check(cookie==site.cookie() && volume==location(key) && seal==encrypted)
+                check(cookie==site.cookie() && volume==location(key) && seal==(encrypted || savedEntry(key)?.has("vault")==true))
                 meta.put("record",latest)
-                publish(key,prepared,meta);tmp.delete();stamp.delete();checkpoint.delete();validator.delete();extras.deleteRecursively()
-                val images=File(directory,"$key.images");images.deleteRecursively()
-                if(format=="chm")File(directory,"$key.imageparts").renameTo(images)
-                cover(key).delete()
-                val subFile=File(directory,"$key.vtt");subFile.delete()
-                val subs=File(directory,"$key.subs");subs.deleteRecursively()
-                if(tempSubs.isDirectory)tempSubs.renameTo(subs)
-                if(art)coverPart.renameTo(cover(key))
-                if(subtitle)subPart.renameTo(subFile)
-                coverPart.delete();subPart.delete()
+                publish(key,prepared,meta)
+                published=true
+                tmp.delete();stamp.delete();checkpoint.delete();validator.delete();extras.deleteRecursively()
+                clearPlainAttachments(key)
+                pruneAttachmentVaults(key,attachmentPack)
+                val images=File(directory,"$key.imageparts")
+                if(!seal){
+                    if(format=="chm")images.renameTo(File(directory,"$key.images"))
+                    if(tempSubs.isDirectory)tempSubs.renameTo(File(directory,"$key.subs"))
+                    if(art)coverPart.renameTo(cover(key))
+                    if(subtitle)subPart.renameTo(subtitle(key))
+                }
+                images.deleteRecursively();tempSubs.deleteRecursively();coverPart.delete();subPart.delete()
             }
-        } finally {if(prepared!=tmp)prepared.delete()}
+        } finally {
+            if(prepared!=tmp)prepared.delete()
+            if(!published)attachmentPack?.deleteRecursively()
+        }
     }
 
     private fun validTag(tag:String)=tag.length in 3..258 && tag.first()=='"' && tag.last()=='"' &&
@@ -644,17 +736,17 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 val key="book-"+path.split('/')[2]
                 val index=req.url.getQueryParameter("index")?.toIntOrNull() ?: return empty
                 if(entry(key)?.optString("format")!="chm") return empty
-                val input=File(directory,"$key.images/$index").inputStream().buffered()
+                val input=openAttachment(key,"image-$index")?.buffered() ?:return empty
                 return WebResourceResponse(URLConnection.guessContentTypeFromStream(input) ?: "application/octet-stream",null,input)
             }
             if (path.startsWith("art/") || path.startsWith("sub/")) {
                 val key=path.substringAfter('/')
                 if(!valid(key)) return empty
                 val art=path.startsWith("art/")
-                WebResourceResponse(if(art) "image/jpeg" else "text/vtt",null,FileInputStream(if(art)cover(key) else {
-                    val index=req.url.getQueryParameter("index")?.toIntOrNull()
-                    subtitle(key,index)
-                }))
+                val index=req.url.getQueryParameter("index")?.toIntOrNull()
+                val name=if(art)"cover" else if(index==null)"subtitle" else "sub-$index"
+                val source=openAttachment(key,name) ?:return empty
+                WebResourceResponse(if(art) "image/jpeg" else "text/vtt",null,source)
             } else if (path.startsWith("local/")) {
                 val key=path.removePrefix("local/")
                 if (!valid(key)) return empty

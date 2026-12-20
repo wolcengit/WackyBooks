@@ -8,7 +8,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import java.io.IOException
 import java.io.InputStream
 
-/** Range reads for encrypted media. External subtitle files use Media3's regular file reader. */
+/** Range reads for encrypted media. */
 @androidx.media3.common.util.UnstableApi
 internal class ShelfSource(private val shelf:OfflineShelf,private val key:String):BaseDataSource(false) {
     private var input:InputStream?=null
@@ -20,14 +20,9 @@ internal class ShelfSource(private val shelf:OfflineShelf,private val key:String
         try {
             uri=spec.uri
             val file=requireNotNull(shelf.file(key))
-            if(spec.uri==Uri.fromFile(file)) {
-                remaining=shelf.size(key)-spec.position
-                require(remaining>=0);input=shelf.open(key,spec.position)
-            } else {
-                val chosen=(listOf(shelf.subtitle(key))+(0..11).map{shelf.subtitle(key,it)}).first{Uri.fromFile(it)==spec.uri}
-                remaining=chosen.length()-spec.position;require(remaining>=0)
-                input=chosen.inputStream().apply {channel.position(spec.position)}
-            }
+            require(spec.uri==Uri.fromFile(file))
+            remaining=shelf.size(key)-spec.position
+            require(remaining>=0);input=shelf.open(key,spec.position)
             if(spec.length>=0)remaining=minOf(remaining,spec.length)
             transferStarted(spec);return remaining
         } catch(e:Exception){throw IOException("离线媒体无法打开",e)}

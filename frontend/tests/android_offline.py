@@ -576,6 +576,51 @@ with sync_playwright() as p, p.chromium.launch() as browser:
     print('PASS integrity review, stale result rejection and targeted repair')
 
     page.evaluate("""()=>{
+      cleanFixture.items.push({...cleanFixture.items[0],key:'local-201',id:201,kind:'local',title:'Private import'});
+      OfflineHost.onmessage({data:JSON.stringify({...cleanFixture,afterClean:true})});
+    }""")
+    if page.get_by_role('button',name='管理',exact=True).is_visible():
+        page.get_by_role('button',name='管理',exact=True).click()
+    private = page.locator('article').filter(has_text='Private import')
+    private.get_by_role('checkbox').check()
+    other = page.locator('article').filter(has_text='Missing copy')
+    other.get_by_role('checkbox').check()
+    seal_one = page.get_by_role('button',name='加密 1 项文件',exact=True)
+    page.once('dialog',lambda d:d.dismiss())
+    before = page.evaluate("sent.filter(m=>m.encrypt).length")
+    seal_one.click()
+    assert page.evaluate("sent.filter(m=>m.encrypt).length")==before
+    page.once('dialog',lambda d:d.accept())
+    seal_one.click()
+    assert seal_one.is_disabled()
+    page.get_by_text('正在加密 1 项离线文件…',exact=True).wait_for()
+    assert page.evaluate("sent.filter(m=>m.encrypt).at(-1).keys")==['local-201']
+    page.evaluate("""()=>{
+      const {request}=sent.filter(m=>m.encrypt).at(-1);
+      OfflineHost.onmessage({data:JSON.stringify({action:'maintained',request:'stale',results:{'local-201':'encrypted'}})});
+      OfflineHost.onmessage({data:JSON.stringify({action:'maintained',request,results:{'local-201':'failed'}})});
+    }""")
+    page.get_by_text('已加密 0 / 1 项文件。',exact=True).wait_for()
+    page.get_by_text('Private import · 加密未完成',exact=False).wait_for()
+    page.get_by_role('button',name='关闭',exact=True).click()
+    page.evaluate("OfflineHost.onmessage({data:JSON.stringify({...cleanFixture,afterClean:true})})")
+    page.get_by_role('button',name='管理',exact=True).click()
+    private.get_by_role('checkbox').check()
+    page.once('dialog',lambda d:d.accept())
+    seal_one.click()
+    page.evaluate("""()=>{
+      const {request}=sent.filter(m=>m.encrypt).at(-1);
+      Object.assign(cleanFixture.items.find(e=>e.key==='local-201'),{vault:'encrypted',attachmentVault:'encrypted'});
+      OfflineHost.onmessage({data:JSON.stringify({action:'maintained',request,results:{'local-201':'encrypted'}})});
+    }""")
+    page.get_by_text('已加密 1 / 1 项文件。',exact=True).wait_for()
+    page.get_by_role('button',name='关闭',exact=True).click()
+    page.evaluate("OfflineHost.onmessage({data:JSON.stringify({...cleanFixture,afterClean:true})})")
+    private.get_by_text('已加密',exact=True).wait_for()
+    assert not errors,errors
+    print('PASS batch encryption confirmation, unavailable copy exclusion, failure and successful refresh')
+
+    page.evaluate("""()=>{
       const e={...items[0],kind:'local',key:'local-200',id:200,title:'Highlight sample',record:{Position:0,ContentVersion:'local-200'}};
       cleanFixture.items.push(e);
       // Serve the same Markdown fixture at the local import URL.

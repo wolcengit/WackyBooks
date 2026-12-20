@@ -338,8 +338,9 @@ class PlaybackService : MediaSessionService() {
         if(file!=null) {
             t.output="direct";t.offset=0.0
             val metadata=MediaMetadata.Builder().setTitle(t.item.optString("Title")).setArtist(t.item.optString("Artist")).setAlbumTitle(t.item.optString("Album"))
-            val art=shelf.cover(key)
-            if(art.isFile && art.length()<=1024*1024) runCatching {metadata.setArtworkData(art.readBytes(),MediaMetadata.PICTURE_TYPE_FRONT_COVER)}
+            runCatching {shelf.openAttachment(key,"cover",1024*1024)?.use {
+                metadata.setArtworkData(it.readBytes(),MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            }}
             val media=MediaItem.Builder().setMediaId(t.id.toString()).setUri(android.net.Uri.fromFile(file)).setMediaMetadata(metadata.build()).build()
             player.setMediaSource(ShelfSource.factory(shelf,key).createMediaSource(media),(seconds*1000).toLong());player.prepare();player.playWhenReady=autoplay && t.conflict==null && !stalePending(t)
             nextSave=SystemClock.elapsedRealtime()+5000;changing=false;publish();return
