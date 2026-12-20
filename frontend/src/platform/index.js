@@ -27,11 +27,15 @@ export function installHost(session, routing, audio) {
     if (!signed) send('expired');
   });
   listen('logout', detail => send('signout', {keepLocal:!!detail?.keepLocal}));
-  listen('redeem', async ({ verifier, code }) => {
+  listen('redeem', async ({ verifier, code, challenge }) => {
     try {
       await session.api('/api/oidc/redeem', 'POST', { verifier, code });
+      send('oidcResult', { challenge, ok: true });
       location.reload();
-    } catch (e) { session.notice.value = e.message; }
+    } catch (e) {
+      session.notice.value = e.message;
+      send('oidcResult', { challenge, ok: false });
+    }
   });
   listen('back', () => {
     const dialog = document.querySelector('dialog[open]');

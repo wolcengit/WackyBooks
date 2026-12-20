@@ -22,7 +22,6 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -61,12 +60,9 @@ class MainActivity : Activity() {
     private var download: Triple<Site, Uri, String?>? = null
     private var archive:OfflineShelf?=null
     private var request = 0
-    private var oidcVerifier: String? = null
-    private var oidcStarted=0L
-    override fun onSaveInstanceState(out:Bundle){
-        if(oidcVerifier!=null){out.putString("oidc",oidcVerifier);out.putLong("started",oidcStarted);out.putString("origin",site?.origin)}
-        super.onSaveInstanceState(out)
-    }
+    private var oidcPending:MobileLoginState.Pending?=null
+    private var oidcRedeeming:String?=null
+    private var oidcDialog:AlertDialog?=null
     private var offline = false
     private val shelfWorker = Executors.newSingleThreadExecutor()
     private var mobileOIDC = false
@@ -200,10 +196,6 @@ class MainActivity : Activity() {
         getSystemService(android.net.ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
         val offlineIntent=Intent(this,MainActivity::class.java).setAction("org.wackybooks.OFFLINE")
         worker.execute { runCatching { getSystemService(android.content.pm.ShortcutManager::class.java).dynamicShortcuts=listOf(android.content.pm.ShortcutInfo.Builder(this,"offline").setShortLabel("离线书架").setIcon(android.graphics.drawable.Icon.createWithResource(this,R.drawable.book)).setIntent(offlineIntent).build()) } }
-        if(state?.getString("origin")==prefs.getString("origin",null) && state!=null){
-            oidcStarted=state.getLong("started")
-            if(System.currentTimeMillis()-oidcStarted in 0..600000)oidcVerifier=state.getString("oidc")
-        }
         if(intent.data?.scheme=="wackybooks" && intent.data?.host=="oidc")incoming=intent.data
         if(shortcut(intent)) return
         val saved = prefs.getString("origin", null)
@@ -307,6 +299,7 @@ class MainActivity : Activity() {
                         openSite(target)
                     }
                     if(changingSite){
+                        clearMobileLogin(requireNotNull(old))
                         stopDownloads();stopService(Intent(this,PlaybackService::class.java))
                         closeVideo();disposeWeb()
                     }
@@ -410,6 +403,14 @@ class MainActivity : Activity() {
                     }
                     "home" -> moveTaskToBack(true)
                     "audio" -> PlaybackService.dispatch(this,target,data)
+                    "oidcResult" -> {
+                        val challenge=data.optString("challenge")
+                        if(challenge==oidcRedeeming){
+                            oidcRedeeming=null
+                            if(data.optBoolean("ok"))clearMobileLogin(target.origin)
+                            else handleLogin()
+                        }
+                    }
                     "identity" -> {
                         val key=data.optString("reader")
                         if (key.matches(Regex("[a-f0-9]{32}"))) {
@@ -517,6 +518,7 @@ class MainActivity : Activity() {
                         }
                     }
                     "signout" -> {
+                        clearMobileLogin(target.origin)
                         LegacySiteSessions.forget(this,target.origin)
                         PlaybackService.online=false
                         stopDownloads(true)
@@ -959,12 +961,21 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun clearMobileLogin(origin:String){
+        if(oidcPending?.origin==origin)oidcPending=null
+        oidcRedeeming=null;oidcDialog?.dismiss();oidcDialog=null;incoming=null
+        MobileLoginState.forget(this,origin)
+    }
     private fun startOIDC(target: Site) {
-        val verifier = java.util.UUID.randomUUID().toString()+java.util.UUID.randomUUID()
-        val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()).joinToString("") { "%02x".format(it) }
-        oidcVerifier=verifier;oidcStarted=System.currentTimeMillis()
-        val uri=Uri.parse(target.origin+"/api/oidc/login?mobile="+digest)
-        runCatching { CustomTabsIntent.Builder().build().launchUrl(this,uri) }.onFailure { oidcVerifier=null; toast("请安装浏览器后重试") }
+        val verifier=java.util.UUID.randomUUID().toString()+java.util.UUID.randomUUID()
+        val pending=MobileLoginState.Pending(target.origin,verifier,System.currentTimeMillis())
+        clearMobileLogin(target.origin)
+        oidcPending=pending
+        MobileLoginState.save(this,pending)
+        val uri=Uri.parse(target.origin+"/api/oidc/login?mobile="+pending.challenge)
+        runCatching { CustomTabsIntent.Builder().build().launchUrl(this,uri) }.onFailure {
+            clearMobileLogin(target.origin);toast("请安装浏览器后重试")
+        }
     }
     private fun external(uri: Uri) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW,uri)) }.onFailure { toast("无法打开外部浏览器") }
@@ -1062,21 +1073,33 @@ class MainActivity : Activity() {
         handleLogin()
     }
     private fun handleLogin(){
-        if(bridge==null || offline || isFinishing || locked)return
-        val verifier=oidcVerifier ?: return
-        oidcVerifier=null
-        val uri=incoming;incoming=null
-        val code=uri?.getQueryParameter("code")
-        val challenge=MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()).joinToString("") { "%02x".format(it) }
-        if(code!=null && uri.getQueryParameter("challenge")==challenge && code.matches(Regex("[A-Za-z0-9]{8}"))) {
-            if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))bridge?.postMessage(JSONObject().put("type","redeem").put("verifier",verifier).put("code",code).toString());return
+        if(bridge==null || offline || isFinishing || locked || oidcRedeeming!=null)return
+        val target=site ?: return
+        val pending=oidcPending?.takeIf {it.origin==target.origin && it.fresh()} ?: MobileLoginState.load(this,target.origin)
+        if(pending==null){if(incoming!=null){incoming=null;toast("本机登录请求已过期，请重新发起登录")};return}
+        oidcPending=pending
+        fun redeem(code:String){
+            if(!pending.fresh() || site?.origin!=pending.origin || !MobileLoginState.validCode.matches(code))return
+            oidcRedeeming=pending.challenge
+            post("redeem",JSONObject().put("verifier",pending.verifier).put("code",code).put("challenge",pending.challenge))
         }
+        val code=pending.code(incoming)
+        incoming=null
+        if(code!=null){oidcDialog?.dismiss();redeem(code);return}
+        if(oidcDialog?.isShowing==true)return
         val input=EditText(this).apply { hint="8 位验证码"; isSingleLine=true }
-        AlertDialog.Builder(this).setTitle("完成单点登录").setView(input).setNegativeButton("取消",null)
-            .setPositiveButton("登录") { _,_ ->
-                val msg=JSONObject().put("type","redeem").put("verifier",verifier).put("code",input.text.toString().trim())
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) bridge?.postMessage(msg.toString())
-            }.show()
+        val dialog=AlertDialog.Builder(this).setTitle("完成单点登录").setView(input)
+            .setNegativeButton("取消登录"){_,_->clearMobileLogin(target.origin)}
+            .setNeutralButton("稍后输入",null).setPositiveButton("登录",null).create()
+        oidcDialog=dialog
+        dialog.setOnDismissListener {if(oidcDialog===dialog)oidcDialog=null}
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val text=input.text.toString().trim()
+            if(!MobileLoginState.validCode.matches(text)){input.error="请输入浏览器显示的 8 位验证码";return@setOnClickListener}
+            if(!pending.fresh()){clearMobileLogin(target.origin);toast("登录请求已过期，请重新发起登录");return@setOnClickListener}
+            dialog.dismiss();redeem(text)
+        }
     }
     override fun onPause() {
         if(isInPictureInPictureMode) video?.checkpoint() else video?.pause()
@@ -1086,6 +1109,7 @@ class MainActivity : Activity() {
         super.onPause()
     }
     private fun disposeWeb() {
+        oidcDialog?.dismiss();oidcDialog=null;oidcRedeeming=null
         actions.stop();fileCallback?.onReceiveValue(null);fileCallback=null
         closeVideo()
         readerMode(false)
@@ -1094,6 +1118,7 @@ class MainActivity : Activity() {
         web=null
     }
     override fun onDestroy() {
+        oidcDialog?.dismiss();oidcDialog=null
         disposeWeb()
         getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(network)
         actions.destroy()

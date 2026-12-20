@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -33,6 +33,8 @@ class OfflineChecks:Instrumentation() {
         val other=OfflineShelf(targetContext,site,"b".repeat(32))
         var resumed=false
         val corruptRange=java.util.concurrent.atomic.AtomicBoolean(false)
+        val oidcAccepted=CountDownLatch(1)
+        val verifier="11111111-1111-1111-1111-11111111111122222222-2222-2222-2222-222222222222"
         val rejectedRange=java.util.concurrent.atomic.AtomicBoolean(false)
         val attachmentRequests=java.util.concurrent.ConcurrentHashMap<String,Int>()
         val strongRanges=java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -87,7 +89,23 @@ class OfflineChecks:Instrumentation() {
                         temporaryFailure||rejectTicket -> byteArrayOf()
                         url=="/device.xml"->"""<root><device><friendlyName>TV</friendlyName><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/control</controlURL></service></device></root>""".toByteArray()
                         url=="/control"->"""<root><RelTime>00:12:34</RelTime></root>""".toByteArray()
-                        url=="/api/session"->"""{"readerKey":"$reader","offlineOffice":${officeAvailable.get()}}""".toByteArray()
+                        url=="/"->"""<!doctype html><script>
+                            WackyBooksHost.onmessage=async event=>{
+                              const msg=JSON.parse(event.data);
+                              if(msg.type!=='redeem')return;
+                              const response=await fetch('/api/oidc/redeem',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({Verifier:msg.verifier,Code:msg.code})});
+                              WackyBooksHost.postMessage(JSON.stringify({type:'oidcResult',challenge:msg.challenge,ok:response.ok}));
+                            };
+                            WackyBooksHost.postMessage(JSON.stringify({type:'ready'}));
+                        </script>""".toByteArray()
+                        url=="/api/session"->"""{"readerKey":"$reader","offlineOffice":${officeAvailable.get()},"authenticated":false,"setup":false,"mobileOIDC":true}""".toByteArray()
+                        url=="/api/oidc/redeem"-> {
+                            val size=headers.first{it.startsWith("Content-Length:",true)}.substringAfter(':').trim().toInt()
+                            val body=JSONObject(ByteArray(size){input.read().toByte()}.decodeToString())
+                            check(body.getString("Verifier")==verifier && body.getString("Code")=="A1B2C3D4")
+                            oidcAccepted.countDown()
+                            "true".toByteArray()
+                        }
                         url=="/api/audio/ticket" -> {
                             check(headers.any { h -> h.equals("Cookie: wacky_session=renewed", true) })
                             """{"readerKey":"$reader","token":"fixture-ticket"}""".toByteArray()
@@ -148,7 +166,7 @@ class OfflineChecks:Instrumentation() {
                     val length=if(attachment=="/api/book/10/subtitle" && attempts==1)7 else payload.size
                     val comicHeader=if(url=="/api/book/13/file?comic=cbz")"Content-Type: application/vnd.comicbook+zip\r\n" else ""
                     val officeHeader=if(url=="/api/book/15/file?office=pdf")"Content-Type: application/pdf\r\n" else ""
-                    val transferHeaders=officeHeader+comicHeader+(if(preparing)"X-Wacky-Preparing: 1\r\nRetry-After: 1\r\n" else "")+
+                    val transferHeaders=(if(url=="/")"Content-Type: text/html; charset=utf-8\r\n" else "")+officeHeader+comicHeader+(if(preparing)"X-Wacky-Preparing: 1\r\nRetry-After: 1\r\n" else "")+
                         (tag?.let {"ETag: $it\r\n"} ?: "")
                     val out=it.getOutputStream();out.write("HTTP/1.1 $status\r\nConnection: close\r\n${pages}${transferHeaders}Content-Length: $length\r\n\r\n".toByteArray());out.write(payload);out.flush()
                 }}
@@ -322,9 +340,37 @@ class OfflineChecks:Instrumentation() {
             checkAudioReconnect(shelf, audioSynced, snapshotStarted, snapshotAdvanced, temporaryTicketFailure, rejectedAudioTicket, recoveredAt)
             checkVideoCheckpoint(shelf)
             checkLegacySiteSwitch()
+            checkMobileLoginRecovery(site,verifier,oidcAccepted)
         } finally {
             server.close();responder.join(1000);shelf.clear()
             runOnMainSync { CookieManager.getInstance().setCookie(site.origin,"wacky_session=; Max-Age=0; Path=/") }
+        }
+    }
+
+    private fun checkMobileLoginRecovery(site:Site,verifier:String,accepted:CountDownLatch){
+        if(!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER))return
+        val prefs=targetContext.getSharedPreferences("sites",0)
+        val previous=prefs.getString("origin",null)
+        val pending=MobileLoginState.Pending(site.origin,verifier,System.currentTimeMillis())
+        val other=Site("http://127.0.0.98:8080")
+        check(MobileLoginState.save(targetContext,pending.copy(started=System.currentTimeMillis()-MobileLoginState.maxAgeMs-1000)))
+        check(MobileLoginState.load(targetContext,site.origin)==null)
+        check(MobileLoginState.save(targetContext,pending))
+        check(MobileLoginState.load(targetContext,other.origin)==null)
+        val bad=android.net.Uri.parse("wackybooks://oidc?challenge=wrong&code=A1B2C3D4")
+        check(MobileLoginState.load(targetContext,site.origin)?.code(bad)==null)
+        val uri=android.net.Uri.parse("wackybooks://oidc?challenge="+pending.challenge+"&code=A1B2C3D4")
+        prefs.edit().putString("origin",site.origin).commit()
+        val activity=startActivitySync(Intent(targetContext,MainActivity::class.java).setData(uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        try {
+            check(accepted.await(15,TimeUnit.SECONDS)){"Recreated activity did not redeem the stored OIDC request"}
+            val deadline=android.os.SystemClock.elapsedRealtime()+5000
+            while(MobileLoginState.load(targetContext,site.origin)!=null && android.os.SystemClock.elapsedRealtime()<deadline)Thread.sleep(50)
+            check(MobileLoginState.load(targetContext,site.origin)==null){"Successful OIDC request was not removed"}
+        }finally{
+            runOnMainSync {activity.finish()}
+            prefs.edit().putString("origin",previous).commit()
+            MobileLoginState.forget(targetContext,site.origin)
         }
     }
 

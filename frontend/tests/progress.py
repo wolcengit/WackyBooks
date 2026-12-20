@@ -341,6 +341,10 @@ def exercise(browser, base, directory):
     app.get_by_role('button',name='重试播放',exact=True).click()
     assert app.evaluate("sent.some(m=>m.type==='audio' && m.action==='retry')")
     print('PASS Android retry preserves the current track and queue')
+    app.route('**/api/oidc/redeem',lambda route: route.fulfill(status=400,json={'error':'验证码不正确'}))
+    app.evaluate("""() => WackyBooksHost.onmessage({data:JSON.stringify({type:'redeem',verifier:'fixture',code:'BADCODE1',challenge:'fixture-challenge'})})""")
+    app.wait_for_function("() => sent.some(m=>m.type==='oidcResult' && m.challenge==='fixture-challenge' && m.ok===false)")
+    print('PASS app OIDC bridge returns the failed verification result to the originating transaction')
     app.close()
 
     def progress(fmt):
@@ -527,6 +531,7 @@ def exercise(browser, base, directory):
     print('PASS desktop to phone Markdown paragraph resume and invalid locator ratio fallback')
     pc.goto(f"{base}/#read/{ids['chunk']}")
     pc.get_by_text('下一页',exact=True).first.click()
+    wait_for(lambda: progress('chunk'),lambda p:p['Position']==1)
     pc.locator('.config-reader pre').evaluate("el=>el.parentElement.scrollTop=1800")
     chunk=wait_for(lambda: progress('chunk'),lambda p: p['Position']==1 and (p.get('Locator') or {}).get('Text'))
     pc.get_by_label('文本编码').select_option('GB18030')
