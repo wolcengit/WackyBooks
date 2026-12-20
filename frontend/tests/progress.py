@@ -31,6 +31,8 @@ def offline_pdf_handoff(browser, base, directory, book_id, reader, current, send
         page.route("**/offline.js", lambda route: route.fulfill(path=assets / "offline.js"))
         page.route("**/readingTools.js",lambda route: route.fulfill(
             path=root / "frontend/src/lib/readingTools.js",content_type="text/javascript"))
+        page.route("**/autoScroll.js",lambda route: route.fulfill(
+            path=root / "frontend/src/lib/autoScroll.js",content_type="text/javascript"))
         page.route("**/readerZoom.js",lambda route: route.fulfill(
             path=root / "frontend/src/lib/readerZoom.js",content_type="text/javascript"))
         page.route(f"**/local/book-{book_id}", lambda route: route.fulfill(path=directory / "demo.pdf"))

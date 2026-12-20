@@ -1,5 +1,6 @@
 import { restoreTextPosition, scrollLocator, sectionProgress, visibleTextPosition, fontStyle, importFont, forgetFont, narrate, stopNarration, narrationBookmark, paperThemes, touchModes, touchEdgeSizes, touchEdgeActions, touchEdgeSetting, saveTouchEdge, paperStyle, touchPaging, textRange, annotationSelection, chapterTextLayers, highlightColors, paintHighlights, pdfTextLayers, watchPDFLayers, pdfDisplayMode, pdfDisplayModes, restorePDFDisplay, setPDFDisplay, searchSections, searchPDF, notesText, saveText, readAloud } from './readingTools.js';
 import { zoomText } from './readerZoom.js';
+import { autoScrollRate, autoScrollRateKey, autoScrollRates, startAutoScroll } from './autoScroll.js';
 const host = window.OfflineHost;
 const send = (action, data={}) => host.postMessage(JSON.stringify({action,...data}));
 const audio = (action, data={}) => send('audio',{command:{action,...data}});
@@ -276,9 +277,9 @@ let entries=[],opened,view,media,wake,generation=0,flush,player,playing,items,qu
 let list=read('wackybooks-list-mode',false),brightness=0;
 const dark=localStorage.getItem('wackybooks-color-mode');
 document.documentElement.classList.toggle('dark',dark==='dark'||(!dark&&matchMedia('(prefers-color-scheme: dark)').matches));
-let scrollTimer, decorationTimer;
+let stopAuto, decorationTimer;
 function close() {
-  refreshOpenHighlights=null;clearInterval(scrollTimer);scrollTimer=null;clearTimeout(decorationTimer);
+  refreshOpenHighlights=null;stopAuto?.();clearTimeout(decorationTimer);
   if(opened)stopNarration(send);
   media?.flush?.();
   flush?.();flush=null;generation++;wake?.abort();
@@ -889,6 +890,9 @@ async function show(e,override) {
         setPDFDisplay(main.querySelector('iframe')?.contentWindow?.PDFViewerApplication,value));
       pdfLayout.setAttribute('aria-label','PDF 显示方式');
       const speed=select({'0.5':'0.5×',1:'1×',1.5:'1.5×',2:'2×'},read('wb-read-rate',1),v=>write('wb-read-rate',+v));
+      speed.setAttribute('aria-label','朗读速度');
+      const autoRate=select(autoScrollRates,autoScrollRate(read(autoScrollRateKey,1)),v=>write(autoScrollRateKey,autoScrollRate(v)));
+      autoRate.setAttribute('aria-label','自动翻阅速度');
       const custom=localStorage.getItem('wb-custom-font');
       const picker=Object.assign(node('input'),{type:'file',accept:'.ttf,.otf,.woff,.woff2',hidden:true});
       picker.onchange=async()=>{try{await importFont(picker.files[0]);options();decorate();}catch(e){alert('无法设置字体。'+e.message);}};
@@ -920,15 +924,21 @@ async function show(e,override) {
         }
       }
       drawTouch(gesture.value);
-      panel('阅读设置',brightnessLabel,system,...(format==='pdf'?[pdfLayout]:[font,picker,button('导入字体',()=>picker.click()),...(custom?[button('移除字体',async()=>{await forgetFont();options();decorate();})]:[]),line,paper,colors,margin]),gesture,touchOptions,node('p','朗读与自动翻阅速度'),speed,button('朗读',()=>{
+      panel('阅读设置',brightnessLabel,system,...(format==='pdf'?[pdfLayout]:[font,picker,button('导入字体',()=>picker.click()),...(custom?[button('移除字体',async()=>{await forgetFont();options();decorate();})]:[]),line,paper,colors,margin]),gesture,touchOptions,node('p','朗读速度'),speed,button('朗读',()=>{
         const text=root()?.innerText;if(!text)return alert('当前内容没有可朗读的文字');audio('pause');stopNarration(send);readAloud(text,send,+speed.value);dialog.close();
       }),...(sections()?[button('从本章连续朗读',()=>continuous()),
-        ...(narrationBookmark(speechKey,p.ContentVersion)?[button('继续上次朗读',()=>continuous(true))]:[])]:[]),button('停止朗读',()=>stopNarration(send)),button(scrollTimer?'停止自动翻阅':'自动翻阅',()=>{
-        dialog.close();if(scrollTimer){clearInterval(scrollTimer);scrollTimer=null;return;}
-        let turned=Date.now();scrollTimer=setInterval(()=>{if(document.hidden||dialog.open)return;
-          if(main.scrollTop+main.clientHeight<main.scrollHeight-1)main.scrollBy(0,+speed.value*2);
-          else if(view?.turn && Date.now()-turned>=18000/+speed.value){turn(true);turned=Date.now();}
-        },100);
+        ...(narrationBookmark(speechKey,p.ContentVersion)?[button('继续上次朗读',()=>continuous(true))]:[])]:[]),button('停止朗读',()=>stopNarration(send)),autoRate,button(stopAuto?'停止自动翻阅':'自动翻阅',()=>{
+        dialog.close();
+        if(stopAuto){stopAuto();return;}
+        stopAuto=startAutoScroll({
+          container:()=>main.querySelector(':scope > .article')?main:null,
+          atEnd:()=>view?.atEnd?.()===true,
+          canTurn:()=>!!view?.turn,
+          advance:()=>turn(true),
+          paused:()=>dialog.open || session!==generation || view?.loading?.(),
+          rate:()=>read(autoScrollRateKey,1),
+          stopped:()=>{stopAuto=null;},
+        });
       }));
     };
     const highlights=new Map();
@@ -1071,7 +1081,8 @@ async function show(e,override) {
         const app=frame.contentWindow.PDFViewerApplication;
         app.initializedPromise.then(()=>app.eventBus.on('documentinit',()=>{
           restorePDFDisplay(app);
-          app.page=Math.min(app.pagesCount,p.Position+1);view={turn:f=>{app.page=Math.min(app.pagesCount,Math.max(1,app.page+(f?1:-1)));}};
+          app.page=Math.min(app.pagesCount,p.Position+1);view={atEnd:()=>app.page>=app.pagesCount,
+            turn:f=>{app.page=Math.min(app.pagesCount,Math.max(1,app.page+(f?1:-1)));}};
           app.eventBus.on('pagechanging',({pageNumber})=>{
             const complete=pageNumber===app.pagesCount;
             save(pageNumber-1,complete?100:Math.min(99,Math.floor(100*pageNumber/app.pagesCount)),{V:1},complete);
@@ -1105,12 +1116,14 @@ async function show(e,override) {
         }
         index=i;footer.querySelector('span').textContent=(i+1)+' / '+pages;
       };
-      article.onclick=ev=>{const a=ev.target.closest('[data-chapter]');if(a){ev.preventDefault();go(+a.dataset.chapter,a.dataset.fragment);}};
-      main.append(article);view={go,turn:f=>go(index+(f?1:-1))};
+      article.onclick=ev=>{const a=ev.target.closest('[data-chapter]');if(a){ev.preventDefault();choose(+a.dataset.chapter,a.dataset.fragment);}};
+      let changing=0;
+      async function choose(...args){changing++;try{return await go(...args);}finally{changing--;}}
+      main.append(article);view={go:choose,atEnd:()=>index===pages-1,loading:()=>changing>0,turn:f=>choose(index+(f?1:-1))};
       if(rows){view.titles={length:pages};view.sectionText=i=>[rows[0],...rows.slice(i*50+1,i*50+51)].flat().join('');}
       directoryControl({items:e.outline,page:()=>Math.max(0,index),count:()=>pages,
         titleAt:i=>e.titles?.[i]||(rows?'第 '+(i+1)+' 页':'第 '+(i+1)+' 节'),
-        jump:go,navigate:item=>go(item.index,item.fragment),signal:wake.signal});
+        jump:choose,navigate:item=>choose(item.index,item.fragment),signal:wake.signal});
       const start=Math.max(0,Math.min(pages-1,rows?Math.floor(p.Position/50):p.Position));
       await go(start,undefined,p.Locator);
       if(session===generation){
@@ -1156,9 +1169,9 @@ async function show(e,override) {
       },{signal:wake.signal});
       return;
     }
-    let moved=false,currentIndex=p.Position,count=0;
+    let moved=false,currentIndex=p.Position,count=0,reachedEnd=false;
     for(const type of ['pointerdown','touchstart','keydown'])main.addEventListener(type,()=>{moved=true;},{signal:wake.signal,passive:true});
-    const update=(i,n,percent,cfi,complete)=>{if(session!==generation)return;currentIndex=i;count=n;footer.querySelector('span').textContent=(i+1)+' / '+n;if(moved)save(i,complete?100:Math.min(99,percent),{V:1,CFI:cfi,Encoding:e.encoding},complete);};
+    const update=(i,n,percent,cfi,complete)=>{if(session!==generation)return;currentIndex=i;count=n;reachedEnd=complete===true;footer.querySelector('span').textContent=(i+1)+' / '+n;if(moved)save(i,complete?100:Math.min(99,percent),{V:1,CFI:cfi,Encoding:e.encoding},complete);};
     const fail=()=>{if(session===generation)main.append(node('p','无法加载章节'));};
     const reader=['txt','epub'].includes(format)?await (await import('/prose-reader.js')).openProse(main,response,format,p.Position,wake.signal,update,fail,scale,p.Locator?.CFI):
       await (await import('/vendor/readers/foliate.js')).openFoliate(main,response,p.Position,(i,n,f,cfi)=>update(i,n,Math.round(f*100),cfi,i===n-1 && f>=1),fail,wake.signal,format,scale,p.Locator?.CFI);
@@ -1168,7 +1181,7 @@ async function show(e,override) {
       jump:i=>{moved=true;reader.go(i);},
       navigate:item=>{moved=true;if(item.target!=null)reader.goOutline(item.target);else reader.go(item.index);},
       signal:wake.signal});
-    view={...reader,go:i=>{moved=true;reader.go(i);},locate:reader.locate?((i,r)=>{moved=true;reader.locate(i,r);}):undefined,turn:f=>{moved=true;reader.turn(f);}};footer.hidden=false;refreshHighlights();
+    view={...reader,atEnd:()=>reachedEnd,go:i=>{moved=true;reader.go(i);},locate:reader.locate?((i,r)=>{moved=true;reader.locate(i,r);}):undefined,turn:f=>{moved=true;reader.turn(f);}};footer.hidden=false;refreshHighlights();
   } catch {if(session===generation)main.append(node('p','文件无法打开，请联网后重新下载或使用兼容播放。'));}
 }
 send('list');

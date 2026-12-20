@@ -9,6 +9,7 @@ import { sectionPrefetch } from '../lib/sectionPrefetch.js';
 
 export function useReader({ api, catalog, signed, identity, notice, sync, onLogout }, { page, book }, audio) {
   const position = ref(0), progress = ref(null), pageCount = ref(null), textReader = ref(null);
+  const reachedEnd=ref(false);
   const proseReader = ref(null), foliateReader = ref(null), imageHost = ref(null), imageSource = ref(null), videoSource = ref(null);
   let readerView;
   let csvPageSize = 50;
@@ -255,6 +256,7 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
     previewError.value = '';
     pageCount.value = null;
     progress.value = null;
+    reachedEnd.value=false;
     const item = id && book.value;
     if (!item) return;
     await lastSave;
@@ -397,6 +399,7 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
           const view = await openFoliate(foliateReader.value, response, position.value,
             (index, count, fraction, cfi) => {
               if (generation !== readerGeneration) return;
+              reachedEnd.value=index===count-1 && fraction>=1;
               const percent = Math.round(100 * (Number.isFinite(fraction) ? fraction : (index + 1) / count));
               const changed = index !== position.value || percent !== progress.value || cfi !== locator?.CFI;
               locator = cfi ? { V: 1, CFI: cfi, Encoding: detectedEncoding.value } : null;
@@ -429,8 +432,9 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
             readerView = undefined;
           };
           const view = await openProse(proseReader.value, response, item.Format, position.value, controller.signal,
-            (index, count, percent, cfi) => {
+            (index, count, percent, cfi, complete) => {
               if (generation !== readerGeneration) return;
+              reachedEnd.value=complete===true;
               const changed = index !== position.value || percent !== progress.value || cfi !== locator?.CFI;
               locator = cfi ? { V: 1, CFI: cfi, Encoding: detectedEncoding.value } : null;
               position.value = index;
@@ -657,5 +661,5 @@ export function useReader({ api, catalog, signed, identity, notice, sync, onLogo
     if(compatibleVideo.value)readerView?.restart?.(true);
     else {retryPlayback=true;compatibleVideo.value=true;}
   }
-  return { prefetchNext, jumpFromLibrary, chmScroll, sections, annotationFrame, fallbackVideo, nativePosition, handoffVideo, mark, jump, markNavigation, pdfStart, pdfPage, zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, seekVideo, selectAudio, selectSubtitle, delaySubtitle, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
+  return { reachedEnd, prefetchNext, jumpFromLibrary, chmScroll, sections, annotationFrame, fallbackVideo, nativePosition, handoffVideo, mark, jump, markNavigation, pdfStart, pdfPage, zoom, canZoom, paginatedBook, compatibleVideo, videoWarning, videoState, retryVideo, restartVideo, seekVideo, selectAudio, selectSubtitle, delaySubtitle, chmTitles, chmBody, chmReader, followCHMLink, txtEncoding, detectedEncoding, position, progress, pageCount, textReader, proseReader, imageHost, imageSource, videoSource, foliateReader, csvRows, csvPageCount, csvPageRows, configPreview, markdownPreview, imageReady, imageFormats, previewBusy, previewError, setPage, turnProse, changeCsvPage, toggleImageFullscreen, textScroll };
 }

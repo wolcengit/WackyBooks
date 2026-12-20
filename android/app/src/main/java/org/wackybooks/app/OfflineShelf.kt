@@ -832,7 +832,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 }
                 WebResourceResponse(mime,null,if (range==null) 200 else 206,if (range==null) "OK" else "Partial Content",headers,bounded)
             } else {
-                if (!path.startsWith("vendor/") && path !in listOf("offline.html","documents.js","readingTools.js","readerZoom.js","offline.js","prose-reader.js","appearance.css")) return empty
+                if (!path.startsWith("vendor/") && path !in listOf("offline.html","documents.js","readingTools.js","readerZoom.js","autoScroll.js","offline.js","prose-reader.js","appearance.css")) return empty
                 val mime=when(path.substringAfterLast('.')) {
                     "mjs","js" -> "text/javascript"
                     "css" -> "text/css"

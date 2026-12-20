@@ -1,6 +1,7 @@
 <script setup>
 import { fontStyle, importFont, forgetFont, narrate, stopNarration, narrationBookmark, paperThemes, touchModes, touchEdgeSizes, touchEdgeActions, touchEdgeSetting, saveTouchEdge, paperStyle, touchPaging, textRange,annotationSelection,chapterTextLayers,highlightColors,highlightPalette,paintHighlights,pdfTextLayers,watchPDFLayers,readerBrightness,readerBrightnessKey,pdfDisplayMode,pdfDisplayModes,setPDFDisplay,searchSections,searchPDF,notesText,saveText,readAloud } from '../lib/readingTools.js';
 import { clock } from '../composables/useAudio.js';
+import { autoScrollRate, autoScrollRateKey, autoScrollRates, startAutoScroll } from '../lib/autoScroll.js';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Bookmark, Share2 } from '@lucide/vue';
 import { client, listen, send } from '../platform/index.js';
@@ -103,22 +104,29 @@ async function load() {
 const conflictNote=ref(null), editing=ref(null), filter=ref(''), history=ref([]), hits=ref([]), nextHit=ref(null), busy=ref(false), speed=ref(1);
 const visible=computed(()=>marks.value.filter(m=>[m.Note,m.Quote].join(' ').toLowerCase().includes(filter.value.toLowerCase())));
 const nativeSend=()=>client.capabilities>=3?send:null;
-let offset=0, selectedPosition, search,scrollTimer;
-const auto=ref(false);
+let offset=0, selectedPosition, search,stopAuto;
+const auto=ref(false), scrollSpeed=ref(autoScrollRate(localStorage.getItem(autoScrollRateKey)));
+watch(scrollSpeed,value=>localStorage.setItem(autoScrollRateKey,String(autoScrollRate(value))));
+const pdfReader=()=>document.querySelector('.reader iframe[title="PDF 阅读器"]')?.contentWindow?.PDFViewerApplication;
+const scrollContainer=()=>reader.textReader.value||reader.chmReader.value;
 function scroll(){
-  clearInterval(scrollTimer);auto.value=!auto.value;
-  if(!auto.value)return;
+  if(stopAuto){stopAuto();return;}
+  auto.value=true;
   dialog.value.close();
-  scrollTimer=setInterval(()=>{
-    if(document.hidden || dialog.value?.open)return;
-    const el=reader.textReader.value||reader.chmReader.value;
-    if(el){
-      if(el.scrollTop+el.clientHeight<el.scrollHeight-1)el.scrollBy(0,Math.round(speed.value*2));
-      else if(reader.pageCount.value && !reader.previewBusy.value && reader.position.value+1<reader.pageCount.value)reader.setPage(reader.position.value+1);
-      else if(!reader.previewBusy.value){clearInterval(scrollTimer);auto.value=false;}
-    }
-    else turn(true);
-  },reader.textReader.value||reader.chmReader.value?100:Math.round(18000/speed.value));
+  stopAuto=startAutoScroll({
+    container:scrollContainer,
+    paused:()=>dialog.value?.open || reader.previewBusy.value,
+    canTurn:()=>!!(pdfReader()?.pagesCount || reader.csvPageCount.value || reader.pageCount.value),
+    atEnd:()=>{
+      const pdf=pdfReader();
+      if(pdf?.pagesCount)return pdf.page>=pdf.pagesCount;
+      const size=reader.csvPageCount.value || (scrollContainer()?reader.pageCount.value:0);
+      return size ? reader.position.value>=size-1 : reader.reachedEnd.value;
+    },
+    advance:()=>turn(true),
+    rate:()=>scrollSpeed.value,
+    stopped:()=>{stopAuto=undefined;auto.value=false;},
+  });
 }
 const custom=ref(localStorage.getItem('wb-custom-font')),picker=ref(null);
 const background=ref(localStorage.getItem('wb-bg')||'#f5ebd5'),ink=ref(localStorage.getItem('wb-ink')||'#372c20');
@@ -219,7 +227,7 @@ async function locate(hit){
 }
 function turn(forward) {
   if (!reading || dialog.value?.open) return;
-  const pdf = document.querySelector('.reader iframe[title="PDF 阅读器"]')?.contentWindow?.PDFViewerApplication;
+  const pdf = pdfReader();
   if (pdf) pdf.page = Math.min(pdf.pagesCount, Math.max(1,pdf.page+(forward?1:-1)));
   else if (reader.csvPageCount.value) reader.changeCsvPage(Math.min(reader.csvPageCount.value-1,Math.max(0,reader.position.value+(forward?1:-1))));
   else if (reader.pageCount.value) reader.turnProse(forward);
@@ -236,7 +244,7 @@ onMounted(()=>{
   if(item.Format==='pdf'&&host)watchPDFLayers(host,schedule,gestures.signal);
 });
 window.addEventListener('wb:locatorFallback',()=>{session.notice.value='原定位已失效，已按章节或页码恢复';},{signal:gestures.signal});
-onUnmounted(()=>{clearInterval(scrollTimer);search?.abort();if(reading)stopNarration(nativeSend());gestures.abort();paintHighlights(highlights,[],[]);send('reading',{value:false});clearTimeout(timer);document.removeEventListener('load',schedule,true);document.getElementById('wb-reading-style')?.remove();document.querySelector('.reader')?.style.removeProperty('--reader-content-filter');});
+onUnmounted(()=>{stopAuto?.();search?.abort();if(reading)stopNarration(nativeSend());gestures.abort();paintHighlights(highlights,[],[]);send('reading',{value:false});clearTimeout(timer);document.removeEventListener('load',schedule,true);document.getElementById('wb-reading-style')?.remove();document.querySelector('.reader')?.style.removeProperty('--reader-content-filter');});
 function nativeVideo() {
   reader.handoffVideo();audio.pause();
   const state=reader.videoState.value;
@@ -265,9 +273,10 @@ listen('videoState',s=>{if(s.id===item.ID){if(s.error){session.notice.value=s.er
       <button class="jump" v-for="h in hits" :key="h.index+'-'+h.offset" @click="locate(h)">{{ h.index+1 }} · {{ h.snippet }}</button>
       <button v-if="nextHit" :disabled="busy" @click="find(true)">继续搜索</button>
     </div>
-    <section class="wrap"><select v-model.number="speed" aria-label="朗读与滚屏速度"><option v-for="n in [0.5,1,1.5,2]" :key="n" :value="n">{{ n }}×</option></select>
+    <section class="wrap"><select v-model.number="speed" aria-label="朗读速度"><option v-for="n in [0.5,1,1.5,2]" :key="n" :value="n">{{ n }}×</option></select>
       <button v-if="client.capabilities>=3 || canSpeak" @click="speak">朗读</button><button v-if="(client.narration || !client.capabilities && canSpeak) && reader.sections()" @click="continuous()">从本章连续朗读</button>
       <button v-if="canResumeSpeech && (client.narration || !client.capabilities && canSpeak) && reader.sections()" @click="continuous(true)">继续上次朗读</button><button v-if="client.capabilities>=3 || canSpeak" @click="stopNarration(nativeSend())">停止朗读</button>
+      <select v-model.number="scrollSpeed" aria-label="自动翻阅速度"><option v-for="(label,value) in autoScrollRates" :key="value" :value="Number(value)">{{ label }}</option></select>
       <button @click="scroll">{{ auto?'停止自动翻阅':'自动翻阅' }}</button>
     </section>
     <section class="wrap">

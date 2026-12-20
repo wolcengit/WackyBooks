@@ -88,6 +88,7 @@ def serve(route):
             return route.fulfill(body=content,content_type='video/webm',headers={'Accept-Ranges':'bytes'})
         return route.fulfill(body=content,content_type='text/plain')
     if path=='appearance.css':return route.fulfill(path=ROOT/'frontend/src/styles/appearance.css',content_type='text/css')
+    if path=='autoScroll.js':return route.fulfill(path=ROOT/'frontend/src/lib/autoScroll.js',content_type='text/javascript')
     if path=='readerZoom.js':return route.fulfill(path=ROOT/'frontend/src/lib/readerZoom.js',content_type='text/javascript')
     if path=='readingTools.js':return route.fulfill(path=ROOT/'frontend/src/lib/readingTools.js',content_type='text/javascript')
     file = (BUNDLES if path.startswith('vendor/') or path=='prose-reader.js' else ASSETS) / path
@@ -710,3 +711,29 @@ with sync_playwright() as p, p.chromium.launch() as browser:
       }finally{frames.forEach(frame=>frame.remove());}
     }""")
     print('PASS duplicate quote isolation between mounted chapter documents')
+
+
+    auto = browser.new_page(viewport={'width':360,'height':740})
+    auto.route('**/*',serve)
+    auto.add_init_script('window.items='+json.dumps(items)+";window.OfflineHost={postMessage(raw){\n      const m=JSON.parse(raw);\n      if(m.action==='list')queueMicrotask(()=>this.onmessage({data:JSON.stringify({items,free:100,used:10})}));\n    }};\n    ")
+    auto.goto('https://offline.test/offline.html')
+    auto.get_by_text('txt example',exact=True).click()
+    auto.get_by_text('Part one',exact=True).wait_for()
+    auto.get_by_role('button',name='设置',exact=True).click()
+    auto.get_by_label('朗读速度',exact=True).select_option('0.5')
+    auto.get_by_label('自动翻阅速度',exact=True).select_option('2')
+    auto.get_by_role('button',name='自动翻阅',exact=True).click()
+    auto.get_by_text('Part two',exact=True).wait_for()
+    auto.wait_for_timeout(200)
+    auto.get_by_role('button',name='设置',exact=True).click()
+    assert auto.get_by_role('button',name='自动翻阅',exact=True).is_visible()
+    assert auto.get_by_label('朗读速度',exact=True).input_value()=='0.5'
+    assert auto.get_by_label('自动翻阅速度',exact=True).input_value()=='2'
+    auto.reload()
+    auto.get_by_text('txt example',exact=True).click()
+    auto.get_by_text('Part two',exact=True).wait_for()
+    auto.get_by_role('button',name='设置',exact=True).click()
+    assert auto.get_by_label('自动翻阅速度',exact=True).input_value()=='2'
+    assert auto.get_by_role('button',name='自动翻阅',exact=True).is_visible()
+    auto.close()
+    print('PASS offline automatic scrolling stops at the end and retains its own speed across reload')

@@ -33,7 +33,7 @@ dependencies {
 // come from the selected WackyBooks server.
 val readerAssets = tasks.register<Sync>("readerAssets") {
     from("../../frontend/src/styles") { include("appearance.css") }
-    from("../../frontend/src/lib"){ include("readingTools.js","readerZoom.js") }
+    from("../../frontend/src/lib"){ include("readingTools.js","readerZoom.js","autoScroll.js") }
     from("../../internal/webui/dist") {
         include("vendor/pdfjs/**", "vendor/readers/pdf-compat.js", "vendor/readers/prose.js", "vendor/readers/foliate.js",
             "vendor/readers/markdown.js", "vendor/readers/csv.js", "vendor/readers/*LICENSE*", "prose-reader.js")
