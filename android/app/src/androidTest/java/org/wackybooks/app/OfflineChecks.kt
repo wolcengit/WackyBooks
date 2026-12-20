@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines, comic and Office downloads, and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek, completed replay, HDR download parameters, downloaded text subtitles, subtitle timing and style, and offline decode fallback, isolated legacy site switching, restored OIDC callback, scoped HTTPS book links, widget track controls, fixed online audio queue, playback recovery with ticket renewal and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -348,10 +348,28 @@ class OfflineChecks:Instrumentation() {
             checkVideoCheckpoint(shelf)
             checkLegacySiteSwitch()
             checkMobileLoginRecovery(site,verifier,oidcAccepted)
+            checkHTTPSBookLink()
         } finally {
             server.close();responder.join(1000);shelf.clear()
             runOnMainSync { CookieManager.getInstance().setCookie(site.origin,"wacky_session=; Max-Age=0; Path=/") }
         }
+    }
+
+    private fun checkHTTPSBookLink(){
+        val bound="books.example.org"
+        fun parse(url:String,active:String?=null,host:String?=bound)=HTTPSBookLink.parse(android.net.Uri.parse(url),active,host)
+        val cold=requireNotNull(parse("https://$bound/open/book/37"))
+        check(cold.site.origin=="https://$bound" && cold.route=="read/37")
+        check(parse("https://$bound:443/open/book/37")?.id==37L)
+        check(parse("https://$bound:8443/open/book/37")==null)
+        check(parse("https://$bound:8443/open/book/37",active="https://$bound:8443",host=null)?.id==37L)
+        for(bad in listOf("http://$bound/open/book/37","https://$bound.evil.test/open/book/37",
+            "https://someone@$bound/open/book/37","https://$bound/open/book/0","https://$bound/open/book/37/extra",
+            "https://$bound/open/book/%33%37","https://$bound/open/book/9223372036854775808"))check(parse(bad)==null){bad}
+        @Suppress("DEPRECATION")
+        val manifestHost=targetContext.packageManager.getApplicationInfo(targetContext.packageName,android.content.pm.PackageManager.GET_META_DATA)
+            .metaData?.getString("org.wackybooks.APP_LINK_HOST")
+        if(manifestHost==bound)check(parse("https://$bound/open/book/37",host=manifestHost)?.route=="read/37")
     }
 
     private fun checkMobileLoginRecovery(site:Site,verifier:String,accepted:CountDownLatch){

@@ -119,6 +119,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 通用安装包不绑定站点域名。如管理自己的 HTTPS 域名，可用 `WACKY_ANDROID_LINK_HOST=books.example.org ./build.sh --local` 同时构建绑定该域名的安装包和服务端。反向代理需放行 `/.well-known/assetlinks.json` 和 `/open/book/`。使用预制 APK 时须确保其已编入同一域名。浏览器仍可通过分享链接打开阅读页面，访问权限照常检查。
 
+首次从已绑定域名打开书籍时，App 会确认连接目标站点，并在登录后打开对应书籍。切换至其他站点需确认。开启应用锁时须先解锁。上线验收需用实际域名和该安装包的签名证书核对关联文件，并在 Android 上检查系统是否选择 App。
+
 ## 部署与回退
 
 Go 与 Docker 继续使用已提交的前端产物，不依赖 Gradle。修改网页后在 `frontend` 运行 `npm ci && npm run build`。修改独立阅读器后在 `frontend/readers` 运行同样的命令。再构建 Go 和 APK。升级 PDF.js 时要保留查看器、渲染器和 worker 对 `pdf-compat.js` 的导入，并复测旧 WebView 的页面尺寸与工具栏。

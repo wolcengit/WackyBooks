@@ -13,6 +13,7 @@
     <application android:label="WackyBooks" android:theme="@style/AppTheme"
         android:icon="@mipmap/launcher" android:allowBackup="false"
         android:usesCleartextTraffic="true">
+        <meta-data android:name="org.wackybooks.APP_LINK_HOST" android:value="${linksHost}" />
         <receiver android:name=".LibraryWidget" android:exported="false" android:label="WackyBooks">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/library_widget" />

@@ -115,15 +115,22 @@ class MainActivity : Activity() {
         for(name in listOf("awake","volume","lock")) data.put(name,prefs.getBoolean(name,false))
         if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))bridge?.postMessage(data.toString())
     }
+    private var deferredBookLink:HTTPSBookLink?=null
+    private fun unlocked(){
+        locked=false;root.visibility=View.VISIBLE
+        val link=deferredBookLink
+        deferredBookLink=null
+        if(link!=null)openBookLink(link) else handleLogin()
+    }
     private fun unlock() {
         if(authenticating || !locked) return
         val manager=getSystemService(android.app.KeyguardManager::class.java)
-        if(!manager.isDeviceSecure) { locked=false;root.visibility=View.VISIBLE;return }
+        if(!manager.isDeviceSecure) {unlocked();return}
         authenticating=true
         fun finishCheck(ok:Boolean) {
             authenticating=false
             if(!ok) {finish();return}
-            locked=false;root.visibility=View.VISIBLE
+            unlocked()
         }
         if(Build.VERSION.SDK_INT>=30) {
             val prompt=android.hardware.biometrics.BiometricPrompt.Builder(this).setTitle("解锁 WackyBooks")
@@ -146,8 +153,26 @@ class MainActivity : Activity() {
         if(intent.data?.scheme=="wackybooks" && intent.data?.host=="oidc") incoming=intent.data
         else shortcut(intent)
     }
+    private val linkHost by lazy {
+        @Suppress("DEPRECATION")
+        packageManager.getApplicationInfo(packageName,android.content.pm.PackageManager.GET_META_DATA)
+            .metaData?.getString("org.wackybooks.APP_LINK_HOST")
+    }
+    private fun openBookLink(link:HTTPSBookLink){
+        if(locked){deferredBookLink=link;return}
+        val configured=prefs.getString("origin",null)
+        fun open(){probe(link.site,true,requestedRoute=link.route)}
+        fun cancel(){if(web==null){if(configured==null)settings() else probe(Site(configured),true)}}
+        if(link.site.origin==configured)open()
+        else AlertDialog.Builder(this).setTitle("打开书库链接").setMessage("连接 "+link.site.origin+" 并打开书籍？")
+            .setPositiveButton("连接"){_,_->open()}.setNegativeButton("取消"){_,_->cancel()}
+            .setOnCancelListener{cancel()}.show()
+    }
     private fun shortcut(intent:Intent):Boolean {
-        val origin=prefs.getString("origin",null) ?: return false
+        val configured=prefs.getString("origin",null)
+        val appLink=if(intent.action==Intent.ACTION_VIEW)HTTPSBookLink.parse(intent.data,configured,linkHost) else null
+        if(appLink!=null){openBookLink(appLink);return true}
+        val origin=configured ?: return false
         if(intent.action=="org.wackybooks.RESUME") {
             val route=prefs.getString("last-read",null) ?: return false
             prefs.edit().putString("route",route).apply();disposeWeb();probe(Site(origin),true);return true
@@ -164,10 +189,6 @@ class MainActivity : Activity() {
         }
         if(intent.action=="org.wackybooks.OFFLINE" && prefs.contains("reader")) { offlineShelf(Site(origin));return true }
         val uri=intent.data ?: return false
-        if(uri.scheme=="https" && Site(origin).owns(uri) && uri.path.orEmpty().matches(Regex("/open/book/[1-9][0-9]*"))) {
-            prefs.edit().putString("route","read/"+uri.lastPathSegment).apply()
-            disposeWeb();probe(Site(origin),true);return true
-        }
         if(uri.scheme=="wackybooks" && uri.host=="read" && uri.lastPathSegment?.matches(Regex("[1-9][0-9]*"))==true && uri.getQueryParameter("site")==origin) {
             prefs.edit().putString("route","read/"+uri.lastPathSegment).apply()
             disposeWeb();probe(Site(origin),true);return true
@@ -269,7 +290,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun probe(target: Site, open: Boolean, status: TextView? = null) {
+    private fun probe(target: Site, open: Boolean, status: TextView? = null, requestedRoute:String?=null) {
         val generation = ++request
         worker.execute {
             val result = runCatching {
@@ -290,12 +311,14 @@ class MainActivity : Activity() {
                         if(generation!=request||isDestroyed)return false
                         val edit=prefs.edit().putString("origin",target.origin).putStringSet("recent",recent.toSet())
                         if(changingSite)edit.remove("route").remove("last-read").remove("reader").remove("widget")
+                        if(requestedRoute!=null)edit.putString("route",requestedRoute)
                         return edit.commit()
                     }
                     fun opened(){
                         if(generation!=request || isDestroyed)return
                         mobileOIDC=result.getOrThrow().optBoolean("mobileOIDC")
                         if(changingSite)LibraryWidget.refresh(this)
+                        if(requestedRoute!=null)disposeWeb()
                         openSite(target)
                     }
                     if(changingSite){
@@ -1017,7 +1040,7 @@ class MainActivity : Activity() {
             fileCallback?.onReceiveValue(uri?.let {arrayOf(it)});fileCallback=null;return
         }
         if(code==51){actions.saved(result,data);return}
-        if(code==44) { authenticating=false;if(result==RESULT_OK) {locked=false;root.visibility=View.VISIBLE} else finish();return }
+        if(code==44) {authenticating=false;if(result==RESULT_OK)unlocked() else finish();return}
         if(code!=42)return
         val (target,source,reader)=download ?: return
         download=null
