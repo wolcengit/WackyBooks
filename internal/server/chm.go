@@ -213,7 +213,7 @@ func serveCHM(w http.ResponseWriter, r *http.Request, b Book, f *os.File, info o
 			return
 		}
 		w.Header().Set("Content-Type", kind)
-		w.Write(data)
+		offlineBytes(w, r, data)
 		return
 	}
 	body, err := idx.render(entries[n].name, data, fmt.Sprintf("/api/book/%d/resource?index=", b.ID))

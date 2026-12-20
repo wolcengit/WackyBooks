@@ -80,7 +80,16 @@ func previewFile(w http.ResponseWriter, r *http.Request, f *os.File, format stri
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Text-Pages", strconv.FormatInt(count, 10))
 		w.Header().Set("X-Text-Page", strconv.FormatInt(page, 10))
-		http.ServeContent(w, r, "preview.txt", time.Time{}, io.NewSectionReader(f, start, end-start))
+		if offlineRequest(r) {
+			data, err := io.ReadAll(io.NewSectionReader(f, start, end-start))
+			if err != nil {
+				fail(w, 422, "无法读取文本预览")
+				return true
+			}
+			offlineBytes(w, r, data)
+		} else {
+			http.ServeContent(w, r, "preview.txt", time.Time{}, io.NewSectionReader(f, start, end-start))
+		}
 		return true
 	}
 	logFailure(w, "preview_limit", nil)

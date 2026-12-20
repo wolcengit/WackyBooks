@@ -106,5 +106,10 @@ func serveMIDI(w http.ResponseWriter, r *http.Request, f *os.File) {
 		return
 	}
 	w.Header().Set("Content-Type", "audio/wav")
+	if _, ok := w.(*artifactWriter); ok {
+		_, _ = wav.Seek(0, io.SeekStart)
+		_, _ = io.Copy(w, wav)
+		return
+	}
 	http.ServeContent(w, r, "track.wav", st.ModTime(), wav)
 }

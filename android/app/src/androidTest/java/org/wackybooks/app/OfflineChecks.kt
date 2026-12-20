@@ -34,10 +34,12 @@ class OfflineChecks:Instrumentation() {
         val corruptRange=java.util.concurrent.atomic.AtomicBoolean(false)
         val rejectedRange=java.util.concurrent.atomic.AtomicBoolean(false)
         val attachmentRequests=java.util.concurrent.ConcurrentHashMap<String,Int>()
+        val strongRanges=java.util.concurrent.CopyOnWriteArrayList<String>()
         val requests=java.util.concurrent.CopyOnWriteArrayList<Int>()
         val audioSynced = CountDownLatch(1)
         val fileVersion=java.util.concurrent.atomic.AtomicReference("v1")
         val video=context.assets.open("resume.webm").use { it.readBytes() }
+        val convertedVideo=ByteArray(200000){video[it%video.size]}
         val samples = ByteArray(20 * 8000 * 2)
         val wave = ByteBuffer.allocate(44 + samples.size).order(ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(36 + samples.size).put("WAVEfmt ".toByteArray())
@@ -50,11 +52,22 @@ class OfflineChecks:Instrumentation() {
                     val input=it.getInputStream().buffered()
                     fun line()=generateSequence { input.read().takeIf { b->b>=0 && b!=10 } }
                         .map { b->b.toChar() }.joinToString("").trimEnd('\r')
-                    val url=line().split(' ')[1]
+                    val wireURL=line().split(' ')[1]
+                    val url=wireURL.removeSuffix("&offline=1").removeSuffix("?offline=1")
                     val headers=generateSequence {line()}.takeWhile {h->h.isNotEmpty()}.toList()
                     val range=headers.firstOrNull {h->h.startsWith("Range:",true)}?.substringAfter("bytes=")?.substringBefore('-')?.toInt() ?: 0
                     val attachment=url.substringBefore('?').takeIf {it.startsWith("/api/book/10/")}
                     val attempts=attachment?.let {attachmentRequests.merge(it,1,Int::plus)}
+                    val preparing=attachment=="/api/book/10/file" && attempts==1
+                    val tag=when(attachment){
+                        "/api/book/10/file" -> "\"video-fixture\""
+                        "/api/book/10/subtitle" -> "\"subtitle-fixture\""
+                        else -> null
+                    }
+                    if(range>0 && tag!=null){
+                        check(headers.any {h->h.equals("If-Range: $tag",true)})
+                        strongRanges.add(attachment)
+                    }
                     val payload=when {
                         url=="/device.xml"->"""<root><device><friendlyName>TV</friendlyName><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/control</controlURL></service></device></root>""".toByteArray()
                         url=="/control"->"""<root><RelTime>00:12:34</RelTime></root>""".toByteArray()
@@ -78,21 +91,28 @@ class OfflineChecks:Instrumentation() {
                             val part=url.substringAfterLast('=').toInt();requests.add(part);"part-$part".toByteArray()
                         }
                         url=="/api/book/9/file"->video.copyOfRange(range,video.size)
-                        attachment=="/api/book/10/file"->video
+                        attachment=="/api/book/10/file"->if(preparing)ByteArray(0) else convertedVideo.copyOfRange(range,convertedVideo.size)
                         attachment=="/api/book/10/cover"->"cover fixture".toByteArray()
-                        attachment=="/api/book/10/subtitle"->if(attempts==1)"WEB".toByteArray() else "WEBVTT\n".toByteArray()
+                        attachment=="/api/book/10/subtitle"->if(attempts==1)"WEB".toByteArray() else "WEBVTT\n".toByteArray().let { data->data.copyOfRange(range,data.size) }
                         url.contains("/file")->bytes.copyOfRange(range,bytes.size)
                         else->ByteArray(0)
                     }
-                    val total=if(url=="/api/book/9/file")video.size else bytes.size
+                    val total=when {
+                        url=="/api/book/9/file" -> video.size
+                        attachment=="/api/book/10/file" -> convertedVideo.size
+                        attachment=="/api/book/10/subtitle" -> 7
+                        else -> bytes.size
+                    }
                     val status=if(range>0) {
                         resumed=true
                         val end=if(corruptRange.compareAndSet(true,false)){rejectedRange.set(true);total-2}else total-1
                         "206 Partial Content\r\nContent-Range: bytes $range-$end/$total"
-                    } else "200 OK"
+                    } else if(preparing) "202 Accepted" else "200 OK"
                     val pages=if(url.startsWith("/api/book/2/file"))"X-Text-Pages: 4\r\n" else ""
                     val length=if(attachment=="/api/book/10/subtitle" && attempts==1)7 else payload.size
-                    val out=it.getOutputStream();out.write("HTTP/1.1 $status\r\nConnection: close\r\n${pages}Content-Length: $length\r\n\r\n".toByteArray());out.write(payload);out.flush()
+                    val transferHeaders=(if(preparing)"X-Wacky-Preparing: 1\r\nRetry-After: 1\r\n" else "")+
+                        (tag?.let {"ETag: $it\r\n"} ?: "")
+                    val out=it.getOutputStream();out.write("HTTP/1.1 $status\r\nConnection: close\r\n${pages}${transferHeaders}Content-Length: $length\r\n\r\n".toByteArray());out.write(payload);out.flush()
                 }}
             }
         }
@@ -142,11 +162,14 @@ class OfflineChecks:Instrumentation() {
             shelf.download(item){_,_->}
             check(shelf.entry("book-1")!!.getJSONObject("record").getString("ContentVersion")=="v3")
             val converted=JSONObject("""{"kind":"book","id":10,"format":"webm","title":"Conversion","convert":true,"subtitle":"s1"}""")
+            check(runCatching {shelf.download(converted){n,total->if(n in 1 until total)error("paused")}}.isFailure)
+            check(shelf.partial("book-10").length() in 1 until convertedVideo.size.toLong())
             check(runCatching {shelf.download(converted){_,_->}}.isFailure && shelf.file("book-10")==null)
             shelf.download(converted){_,_->}
-            check(attachmentRequests==mapOf("/api/book/10/file" to 1,"/api/book/10/cover" to 1,"/api/book/10/subtitle" to 2)) {attachmentRequests.toString()}
+            check(attachmentRequests==mapOf("/api/book/10/file" to 3,"/api/book/10/cover" to 1,"/api/book/10/subtitle" to 2)) {attachmentRequests.toString()}
+            check(strongRanges==listOf("/api/book/10/file","/api/book/10/subtitle")) {strongRanges.toString()}
             check(shelf.subtitle("book-10").readText()=="WEBVTT\n")
-            check(shelf.open("book-10").use {it.readBytes()}.contentEquals(video))
+            check(shelf.open("book-10").use {it.readBytes()}.contentEquals(convertedVideo))
             shelf.remove("book-10")
             fileVersion.set("v1")
             shelf.remove("book-1");check(shelf.list().length()==0)

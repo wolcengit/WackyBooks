@@ -1087,7 +1087,7 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 				if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
 					if header, err := previewHeader(f); err == nil && info.Size() <= 8<<20 && detectImage(header) != "" && fitsImage(io.NewSectionReader(f, 0, info.Size()), detectImage(header), 12_000_000) {
 						w.Header().Set("Content-Type", detectImage(header))
-						http.ServeContent(w, r, b.cover, info.ModTime(), f)
+						offlineFile(w, r, b.cover, f, info)
 						return
 					}
 				}
@@ -1133,22 +1133,26 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 		}
 		w.Header().Set("Content-Type", kind)
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(b.Path)}))
-		http.ServeContent(w, r, filepath.Base(b.Path), info.ModTime(), f)
+		offlineFile(w, r, filepath.Base(b.Path), f, info)
 	case "file":
 		logFields(w, slog.Int64("file_bytes", info.Size()))
 		if isVideo(b.Format) {
 			if r.URL.Query().Has("compat") {
-				serveCompatibleMP4(w, r, f, b)
+				if offlineRequest(r) {
+					serveOfflineVideo(w, r, b)
+				} else {
+					serveCompatibleMP4(w, r, f, b)
+				}
 				return
 			}
 			w.Header().Set("Content-Type", media.Video[b.Format].MIME)
-			http.ServeContent(w, r, filepath.Base(b.Path), info.ModTime(), f)
+			offlineFile(w, r, filepath.Base(b.Path), f, info)
 			return
 		}
 		if downloadOnly(b.Format) {
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.Header().Set("Content-Disposition", "attachment")
-			http.ServeContent(w, r, filepath.Base(b.Path), info.ModTime(), f)
+			offlineFile(w, r, filepath.Base(b.Path), f, info)
 			return
 		}
 		if r.URL.Query().Has("preview") && previewFile(w, r, f, b.Format, info.Size()) {
@@ -1179,7 +1183,7 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		}
-		http.ServeContent(w, r, filepath.Base(b.Path), info.ModTime(), f)
+		offlineFile(w, r, filepath.Base(b.Path), f, info)
 	case "cover":
 		if imageFormats[b.Format] && serveImage(w, r, f, b, info) {
 			return
@@ -1191,7 +1195,7 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 			cmd.ExtraFiles = []*os.File{f}
 			if data, err := cmd.Output(); err == nil {
 				w.Header().Set("Content-Type", "image/png")
-				w.Write(data)
+				offlineBytes(w, r, data)
 				return
 			} else {
 				if ctx.Err() != nil {
@@ -1210,7 +1214,7 @@ func serveBook(w http.ResponseWriter, r *http.Request, b Book) {
 					kind := http.DetectContentType(data)
 					if detectImage(data) != "" && fitsImage(bytes.NewReader(data), kind, 12_000_000) {
 						w.Header().Set("Content-Type", kind)
-						w.Write(data)
+						offlineBytes(w, r, data)
 						return
 					}
 				}
@@ -1246,7 +1250,7 @@ func serveImage(w http.ResponseWriter, r *http.Request, f *os.File, b Book, info
 		return false
 	}
 	w.Header().Set("Content-Type", kind)
-	http.ServeContent(w, r, filepath.Base(b.Path), info.ModTime(), f)
+	offlineFile(w, r, filepath.Base(b.Path), f, info)
 	return true
 }
 
@@ -1282,6 +1286,10 @@ func serveConvertedImage(w http.ResponseWriter, r *http.Request, f *os.File, inf
 		return false
 	}
 	w.Header().Set("Content-Type", "image/webp")
-	http.ServeContent(w, r, "preview.webp", info.ModTime(), bytes.NewReader(data))
+	if offlineRequest(r) {
+		offlineBytes(w, r, data)
+	} else {
+		http.ServeContent(w, r, "preview.webp", info.ModTime(), bytes.NewReader(data))
+	}
 	return true
 }

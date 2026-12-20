@@ -206,5 +206,5 @@ func writeVTT(w http.ResponseWriter, r *http.Request, data []byte) {
 		data = shiftVTT(data, delta)
 	}
 	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
-	w.Write(data)
+	offlineBytes(w, r, data)
 }

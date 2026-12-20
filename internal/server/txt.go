@@ -181,6 +181,6 @@ func serveTXT(w http.ResponseWriter, r *http.Request, f *os.File, size int64) er
 	}
 	w.Header().Set("X-Text-Encoding", name)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Write(data)
+	offlineBytes(w, r, data)
 	return nil
 }

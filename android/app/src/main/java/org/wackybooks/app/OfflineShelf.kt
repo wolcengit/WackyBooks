@@ -67,7 +67,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         if(!valid(key))return
         for(dir in setOf(directory,location(key))){File(dir,"$key.partial").delete();File(dir,"$key.sealed").delete()}
         if(!metadata(key).exists())settings.edit().remove(scope+key).apply()
-        for(ext in listOf("version","arttmp","subtmp","checkpoint","parts","sealed")) File(directory,"$key.$ext").delete()
+        for(ext in listOf("version","arttmp","subtmp","checkpoint","parts","sealed","etag")) File(directory,"$key.$ext").delete()
         File(directory,"$key.extra").deleteRecursively()
         File(directory,"$key.subparts").deleteRecursively()
         File(directory,"$key.imageparts").deleteRecursively()
@@ -298,8 +298,10 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 require(points.length()>1 && points.getLong(points.length()-1) in 1..tmp.length())
             }
         }.getOrNull() else null
-        val resume=saved!=null || !convert && format !in listOf("chm","txt","md","csv") && same
-        if(!resume) {checkpoint.delete();tmp.delete()}
+        val validator=File(directory,"$key.etag")
+        val legacyRange=!convert && format !in listOf("chm","txt","md","csv","mid","midi","tif","tiff","heic","heif","avif","svg")
+        val resume=same && (saved!=null || validator.isFile || legacyRange)
+        if(!resume) {checkpoint.delete();tmp.delete();validator.delete()}
         stamp.writeText(version)
         val meta=JSONObject().put("id",id).put("key",key).put("format",output).put("kind",kind)
             .put("favorite",choices?.optBoolean("favorite") ?: d.optBoolean("favorite")).put("tags",choices?.optJSONArray("tags") ?: d.optJSONArray("tags") ?: JSONArray())
@@ -325,35 +327,22 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             pending.writeText(data.toString());check(pending.renameTo(checkpoint))
         }
         fun transfer(url:String,append:Boolean,part:Int):Int {
-            val start=if(append) tmp.length() else 0L
-            val c=site.connect(url,cookie)
+            val (c,start)=requestBytes(url,cookie,tmp,validator,append && part==0,legacyRange && part==0) {
+                progress(tmp.length(),-1)
+            }
             try {
-                c.setRequestProperty("Accept-Encoding","identity")
-                if(start>0 && part==0) c.setRequestProperty("Range","bytes=$start-")
-                val status=c.responseCode
-                if(status==416 && start>0) {tmp.delete();c.disconnect();return transfer(url,false,part)}
-                if(status!=200 && status!=206) throw ResponseError(status)
-                if(status==206) {
-                    val range=Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(c.getHeaderField("Content-Range").orEmpty())
-                    val valid=range?.destructured?.let { (first,last,total) ->
-                        val end=last.toLongOrNull() ?: return@let false
-                        end>=start && first.toLongOrNull()==start && total.toLongOrNull()?.let {it-1==end}==true &&
-                            c.contentLengthLong==end-start+1
-                    }==true
-                    if(!valid || start==0L || part!=0) {
-                        if(start>0 && part==0){tmp.delete();c.disconnect();return transfer(url,false,part)}
-                        throw IOException("无效的下载范围")
-                    }
-                }
-                val keep=status==206 || part>0
+                if(c.responseCode!=200 && c.responseCode!=206) throw ResponseError(c.responseCode)
+                val keep=c.responseCode==206 || part>0
                 val length=c.contentLengthLong
-                val size=if(length<0) -1L else length+if(keep)start else 0L
+                val offset=if(part>0) tmp.length() else start
+                val size=if(length<0) -1L else length+if(keep)offset else 0L
                 require(length<0 || length<tmp.parentFile!!.usableSpace-32*1024*1024)
                 val count=c.getHeaderFieldInt("X-Text-Pages",1)
                 require(count in 1..100000)
                 c.getHeaderField("X-Text-Encoding")?.let { meta.put("encoding",it) }
                 c.inputStream.use { input -> FileOutputStream(tmp,keep).use { out ->
-                    val buf=ByteArray(65536);var done=if(keep)start else 0L
+                    if(part==0) saveValidator(validator,c)
+                    val buf=ByteArray(65536);var done=if(keep)offset else 0L
                     while(true) {
                         val n=input.read(buf);if(n<0) break
                         if(done/1048576!=(done+n)/1048576) check(tmp.parentFile!!.usableSpace>32*1024*1024)
@@ -384,25 +373,33 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         fun extra(url:String,dest:File,max:Long):Boolean {
             val cached=File(extras,MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString(""){"%02x".format(it)})
             if(cached.isFile){cached.copyTo(dest,overwrite=true);return true}
-            val c=site.connect(url,cookie)
+            val part=File(extras,cached.name+".partial")
+            val tag=File(extras,cached.name+".etag")
+            val (c,start)=requestBytes(url,cookie,part,tag,true,false){progress(tmp.length(),-1)}
             try {
-                if(c.responseCode!=200) return false
-                val part=File(extras,"pending")
-                require(c.contentLengthLong in -1..max)
-                try {
-                    c.inputStream.use { input -> part.outputStream().use { out ->
-                        val bytes=ByteArray(32768);var total=0L
-                        while(true) { val n=input.read(bytes); if(n<0) break; total+=n; require(total<=max && part.parentFile!!.usableSpace>32L*1024*1024); out.write(bytes,0,n) }
-                        if(c.contentLengthLong>=0 && total!=c.contentLengthLong)throw EOFException()
-                        if(total==0L)return false
-                        out.fd.sync()
-                    } }
-                    check(part.renameTo(cached))
-                    cached.copyTo(dest,overwrite=true)
-                    return true
-                } finally {part.delete()}
+                if(c.responseCode in listOf(204,404,422)) {part.delete();tag.delete();return false}
+                if(c.responseCode!=200 && c.responseCode!=206) throw ResponseError(c.responseCode)
+                require(start<=max && c.contentLengthLong in -1..(max-start))
+                c.inputStream.use { input -> FileOutputStream(part,start>0).use { out ->
+                    saveValidator(tag,c)
+                    val bytes=ByteArray(32768);var total=start
+                    while(true) {
+                        val n=input.read(bytes);if(n<0)break
+                        total+=n
+                        require(total<=max && part.parentFile!!.usableSpace>32L*1024*1024)
+                        out.write(bytes,0,n)
+                        progress(tmp.length(),-1)
+                    }
+                    if(c.contentLengthLong>=0 && total-start!=c.contentLengthLong)throw EOFException()
+                    if(total==0L)return false
+                    out.fd.sync()
+                } }
+                check(part.renameTo(cached));tag.delete()
+                cached.copyTo(dest,overwrite=true)
+                return true
             } finally { c.disconnect() }
         }
+
         if(format=="chm") {
             val images=File(directory,"$key.imageparts").apply {deleteRecursively();mkdirs()}
             val refs=mutableSetOf<String>()
@@ -423,7 +420,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
         }
         val coverURL=if(kind=="track") "/api/audio/cover?id=$id" else "/api/book/$id/cover"
         val coverPart=File(directory,"$key.arttmp")
-        val art=runCatching {extra(coverURL,coverPart,8L shl 20)}.getOrDefault(false)
+        val art=extra(coverURL,coverPart,8L shl 20)
         val sub=d.optString("subtitle")
         val subPart=File(directory,"$key.subtmp")
         val shift=(d.optDouble("delay",0.0)*1000).toLong().coerceIn(-60000,60000)
@@ -439,7 +436,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 if(ident.isBlank() || (ident==sub && subtitle))continue
                 val dest=File(tempSubs,"$i.vtt")
                 progress(tmp.length(),-1)
-                if(runCatching {extra("/api/book/$id/subtitle?track="+android.net.Uri.encode(ident),dest,8L shl 20)}.getOrDefault(false)){
+                if(extra("/api/book/$id/subtitle?track="+android.net.Uri.encode(ident),dest,8L shl 20)){
                     tracks.put(JSONObject().put("index",i).put("label",track.optString("label").ifBlank {"字幕 "+(i+1)}))
                 }else dest.delete()
             }
@@ -457,7 +454,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 check(cookie==site.cookie() && volume==location(key) && seal==encrypted)
                 meta.put("record",latest).put("cover",art).put("subtitle",subtitle)
                 if(tempSubs.isDirectory)meta.put("subtitles",tracks)
-                publish(key,prepared,meta);tmp.delete();stamp.delete();checkpoint.delete();extras.deleteRecursively()
+                publish(key,prepared,meta);tmp.delete();stamp.delete();checkpoint.delete();validator.delete();extras.deleteRecursively()
                 val images=File(directory,"$key.images");images.deleteRecursively()
                 if(format=="chm")File(directory,"$key.imageparts").renameTo(images)
                 cover(key).delete()
@@ -469,6 +466,66 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 coverPart.delete();subPart.delete()
             }
         } finally {if(prepared!=tmp)prepared.delete()}
+    }
+
+    private fun validTag(tag:String)=tag.length in 3..258 && tag.first()=='"' && tag.last()=='"' &&
+        tag.substring(1,tag.length-1).all { it!='"' && it.code in 33..126 }
+
+    private fun strongTag(c:java.net.HttpURLConnection):String? =
+        c.getHeaderField("ETag")?.takeIf { validTag(it) }
+
+    private fun saveValidator(file:File,c:java.net.HttpURLConnection) {
+        if(c.responseCode==206)return
+        val tag=strongTag(c)
+        if(tag==null)file.delete() else file.writeText(tag)
+    }
+
+    private fun requestBytes(
+        url:String,cookie:String,partial:File,validator:File,resume:Boolean,legacyRange:Boolean,
+        preparing:()->Unit
+    ):Pair<java.net.HttpURLConnection,Long> {
+        val target=url+(if('?' in url)"&" else "?")+"offline=1"
+        val tag=if(resume)runCatching {validator.readText()}.getOrNull()?.takeIf {
+            validTag(it)
+        } else null
+        var start=if(resume && (tag!=null || legacyRange)) partial.length() else 0L
+        val began=android.os.SystemClock.elapsedRealtime()
+        while(true) {
+            val c=site.connect(target,cookie)
+            var keep=false
+            try {
+                c.setRequestProperty("Accept-Encoding","identity")
+                if(start>0){
+                    c.setRequestProperty("Range","bytes=$start-")
+                    if(tag!=null)c.setRequestProperty("If-Range",tag)
+                }
+                val status=c.responseCode
+                if(status==202 && c.getHeaderField("X-Wacky-Preparing")=="1") {
+                    if(android.os.SystemClock.elapsedRealtime()-began>2*60*60*1000L)throw IOException("等待离线转换超时")
+                    val wait=c.getHeaderFieldInt("Retry-After",2).coerceIn(1,10)*1000L
+                    c.disconnect()
+                    preparing()
+                    Thread.sleep(wait)
+                    continue
+                }
+                if(start>0 && status==416) {partial.delete();validator.delete();start=0;continue}
+                if(status==206) {
+                    val range=Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(c.getHeaderField("Content-Range").orEmpty())
+                    val valid=start>0 && (tag==null && legacyRange || tag!=null && tag==strongTag(c)) &&
+                        range?.destructured?.let { (first,last,total) ->
+                            val end=last.toLongOrNull() ?: return@let false
+                            end>=start && first.toLongOrNull()==start && total.toLongOrNull()?.let {it-1==end}==true &&
+                                c.contentLengthLong==end-start+1
+                        }==true
+                    if(!valid) {
+                        if(start==0L)throw IOException("无效的下载范围")
+                        partial.delete();validator.delete();start=0;continue
+                    }
+                }
+                keep=true
+                return c to if(status==206)start else 0L
+            } finally {if(!keep)c.disconnect()}
+        }
     }
 
     // Serve only bundled reader assets and this reader's private downloads.

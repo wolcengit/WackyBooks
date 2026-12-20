@@ -91,7 +91,14 @@ func streamMedia(w http.ResponseWriter, r *http.Request, file *os.File, mime str
 	if copyErr != nil {
 		cancel()
 	}
-	if err := cmd.Wait(); r.Context().Err() == nil && (err != nil || n == 0) {
+	waitErr := cmd.Wait()
+	if artifact, ok := w.(*artifactWriter); ok && (waitErr != nil || n == 0 || copyErr != nil) {
+		if artifact.err == nil {
+			artifact.WriteHeader(http.StatusUnprocessableEntity)
+		}
+		return
+	}
+	if err := waitErr; r.Context().Err() == nil && (err != nil || n == 0) {
 		logFailure(w, "ffmpeg_transcode", err)
 		if n == 0 {
 			fail(w, 422, "无法转码该媒体")

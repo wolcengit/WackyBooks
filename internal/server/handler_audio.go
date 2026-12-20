@@ -90,6 +90,10 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request, session Session) 
 			reply(w, map[string]any{"Codec": codec, "Seconds": seconds})
 			return
 		}
+		if offlineRequest(r) && !q.Has("info") && (isMIDI(format) || q.Has("compat") || source != "") {
+			serveOfflineAudio(w, r, Book{root: dir, Path: path, Format: format}, offset, seconds, source != "")
+			return
+		}
 		if isMIDI(format) {
 			serveMIDI(w, r, f)
 			return
@@ -111,7 +115,7 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request, session Session) 
 	if r.URL.Query().Has("download") {
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(path)}))
 	}
-	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+	offlineFile(w, r, info.Name(), f, info)
 }
 
 func (s *Server) audioProgress(w http.ResponseWriter, r *http.Request, session Session, id int64) {
@@ -301,7 +305,11 @@ func (s *Server) audioCover(w http.ResponseWriter, r *http.Request, dir, path, c
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("ETag", strconv.Quote(hash))
-	http.ServeContent(w, r, "cover.jpg", time.Time{}, bytes.NewReader(data))
+	if offlineRequest(r) {
+		offlineBytes(w, r, data)
+	} else {
+		http.ServeContent(w, r, "cover.jpg", time.Time{}, bytes.NewReader(data))
+	}
 }
 
 func audioThumbnail(ctx context.Context, dir, path, cover string) []byte {
