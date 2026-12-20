@@ -37,6 +37,7 @@ type chmIndex struct {
 	info      os.FileInfo
 	chapters  []chmEntry
 	titles    []string
+	outline   []*chmSection
 	pages     map[string]int
 	images    []chmEntry
 	resources map[string]int
@@ -189,7 +190,14 @@ func serveCHM(w http.ResponseWriter, r *http.Request, b Book, f *os.File, info o
 	}
 	action := r.PathValue("action")
 	if action == "manifest" {
-		reply(w, idx.titles)
+		if r.URL.Query().Get("outline") == "1" {
+			reply(w, struct {
+				Titles  []string      `json:"titles"`
+				Outline []*chmSection `json:"outline,omitempty"`
+			}{idx.titles, idx.outline})
+		} else {
+			reply(w, idx.titles)
+		}
 		return
 	}
 	entries, limit := idx.chapters, chmTextLimit

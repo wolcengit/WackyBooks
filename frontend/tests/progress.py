@@ -109,6 +109,13 @@ def offline_pdf_handoff(browser, base, directory, book_id, reader, current, send
         frame.wait_for_function("() => CSS.highlights.get('wb-rose')?.size===1")
         assert frame.evaluate("() => [...CSS.highlights.get('wb-rose')][0].startContainer.parentElement.closest('.page').dataset.pageNumber")==str(next_position+1)
         print('PASS offline PDF annotation uses the rendered page text layer')
+        page.get_by_role('button',name='目录',exact=True).click()
+        current=page.get_by_role('button',name=f'WackyBooks Page {next_position+1}',exact=True)
+        current.wait_for()
+        assert current.get_attribute('aria-current')=='location',page.locator('dialog').inner_text()
+        page.get_by_role('button',name='WackyBooks Page 4',exact=True).click()
+        frame.wait_for_function("() => PDFViewerApplication.page===4")
+        print('PASS offline PDF outline highlights current page and follows bookmarks')
 
     finally:
         page.close()
@@ -120,8 +127,8 @@ def exercise(browser, base, directory):
     password = secrets.token_urlsafe(16)
     setup = browser.new_page()
     setup.set_content("".join(
-        f'<div style="break-after:page">WackyBooks Page {i}</div>' for i in range(1, 13)))
-    setup.pdf(path=directory / "demo.pdf")
+        f'<section style="break-after:page"><h1>WackyBooks Page {i}</h1></section>' for i in range(1, 13)))
+    setup.pdf(path=directory / "demo.pdf", outline=True, tagged=True)
     (directory / "story.txt").write_text("A paragraph for cross-screen reading.\n" * 1500)
     (directory / "water.md").write_text("\n\n".join(
         f"Paragraph {n:03d} " + "The same passage wraps across more lines on a phone. " * (1 if n < 40 else 7)

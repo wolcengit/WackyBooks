@@ -11,12 +11,21 @@ ASSETS = ROOT / 'android/app/src/main/assets'
 BUNDLES = ROOT / 'internal/webui/dist'
 reader = 'a' * 32
 files = {'md': '# Demo heading\n\nSome **text** and some **text**.\n\n'+'Literal [match]. '*101, 'csv': 'A,B\n1,2', 'txt': ['Part one', 'Part two'],
-         'chm': [json.dumps('<p>chapter one</p>'), json.dumps('<p>chapter two</p>'+''.join(f'<p>Offline paragraph {n:03d} '+('wrap the same words '*7)+'</p>' for n in range(90)))], 'mp3': ''}
+         'chm': [json.dumps('<p>chapter one</p>'), json.dumps('<p>chapter two</p>'+''.join(f'<p data-anchor="paragraph-{n}">Offline paragraph {n:03d} '+('wrap the same words '*7)+'</p>' for n in range(90)))], 'mp3': ''}
 document=io.BytesIO()
 with zipfile.ZipFile(document,'w') as archive:
     archive.writestr('word/document.xml','<w:document xmlns:w="urn:w"><w:p><w:r><w:t>Offline document</w:t></w:r></w:p></w:document>')
 files['docx']=document.getvalue()
 files['webm']=(ROOT/'android/app/src/androidTest/assets/resume.webm').read_bytes()
+epub=io.BytesIO()
+with zipfile.ZipFile(epub,'w') as archive:
+    archive.writestr('mimetype','application/epub+zip')
+    archive.writestr('META-INF/container.xml','<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="EPUB/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+    archive.writestr('EPUB/book.opf','<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">wb-directory</dc:identifier><dc:title>Directory</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/><item id="two" href="two.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/><itemref idref="two"/></spine></package>')
+    archive.writestr('EPUB/nav.xhtml','<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="one.xhtml">Volume One</a><ol><li><a href="two.xhtml#target">Nested Chapter</a></li></ol></li></ol></nav></body></html>')
+    archive.writestr('EPUB/one.xhtml','<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Start chapter</p></body></html>')
+    archive.writestr('EPUB/two.xhtml','<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="target">Nested chapter text</p></body></html>')
+files['epub']=epub.getvalue()
 items = []
 for i, (fmt, data) in enumerate(files.items(), 1):
     kind = 'track' if fmt == 'mp3' else 'book'
@@ -24,6 +33,10 @@ for i, (fmt, data) in enumerate(files.items(), 1):
                 id=i, record=dict(Position=0, Revision=2, ContentVersion='v1'), saved=i, tags=[])
     if isinstance(data, list):
         item['offsets'] = [0,1,2]
+    if fmt=='chm':
+        item['titles']=['Opening','Second chapter']
+        item['outline']=[{'title':'Volume','children':[{'title':'Opening','index':0},
+            {'title':'Intra-chapter anchor','index':1,'fragment':'paragraph-40'}]}]
     if fmt=='webm':
         item['media']=True
         item['record'].update(Position=2, Progress=16)
@@ -49,7 +62,7 @@ def serve(route):
     if path=='appearance.css':return route.fulfill(path=ROOT/'frontend/src/styles/appearance.css',content_type='text/css')
     if path=='readerZoom.js':return route.fulfill(path=ROOT/'frontend/src/lib/readerZoom.js',content_type='text/javascript')
     if path=='readingTools.js':return route.fulfill(path=ROOT/'frontend/src/lib/readingTools.js',content_type='text/javascript')
-    file = (BUNDLES if path.startswith('vendor/') else ASSETS) / path
+    file = (BUNDLES if path.startswith('vendor/') or path=='prose-reader.js' else ASSETS) / path
     if not file.is_file():
         return route.abort()
     route.fulfill(path=file,content_type='text/html' if path.endswith('.html') else 'text/javascript')
@@ -108,6 +121,10 @@ with sync_playwright() as p, p.chromium.launch() as browser:
             spoken(page,'Part one')
             page.evaluate("OfflineHost.onmessage({data:JSON.stringify({action:'speechDone',token:sent.find(m=>m.text==='Part one').token,ok:true})})")
             spoken(page,'Part two')
+            page.get_by_role('button',name='目录',exact=True).click()
+            page.get_by_label('章节或页码').fill('2')
+            page.get_by_role('button',name='前往',exact=True).click()
+            page.get_by_text('Part two',exact=True).wait_for()
         elif name=='chm':
             page.get_by_role('button',name='设置',exact=True).click()
             page.get_by_label('翻页手势').select_option('custom')
@@ -130,6 +147,9 @@ with sync_playwright() as p, p.chromium.launch() as browser:
             assert chapter.get_by_text('chapter one',exact=True).is_visible()
             page.evaluate("tapChapter(.17)")
             print('PASS custom touch zones, disabled edge, center and vertical drag')
+            page.get_by_role('button',name='目录',exact=True).click()
+            page.locator("dialog .outline [aria-current='location']").get_by_text('Intra-chapter anchor',exact=True).wait_for()
+            page.get_by_role('button',name='Intra-chapter anchor',exact=True).click()
             target=chapter.get_by_text('Offline paragraph 040',exact=False)
             target.evaluate("""el=>{const main=el.closest('main');
               main.scrollTop+=el.getBoundingClientRect().top-main.getBoundingClientRect().top+3;}""")
@@ -150,6 +170,16 @@ with sync_playwright() as p, p.chromium.launch() as browser:
         page.get_by_text(content,exact=True).first.wait_for()
     assert page.evaluate("JSON.parse(localStorage.getItem('wackybooks:progress:'+'a'.repeat(32)+':offline-book-3')).data.Position") == 1
     page.locator('#back').click()
+    page.get_by_text('epub example',exact=True).click()
+    page.get_by_role('button',name='目录',exact=True).click()
+    page.locator('dialog .outline summary').get_by_text('Volume One',exact=True).wait_for()
+    page.get_by_role('button',name='Nested Chapter',exact=True).click()
+    page.locator('footer').get_by_text('2 / 2').wait_for()
+    page.get_by_role('button',name='目录',exact=True).click()
+    page.locator("dialog .outline button[aria-current='location']").get_by_text('Nested Chapter',exact=True).wait_for()
+    page.get_by_role('button',name='关闭',exact=True).click()
+    page.locator('#back').click()
+    print('PASS offline nested EPUB and CHM directory, current chapter, and numeric TXT fallback')
     page.locator('input[type=search]').fill('mp3')
     assert page.locator('article').count() == 1
     page.get_by_text('mp3 example',exact=True).click()

@@ -20,7 +20,7 @@ class OfflineChecks:Instrumentation() {
     override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
     override fun onStart() {
         val result=runCatching { exercise() }
-        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek and audio upload after reconnect") }
+        val report=Bundle().apply { putString("stream",result.exceptionOrNull()?.stackTraceToString() ?: "PASS DLNA control and range relay, encrypted range reads, tamper rejection, offline files, storage selection, document archive, CHM outlines and chunk checkpoints, range resume, content version and late replacement, reader isolation, paused video seek and audio upload after reconnect") }
         finish(if(result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
     }
     private fun exercise() {
@@ -90,6 +90,9 @@ class OfflineChecks:Instrumentation() {
                         url.startsWith("/api/book/2/file")-> {
                             val part=url.substringAfterLast('=').toInt();requests.add(part);"part-$part".toByteArray()
                         }
+                        url=="/api/book/11/manifest?outline=1"->"""{"titles":["A","B"],"outline":[{"title":"Part","children":[{"title":"B","index":1,"fragment":"inside"}]}]}""".toByteArray()
+                        url=="/api/book/12/manifest?outline=1"->"""["A","B"]""".toByteArray()
+                        url.startsWith("/api/book/11/chapter?index=")||url.startsWith("/api/book/12/chapter?index=")->""""<p data-anchor='inside'>Chapter ${url.last()}</p>"""".toByteArray()
                         url=="/api/book/9/file"->video.copyOfRange(range,video.size)
                         attachment=="/api/book/10/file"->if(preparing)ByteArray(0) else convertedVideo.copyOfRange(range,convertedVideo.size)
                         attachment=="/api/book/10/cover"->"cover fixture".toByteArray()
@@ -161,6 +164,17 @@ class OfflineChecks:Instrumentation() {
             check(shelf.entry("book-1")!!.getJSONObject("record").getString("ContentVersion")=="v1")
             shelf.download(item){_,_->}
             check(shelf.entry("book-1")!!.getJSONObject("record").getString("ContentVersion")=="v3")
+            for(id in listOf(11,12)) {
+                val chm=JSONObject("""{"kind":"book","id":$id,"format":"chm","title":"Contents"}""")
+                val key="book-$id"
+                shelf.download(chm){_,_->}
+                val entry=requireNotNull(shelf.entry(key))
+                check(entry.getJSONArray("titles").length()==2 && entry.getJSONArray("offsets").length()==3)
+                val nested=entry.optJSONArray("outline")?.getJSONObject(0)?.getJSONArray("children")?.getJSONObject(0)
+                if(id==11)check(nested?.getInt("index")==1 && nested.getString("fragment")=="inside")
+                else check(nested==null)
+                shelf.remove(key)
+            }
             val converted=JSONObject("""{"kind":"book","id":10,"format":"webm","title":"Conversion","convert":true,"subtitle":"s1"}""")
             check(runCatching {shelf.download(converted){n,total->if(n in 1 until total)error("paused")}}.isFailure)
             check(shelf.partial("book-10").length() in 1 until convertedVideo.size.toLong())

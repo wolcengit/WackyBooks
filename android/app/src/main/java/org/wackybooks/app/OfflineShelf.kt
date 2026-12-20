@@ -390,7 +390,7 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
             val total=meta.optJSONArray("titles")?.length() ?: pages
             if(!complete && count>16 && count!=total && count%minOf(128,1+count/16)!=0)return
             RandomAccessFile(tmp,"rw").use { it.fd.sync() }
-            val data=JSONObject().put("pages",pages).put("offsets",offsets).put("encoding",meta.optString("encoding")).put("titles",meta.optJSONArray("titles"))
+            val data=JSONObject().put("pages",pages).put("offsets",offsets).put("encoding",meta.optString("encoding")).put("titles",meta.optJSONArray("titles")).put("outline",meta.optJSONArray("outline"))
             val pending=File(directory,"$key.checkpoint")
             pending.writeText(data.toString());check(pending.renameTo(checkpoint))
         }
@@ -424,10 +424,13 @@ class OfflineShelf(private val context: Context, val site: Site, val reader: Str
                 return count
             } finally { c.disconnect() }
         }
-        val pages=saved?.getInt("pages") ?: transfer(path,resume,0)
+        val manifest=if(format=="chm") path+(if('?' in path)"&" else "?")+"outline=1" else path
+        val pages=saved?.getInt("pages") ?: transfer(manifest,resume,0)
         if(format=="chm") {
-            val titles=saved?.getJSONArray("titles") ?: JSONArray(tmp.readText());require(titles.length() in 1..5000)
-            meta.put("titles",titles)
+            val pack=if(saved==null)org.json.JSONTokener(tmp.readText()).nextValue() else saved
+            val titles=if(pack is JSONObject) pack.getJSONArray("titles") else pack as JSONArray
+            require(titles.length() in 1..5000)
+            meta.put("titles",titles).put("outline",(pack as? JSONObject)?.optJSONArray("outline"))
             if(saved==null){tmp.delete();offsets.remove(1)}
             for(i in (offsets.length()-1) until titles.length()) {transfer("/api/book/$id/chapter?index=$i",i>0,i+1);checkpoint(pages)}
             meta.put("offsets",offsets)

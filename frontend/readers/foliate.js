@@ -100,7 +100,20 @@ export async function openFoliate(host, response, start = 0, onRelocate, onError
     }
     signal.throwIfAborted();
     if (!view.renderer.getContents().length) throw new Error('No chapter rendered');
+    let entries = 0;
+    async function outline(items, depth = 0) {
+      const result = [];
+      for (const { label, href, subitems } of items || []) {
+        if (++entries > 5000 || depth > 12) break;
+        signal.throwIfAborted();
+        const index = href ? (await view.resolveNavigation(href))?.index : undefined;
+        result.push({ title: label, index, target: index == null ? undefined : href, children: await outline(subitems, depth + 1) });
+      }
+      return result;
+    }
     return {
+      outline: () => { entries = 0; return outline(view.book.toc); },
+      goOutline: target => view.goTo(target).catch(onError),
       titles: sections.map((s,i)=>s.label || '第 '+(i+1)+(format==='cbz'?' 页':' 章')),
       sectionText: view.isFixedLayout ? undefined : async index=>{
         const doc=await sections[index]?.createDocument?.();signal.throwIfAborted();

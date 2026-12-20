@@ -161,7 +161,29 @@ export async function openProse(container, response, format, position, signal, o
     navigation = reader.navigation.readingPosition$.subscribe(value => {
       if (value.status === 'error') onError();
     });
+    const key = href => {
+      try {
+        const url = new URL(href, 'file:///');
+        return url.protocol === 'file:' ? decodeURIComponent(url.pathname) : null;
+      } catch { return null; }
+    };
+    const spine = new Map(manifest.spineItems.map((item, index) => [key(item.containerUri || item.href), index]));
+    let entries = 0;
+    function outline(items, depth = 0) {
+      const result = [];
+      for (const { title, href, contents } of items || []) {
+        if (++entries > 5000 || depth > 12) break;
+        const path = href && key(href);
+        const index = path ? spine.get(path) : undefined;
+        const fragment = href?.split('#')[1];
+        const target = index == null ? undefined : manifest.spineItems[index].href.split('#')[0] + (fragment ? '#' + fragment : '');
+        result.push({ title, index, target, children: outline(contents, depth + 1) });
+      }
+      return result;
+    }
     return {
+      outline: outline(manifest.nav?.toc),
+      goOutline: target => reader.navigation.goToUrl(target),
       titles: manifest.spineItems.map((item,i)=>item.title || item.id || '第 '+(i+1)+' 章'),
       async sectionText(index) {
         const item=manifest.spineItems[index];

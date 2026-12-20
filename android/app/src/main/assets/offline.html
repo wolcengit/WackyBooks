@@ -61,6 +61,12 @@ footer{border-bottom:1px solid var(--line);justify-content:center}
 footer span{min-width:4rem;text-align:center;font-variant-numeric:tabular-nums;color:var(--muted)}
 dialog{color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:1rem;padding:1rem;width:min(32rem,94vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;box-shadow:var(--shadow-floating)}
 dialog::backdrop{background:#0a241c66}
+.outline,.outline ol{list-style:none;margin:.35rem 0;padding-inline-start:1rem}
+.outline li{margin:.35rem 0;overflow-wrap:anywhere}
+.outline button{white-space:normal;text-align:start}
+.outline button[aria-current]{background:var(--active);border-color:var(--accent);color:var(--ink)}
+.outline summary{cursor:pointer;padding:.4rem 0}
+
 dialog h2{font:700 1.25rem var(--serif);margin:0 0 .6rem}
 dialog button{margin:.2rem}
 dialog input:not([type=checkbox]),dialog textarea{width:100%;padding:.5rem;font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:.55rem}

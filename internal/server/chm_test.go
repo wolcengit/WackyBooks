@@ -42,6 +42,31 @@ func TestCHMIndexAndContent(t *testing.T) {
 	}
 }
 
+func TestCHMOutlineRetainsNestedFragments(t *testing.T) {
+	pages := []chmEntry{{name: "docs/second.htm"}, {name: "first.htm"}, {name: "extra.htm"}}
+	toc := &chmEntry{name: "docs/toc.hhc"}
+	idx := buildCHMIndex(pages, nil, toc, []byte(`<ul>
+	 <li><object><param name="Name" value="Part one"></object>
+	   <ul><li><object><param name="Name" value="Start"><param name="Local" value="/first.htm"></object>
+	     <ul><li><object><param name="Name" value="Section"><param name="Local" value="/first.htm#inside"></object></ul>
+	   <li><object><param name="Name" value="Second"><param name="Local" value="second.htm"></object></ul>
+	 <li><object><param name="Name" value="Missing"><param name="Local" value="missing.htm"></object>
+	 </ul>`))
+	if !slices.Equal(idx.titles, []string{"Start", "Second", "extra.htm"}) {
+		t.Fatal(idx.titles)
+	}
+	if len(idx.outline) != 2 || idx.outline[0].Title != "Part one" || idx.outline[0].Index != nil ||
+		len(idx.outline[0].Children) != 2 || idx.outline[1].Index != nil {
+		t.Fatalf("wrong root entries: %+v", idx.outline)
+	}
+	first, second := idx.outline[0].Children[0], idx.outline[0].Children[1]
+	if first.Index == nil || *first.Index != 0 || second.Index == nil || *second.Index != 1 ||
+		len(first.Children) != 1 || first.Children[0].Index == nil || *first.Children[0].Index != 0 ||
+		first.Children[0].Fragment != "inside" {
+		t.Fatalf("wrong chapter targets: %+v %+v", first, second)
+	}
+}
+
 func TestCHMEncoding(t *testing.T) {
 	for _, tc := range []struct{ enc, html string }{
 		{"Big5", "<meta charset=big5><p>繁體中文閱讀測試</p>"},

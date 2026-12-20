@@ -120,7 +120,90 @@ func buildCHMIndex(pages, images []chmEntry, toc *chmEntry, data []byte) *chmInd
 	for _, page := range pages {
 		add(chmPath(page.name), "")
 	}
+	if toc != nil && len(data) > 0 {
+		idx.outline = chmOutline(toc.name, data, idx.pages)
+	}
 	return idx
+}
+
+type chmSection struct {
+	Title    string        `json:"title"`
+	Index    *int          `json:"index,omitempty"`
+	Fragment string        `json:"fragment,omitempty"`
+	Children []*chmSection `json:"children,omitempty"`
+}
+
+// Retain the sitemap hierarchy independently of the existing flat chapter
+// index. More than one entry can target the same HTML file at different anchors.
+func chmOutline(toc string, data []byte, pages map[string]int) []*chmSection {
+	doc, err := html.Parse(strings.NewReader(chmDecode(data)))
+	if err != nil {
+		return nil
+	}
+	var outline []*chmSection
+	count := 0
+	var walk func(*html.Node, *[]*chmSection, **chmSection, int)
+	walk = func(n *html.Node, list *[]*chmSection, last **chmSection, depth int) {
+		if count >= 5000 || depth > 24 {
+			return
+		}
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "object":
+				item := &chmSection{}
+				var local string
+				for el := n.FirstChild; el != nil; el = el.NextSibling {
+					if el.Type != html.ElementNode || el.Data != "param" {
+						continue
+					}
+					t := html.Token{Attr: el.Attr}
+					switch strings.ToLower(chmAttr(t, "name")) {
+					case "name":
+						item.Title = strings.TrimSpace(chmAttr(t, "value"))
+					case "local":
+						local = strings.TrimSpace(chmAttr(t, "value"))
+					}
+				}
+				if item.Title == "" {
+					*last = nil
+					return
+				}
+				if r := []rune(item.Title); len(r) > 256 {
+					item.Title = string(r[:256])
+				}
+				if local != "" {
+					key, frag := chmLink(toc, local)
+					index, found := pages[key]
+					if !found {
+						key, frag = chmLink("/", local)
+						index, found = pages[key]
+					}
+					if found {
+						item.Index = &index
+						if len(frag) <= 256 {
+							item.Fragment = frag
+						}
+					}
+				}
+				*list = append(*list, item)
+				*last = item
+				count++
+				return
+			case "ul", "ol":
+				if *last != nil {
+					list = &(*last).Children
+				}
+				var child *chmSection
+				last = &child
+			}
+		}
+		for child := n.FirstChild; child != nil && count < 5000; child = child.NextSibling {
+			walk(child, list, last, depth+1)
+		}
+	}
+	var last *chmSection
+	walk(doc, &outline, &last, 0)
+	return outline
 }
 
 func (idx *chmIndex) render(base string, data []byte, resourceURL string) (string, error) {
