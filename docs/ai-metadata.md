@@ -13,7 +13,10 @@
 | 服务类型 | 基地址示例 | 自动追加的路径 |
 | --- | --- | --- |
 | Ollama | `http://127.0.0.1:11434` | `/api/chat` |
-| OpenAI 兼容接口 | `https://ai.example.org/v1` | `/chat/completions` |
+| OpenAI 兼容接口（Chat Completions） | `https://ai.example.org/v1` | `/chat/completions` |
+| OpenAI Responses（流式） | `https://ai.example.org/v1` | `/responses` |
+
+已有的 OpenAI 兼容配置继续使用 Chat Completions。若服务要求流式请求 `/v1/responses`，请选择「OpenAI Responses（流式）」，基地址填到 `/v1` 即可。服务器接收 SSE 流，在收到 `response.completed` 且整批 JSON 校验通过后才保存建议。流中断时不会应用未完成的结果。
 
 Docker 容器中的 `127.0.0.1` 指容器自身。模型部署在另一容器或 NAS 主机时，请使用服务端可达的地址。远程服务建议使用 HTTPS。更换地址或服务类型后请重新填写密钥。
 

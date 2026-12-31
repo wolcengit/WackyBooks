@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed } from 'vue';
+import { aiProviders } from '../lib/aiProviders.js';
 import { useAppContext } from '../context.js';
 
 const props = defineProps({ kind: String, label: String, names: Array, query: String, loading: Boolean });
@@ -31,7 +32,7 @@ function start() {
     <form class="form" @submit.prevent="start">
       <h2>AI 整理{{ label }}</h2>
       <template v-if="config?.Enabled">
-        <p>{{ config.Model }} · {{ config.Provider === 'ollama' ? 'Ollama' : 'OpenAI 兼容接口' }}</p>
+        <p>{{ config.Model }} · {{ aiProviders[config.Provider] }}</p>
         <label>处理范围<select v-model="scope">
           <option value="selected" :disabled="!selected.length">已选名称（{{ selected.length }} 项）</option>
           <option value="search" :disabled="!query.trim()">当前搜索结果</option>

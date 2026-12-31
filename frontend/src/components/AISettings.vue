@@ -1,5 +1,6 @@
 <script setup>
 import { onMounted, ref } from 'vue';
+import { aiProviders } from '../lib/aiProviders.js';
 import { useAppContext } from '../context.js';
 
 const { session: { api, busy, task }, routing: { parts } } = useAppContext();
@@ -25,7 +26,7 @@ function save(test) {
     <form v-if="form" class="ldap-form" @submit.prevent="save(false)" @input="message = error = ''">
       <label class="ldap-toggle ldap-wide"><input v-model="form.Enabled" type="checkbox">启用 AI 书目治理</label>
       <label>服务类型<select v-model="form.Provider" @change="form.Key = ''; form.HasKey = form.ClearKey = false">
-        <option value="ollama">Ollama</option><option value="compatible">OpenAI 兼容接口</option>
+        <option v-for="(label, provider) in aiProviders" :key="provider" :value="provider">{{ label }}</option>
       </select></label>
       <label>模型名称<input v-model.trim="form.Model" :required="form.Enabled" maxlength="200" autocomplete="off"></label>
       <label>服务基地址<input v-model.trim="form.BaseURL" type="url" required @input="form.Key = ''; form.HasKey = form.ClearKey = false">

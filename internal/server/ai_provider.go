@@ -67,7 +67,7 @@ func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request, test bool) {
 		return
 	}
 	u, err := url.Parse(c.BaseURL)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") || (c.Provider != "ollama" && c.Provider != "compatible") {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") || (c.Provider != "ollama" && c.Provider != "compatible" && c.Provider != "responses") {
 		fail(w, 400, "请检查服务类型和 HTTP(S) 基地址，不要包含账号、参数或片段")
 		return
 	}
@@ -123,14 +123,24 @@ func validGroupName(n string) bool {
 
 func (c aiConfig) analyze(ctx context.Context, kind string, inputs []aiInput) (map[string]aiOutput, int, error) {
 	payload, _ := json.Marshal(map[string]any{"kind": kind, "items": inputs})
-	body := map[string]any{"model": c.Model, "stream": false, "messages": []map[string]string{{"role": "system", "content": promptFor(kind)}, {"role": "user", "content": string(payload)}}}
-	endpoint := c.BaseURL + "/chat/completions"
-	if c.Provider == "ollama" {
-		endpoint = c.BaseURL + "/api/chat"
-		body["format"] = "json"
-		body["options"] = map[string]int{"temperature": 0}
+	body := map[string]any{"model": c.Model, "stream": c.Provider == "responses"}
+	var endpoint string
+	if c.Provider == "responses" {
+		endpoint = c.BaseURL + "/responses"
+		body["store"] = false
+		body["instructions"] = promptFor(kind)
+		body["input"] = []map[string]string{{"role": "user", "content": string(payload)}}
+		body["text"] = map[string]any{"format": map[string]string{"type": "json_object"}}
 	} else {
-		body["response_format"] = map[string]string{"type": "json_object"}
+		body["messages"] = []map[string]string{{"role": "system", "content": promptFor(kind)}, {"role": "user", "content": string(payload)}}
+		if c.Provider == "ollama" {
+			endpoint = c.BaseURL + "/api/chat"
+			body["format"] = "json"
+			body["options"] = map[string]int{"temperature": 0}
+		} else {
+			endpoint = c.BaseURL + "/chat/completions"
+			body["response_format"] = map[string]string{"type": "json_object"}
+		}
 	}
 	raw, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(raw))
@@ -138,6 +148,9 @@ func (c aiConfig) analyze(ctx context.Context, kind string, inputs []aiInput) (m
 		return nil, 0, errors.New("服务地址无效")
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.Provider == "responses" {
+		req.Header.Set("Accept", "text/event-stream")
+	}
 	if c.Key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Key)
 	}
@@ -150,12 +163,32 @@ func (c aiConfig) analyze(ctx context.Context, kind string, inputs []aiInput) (m
 	if resp.StatusCode != 200 {
 		return nil, 0, fmt.Errorf("模型服务返回 HTTP %d", resp.StatusCode)
 	}
-	limited, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, 0, errors.New("读取模型响应失败，请检查网络和超时设置")
+	var content string
+	var tokens int
+	if c.Provider == "responses" {
+		content, tokens, err = readAIResponses(resp.Body)
+	} else {
+		content, tokens, err = c.readAIChat(resp.Body)
 	}
-	if len(limited) >= 1<<20 {
-		return nil, 0, fmt.Errorf("%w，响应达到 1 MiB 限制", errAIResponse)
+	if tokens < 0 || tokens > 100000000 {
+		tokens = 0
+	}
+	if err != nil {
+		return nil, tokens, err
+	}
+	items, err := parseAIContent(content, kind, inputs)
+	return items, tokens, err
+}
+
+const aiResponseLimit = 1 << 20
+
+func (c aiConfig) readAIChat(r io.Reader) (string, int, error) {
+	limited, err := io.ReadAll(io.LimitReader(r, aiResponseLimit))
+	if err != nil {
+		return "", 0, errors.New("读取模型响应失败，请检查网络和超时设置")
+	}
+	if len(limited) >= aiResponseLimit {
+		return "", 0, fmt.Errorf("%w，响应达到 1 MiB 限制", errAIResponse)
 	}
 	type message struct{ Content string }
 	var result struct {
@@ -172,31 +205,27 @@ func (c aiConfig) analyze(ctx context.Context, kind string, inputs []aiInput) (m
 		Eval   int `json:"eval_count"`
 	}
 	if json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(limited), []byte("\ufeff")), &result) != nil {
-		return nil, 0, errors.New("服务响应不是预期的 JSON 消息，请检查服务类型和基地址")
+		return "", 0, errors.New("服务响应不是预期的 JSON 消息，请检查服务类型和基地址")
 	}
 	finish := result.DoneReason
 	content, tokens := result.Message.Content, result.Prompt+result.Eval
 	if c.Provider == "compatible" {
 		if len(result.Choices) == 0 {
-			return nil, 0, errors.New("兼容接口未返回 choices，请检查服务类型和基地址")
+			return "", 0, errors.New("兼容接口未返回 choices，请检查服务类型和基地址")
 		}
 		finish = result.Choices[0].Finish
 		content, tokens = result.Choices[0].Message.Content, result.Usage.Total
 	}
-	if tokens < 0 || tokens > 100000000 {
-		tokens = 0
-	}
 	switch finish {
 	case "length":
-		return nil, tokens, fmt.Errorf("%w，生成长度达到上限，结果被截断", errAIResponse)
+		return "", tokens, fmt.Errorf("%w，生成长度达到上限，结果被截断", errAIResponse)
 	case "content_filter":
-		return nil, tokens, errors.New("模型服务已过滤本次结果")
+		return "", tokens, errors.New("模型服务已过滤本次结果")
 	case "", "stop":
 	default:
-		return nil, tokens, errors.New("模型未正常结束生成，请检查服务状态及模型设置")
+		return "", tokens, errors.New("模型未正常结束生成，请检查服务状态及模型设置")
 	}
-	items, err := parseAIContent(content, kind, inputs)
-	return items, tokens, err
+	return content, tokens, nil
 }
 
 func parseAIContent(content, kind string, inputs []aiInput) (map[string]aiOutput, error) {
