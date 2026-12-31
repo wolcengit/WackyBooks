@@ -10,7 +10,7 @@ import ThemeButton from '../components/ThemeButton.vue';
 import { useAppContext } from '../context.js';
 
 const {
-  session: { ready, setup, login, username, password, ldapEnabled, oidcEnabled, busy },
+  session: { ready, setup, login, username, rememberUsername, password, ldapEnabled, oidcEnabled, busy },
 } = useAppContext();
 const showPassword = ref(false);
 </script>
@@ -40,7 +40,11 @@ const showPassword = ref(false);
           <component :is="showPassword ? EyeOff : Eye" class="size-[18px]" />
         </Button>
       </div>
-      <Button type="submit" class="mt-8 h-12 w-full gap-3 rounded-lg text-base font-semibold shadow-sm" :aria-busy="busy" :disabled="busy">
+      <label v-if="!setup" class="remember-username">
+        <input v-model="rememberUsername" type="checkbox" class="size-4 cursor-pointer" :disabled="busy">
+        保存用户名
+      </label>
+      <Button type="submit" class="h-12 w-full gap-3 rounded-lg text-base font-semibold shadow-sm" :class="setup ? 'mt-8' : 'mt-4'" :aria-busy="busy" :disabled="busy">
         <LoaderCircle v-if="busy" class="animate-spin" />
         {{ busy ? '正在登录…' : setup ? '设置并登录' : '登录' }}<ArrowRight v-if="!busy" class="size-[18px]" />
       </Button>
@@ -86,6 +90,7 @@ h1 { text-align: center; font: bold 30px/1.4 var(--serif); color: var(--accent-d
 .intro { text-align: center; color: var(--muted); font-size: 14px; margin-bottom: 29px; }
 label { font-size: 14px; display: block; margin-bottom: 8px; font-weight: 550; }
 label[for=password] { margin-top: 20px; }
+.remember-username { display: flex; align-items: center; gap: 8px; width: fit-content; margin: 12px 0 0; min-height: 28px; cursor: pointer; }
 .field { position: relative; display: flex; align-items: center; color: var(--muted); }
 .field > svg { position: absolute; pointer-events: none; left: 15px; width: 18px; stroke-width: 1.7; }
 .field input { color: var(--ink); background: var(--panel); border-color: var(--input-line); font-size: 15px; }

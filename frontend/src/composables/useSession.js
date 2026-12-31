@@ -1,6 +1,7 @@
 import { android, client } from '../platform/index.js';
 import { useProgress } from "./useProgress.js";
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useStorage } from '@vueuse/core';
 
 export function useSession() {
   const empty = () => ({ libraries: [], books: [], directories: {}, lists: {}, tags: [], reading: {}, favoriteDates: {} });
@@ -69,8 +70,19 @@ export function useSession() {
 
   const busy = ref(false), notice = ref(''), query = ref(''), password = ref('');
   const currentPassword = ref(''), newPassword = ref(''), imageVersion = ref(0);
-  const username = ref('Admin'), ldapEnabled = ref(false), oidcEnabled = ref(false), identity = ref(null);
+  const savedUsername = useStorage('wackybooks-saved-username', null);
+  const username = ref(''), rememberUsername = ref(false);
+  const ldapEnabled = ref(false), oidcEnabled = ref(false), identity = ref(null);
   const admin = computed(() => identity.value?.admin === true);
+
+  function resetLogin() {
+    username.value = savedUsername.value ?? '';
+    rememberUsername.value = !!savedUsername.value;
+  }
+  resetLogin();
+  watch(rememberUsername, enabled => {
+    if (!enabled) savedUsername.value = null;
+  });
 
   async function api(path, method = 'GET', body, keepalive = false, signal) {
     const response = await fetch(path, {
@@ -83,7 +95,7 @@ export function useSession() {
       if (response.status === 401 && signed.value && !signal?.aborted) {
         signed.value = false;
         identity.value = null;
-        username.value = 'Admin';
+        resetLogin();
         resetCatalog();
         void loadSession().catch(() => {});
       }
@@ -171,7 +183,10 @@ export function useSession() {
   }
   function login() {
     return task(async () => {
-      await (await api('/api/login', 'POST', { username: username.value, password: password.value })).json();
+      const name = username.value.trim();
+      if (!name) throw new Error('请输入账户');
+      await (await api('/api/login', 'POST', { username: name, password: password.value })).json();
+      if (!setup.value && rememberUsername.value) savedUsername.value = name;
       password.value = '';
       setup.value = false;
       identity.value = await loadSession();
@@ -191,7 +206,7 @@ export function useSession() {
       window.dispatchEvent(new CustomEvent('wb:logout',{detail:{keepLocal}}));
       signed.value = false;
       identity.value = null;
-      username.value = 'Admin';
+      resetLogin();
       resetCatalog();
       location.hash = 'home';
       await loadSession();
@@ -211,6 +226,7 @@ export function useSession() {
   async function loadSession() {
     const session = await (await api('/api/session')).json();
     setup.value = session.setup;
+    if (session.setup) username.value = 'Admin';
     ldapEnabled.value = session.ldapEnabled;
     oidcEnabled.value = session.oidcEnabled;
     return session;
@@ -231,5 +247,5 @@ export function useSession() {
   });
   onUnmounted(resetCatalog);
 
-  return { sync, catalog, ensureCatalog, browsePage, setCatalogTags, setCatalogFavorites, watchScan, scanPending, catalogLoading, catalogLoaded, catalogError, ready, signed, setup, busy, notice, query, password, currentPassword, newPassword, imageVersion, username, ldapEnabled, oidcEnabled, identity, admin, api, loadCatalog, loadSession, task, login, logout, onLogout, changePassword };
+  return { sync, catalog, ensureCatalog, browsePage, setCatalogTags, setCatalogFavorites, watchScan, scanPending, catalogLoading, catalogLoaded, catalogError, ready, signed, setup, busy, notice, query, password, currentPassword, newPassword, imageVersion, username, rememberUsername, ldapEnabled, oidcEnabled, identity, admin, api, loadCatalog, loadSession, task, login, logout, onLogout, changePassword };
 }

@@ -129,6 +129,50 @@ def offline_pdf_handoff(browser, base, directory, book_id, reader, current, send
         page.close()
 
 
+def check_saved_username(page, base, password):
+    username = page.locator("#username")
+    secret = page.locator("#password")
+    remember = page.get_by_role("checkbox", name="保存用户名")
+    submit = page.locator("button[type=submit]")
+
+    def logout():
+        page.get_by_label("账户菜单：", exact=False).click()
+        page.get_by_role("button", name="退出登录").click()
+        username.wait_for()
+
+    page.goto(base, wait_until="networkidle")
+    assert username.input_value() == "Admin" and not username.is_editable()
+    assert remember.count() == 0
+    secret.fill(password)
+    submit.click()
+    page.wait_for_selector(".layout")
+    logout()
+    assert username.input_value() == "" and not remember.is_checked()
+    username.fill("admin")
+    remember.check()
+    secret.fill(password)
+    submit.click()
+    page.wait_for_selector(".layout")
+    logout()
+    assert username.input_value() == "admin" and remember.is_checked()
+    username.fill("unknown")
+    secret.fill(password)
+    submit.click()
+    page.get_by_text("用户名或密码错误", exact=False).wait_for()
+    page.reload(wait_until="networkidle")
+    assert username.input_value() == "admin" and remember.is_checked()
+    assert secret.input_value() == ""
+    remember.uncheck()
+    assert username.input_value() == "admin"
+    page.reload(wait_until="networkidle")
+    assert username.input_value() == "" and not remember.is_checked()
+    username.fill("Admin")
+    secret.fill(password)
+    submit.click()
+    page.wait_for_selector(".layout")
+    print("PASS initial setup, saved username, failed login and opt-out")
+
+
 def exercise(browser, base, directory):
     errors = []
     rejected = []
@@ -160,7 +204,7 @@ def exercise(browser, base, directory):
                 break
         except Exception:
             time.sleep(0.1)
-    assert setup.request.post(base + "/api/login", data={"password": password}).ok
+    check_saved_username(setup, base, password)
     assert setup.request.post(base + "/api/library", data={
         "Name": "Progress test", "Directory": str(directory), "Kind": "mixed"}).ok
     wait_for(lambda: setup.request.get(base + "/api/scan/status").json(), lambda busy: not busy)
@@ -177,6 +221,8 @@ def exercise(browser, base, directory):
         page.on("response", check_response)
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(base, wait_until="networkidle")
+        assert page.locator("#username").input_value() == ""
+        page.locator("#username").fill("Admin")
         page.locator("#password").fill(password)
         page.locator("button[type=submit]").click()
         page.wait_for_selector(".layout")
@@ -201,6 +247,7 @@ def exercise(browser, base, directory):
         tasks:[{key:'book-3',title:'Demo task',state:'running',done:512,size:1024,speed:64}]});
     }}""")
     app.goto(base)
+    app.locator('#username').fill('Admin')
     app.locator('#password').fill(password)
     app.locator('button[type=submit]').click()
     app.wait_for_selector('.layout')
